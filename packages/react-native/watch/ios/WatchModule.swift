@@ -60,17 +60,19 @@ class WatchSessionDelegate: NSObject, WCSessionDelegate {
     error: Error?
   ) {
     // NOTE: completes as .inactive when switching watches, and sessionDidDeactivate reactivates
-    activationLock.withLock {
+    let activated = activationLock.withLock {
       activationError = error
       if let error {
         activationWaiters.forEach { $0.resume(throwing: error) }
-      } else if activationState == .activated {
-        activationWaiters.forEach { $0.resume() }
-      } else {
-        return
+        activationWaiters.removeAll()
+        return false
       }
+      guard activationState == .activated else { return false }
+      activationWaiters.forEach { $0.resume() }
       activationWaiters.removeAll()
+      return true
     }
+    guard activated else { return }
     module?.sendEvent("onReachabilityChange", ["isReachable": session.isReachable])
     module?.sendEvent("onApplicationContext", session.receivedApplicationContext)
   }
@@ -79,6 +81,7 @@ class WatchSessionDelegate: NSObject, WCSessionDelegate {
 
   // NOTE: reactivates for the new watch when the user switches watches
   func sessionDidDeactivate(_ session: WCSession) {
+    activationLock.withLock { activationError = nil }
     session.activate()
   }
 

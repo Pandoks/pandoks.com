@@ -77,7 +77,14 @@ function WatchRows({ watch }: { watch: NonNullable<typeof Watch> }) {
           {sendError ?? (isReachable ? 'Reachable' : 'Not reachable')}
         </Text>
       </View>
-      <Pressable style={[styles.row, { borderColor: colors.border }]} onPress={sendToWatch}>
+      <Pressable
+        role="button"
+        style={({ pressed }) => [
+          styles.row,
+          { borderColor: colors.border, opacity: pressed ? 0.5 : 1 }
+        ]}
+        onPress={sendToWatch}
+      >
         <Text style={[styles.label, { color: colors.primary }]}>Send to watch</Text>
         <Text style={[styles.value, { color: colors.text }]}>
           {contextFromWatch.value ?? 'Nothing from watch'}

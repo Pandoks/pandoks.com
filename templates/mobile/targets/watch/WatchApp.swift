@@ -7,15 +7,20 @@ struct WatchApp: App {
 
   var body: some Scene {
     WindowGroup {
-      VStack(spacing: 12) {
-        Text(phoneSession.valueFromPhone ?? "Nothing from phone")
-        if let sendError = phoneSession.sendError {
-          Text(sendError).font(.footnote).foregroundStyle(.red)
+      ScrollView {
+        VStack(spacing: 12) {
+          Text(phoneSession.valueFromPhone ?? "Nothing from phone")
+            .multilineTextAlignment(.center)
+          if let sendError = phoneSession.sendError {
+            Text(sendError).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
+          }
+          Button("Send to phone") {
+            phoneSession.send(Date.now.formatted(date: .omitted, time: .standard))
+          }
+          .disabled(!phoneSession.isActivated)
         }
-        Button("Send to phone") {
-          phoneSession.send(Date.now.formatted(date: .omitted, time: .standard))
-        }
-        .disabled(!phoneSession.isActivated)
+        .frame(maxWidth: .infinity)
+        .padding()
       }
     }
   }
@@ -55,6 +60,7 @@ final class PhoneSession: NSObject, WCSessionDelegate {
   }
 
   private func show(_ context: [String: Any]) {
-    DispatchQueue.main.async { self.valueFromPhone = context["value"] as? String }
+    guard let value = context["value"] as? String else { return }
+    DispatchQueue.main.async { self.valueFromPhone = value }
   }
 }
