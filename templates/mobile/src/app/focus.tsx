@@ -4,13 +4,12 @@ import {
   type ProgressActivity,
   type ProgressActivityState
 } from '@pandoks.com/react-native-live-updates';
-import { type EventSubscription } from 'expo';
 import { useTheme } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { PermissionsAndroid, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { Screen } from '../components/screen';
-import FocusWidget from '../widgets/focus-widget';
+import { Screen } from '@/components/screen';
+import FocusWidget from '@/widgets/focus-widget';
 
 const SESSION_MS = 30_000;
 const EXTEND_MS = 10_000;
@@ -18,7 +17,6 @@ const EXTEND_MS = 10_000;
 type Session = {
   activity: ProgressActivity;
   state: ProgressActivityState;
-  pushTokenSubscription: EventSubscription;
 };
 
 function formatTime(epochMs: number) {
@@ -31,7 +29,6 @@ async function endSession(
   endedAt: number,
   finalState?: ProgressActivityState
 ) {
-  session.pushTokenSubscription.remove();
   FocusWidget.updateSnapshot({ title, caption: `At ${formatTime(endedAt)}` });
   await session.activity.end(finalState);
 }
@@ -58,6 +55,7 @@ export default function FocusScreen() {
   // NOTE: Start waits for leftovers to end, or their widget cleanup would overwrite the new session's
   const [recovering, setRecovering] = useState(true);
   const [startError, setStartError] = useState<string | null>(null);
+  const activeActivity = session?.activity ?? null;
 
   useEffect(() => {
     void getProgressActivities()
@@ -66,12 +64,12 @@ export default function FocusScreen() {
           return;
         }
         // NOTE: iOS can't read a recovered activity's endsAt, but the widget's last timeline entry is its Done
-        const endsAt = Math.max(
-          ...(Platform.OS === 'android'
+        const endTimes =
+          Platform.OS === 'android'
             ? activities.map((activity) => activity.endsAt ?? 0)
-            : (await FocusWidget.getTimeline()).map((entry) => entry.date.getTime()))
-        );
+            : (await FocusWidget.getTimeline()).map((entry) => entry.date.getTime());
         const now = Date.now();
+        const endsAt = endTimes.length > 0 ? Math.max(...endTimes) : Number.POSITIVE_INFINITY;
         FocusWidget.updateSnapshot(
           endsAt > now
             ? { title: 'Stopped', caption: `At ${formatTime(now)}` }
@@ -83,12 +81,31 @@ export default function FocusScreen() {
   }, []);
 
   useEffect(() => {
+    if (!activeActivity) return;
+    let active = true;
+    const subscription = activeActivity.addPushTokenListener((token) => {
+      if (active) setPushToken(token);
+    });
+    void activeActivity.getPushToken().then(
+      (token) => {
+        if (active && token) setPushToken(token);
+      },
+      () => {}
+    );
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, [activeActivity]);
+
+  useEffect(() => {
     if (!session) {
       return;
     }
     const tick = setInterval(() => setNow(Date.now()), 1000);
     const finish = setTimeout(() => {
       setSession(null);
+      setPushToken(null);
       void endSession(session, 'Done', session.state.endsAt, session.state);
     }, session.state.endsAt - Date.now());
     return () => {
@@ -113,12 +130,7 @@ export default function FocusScreen() {
       const activity = await startProgressActivity(state);
       setPushToken(null);
       setNow(startedAt);
-      setSession({
-        activity,
-        state,
-        pushTokenSubscription: activity.addPushTokenListener(setPushToken)
-      });
-      void activity.getPushToken().then((token) => token && setPushToken(token));
+      setSession({ activity, state });
       showFocusing(state.endsAt);
       setStartError(null);
     } catch (error) {
@@ -169,6 +181,7 @@ export default function FocusScreen() {
                 style={[styles.button, { backgroundColor: colors.border }]}
                 onPress={() => {
                   setSession(null);
+                  setPushToken(null);
                   void endSession(session, 'Stopped', Date.now());
                 }}
               >

@@ -7,14 +7,14 @@ import { act, userEvent } from '@testing-library/react-native';
 import { renderRouter, screen } from 'expo-router/testing-library';
 import { PermissionsAndroid, Platform } from 'react-native';
 
-import FocusScreen from '../app/focus';
-import FocusWidget from '../widgets/focus-widget';
+import FocusScreen from '@/app/focus';
+import FocusWidget from '@/widgets/focus-widget';
 
 jest.mock('@pandoks.com/react-native-live-updates', () => ({
   getProgressActivities: jest.fn(() => Promise.resolve([])),
   startProgressActivity: jest.fn()
 }));
-jest.mock('../widgets/focus-widget', () => ({
+jest.mock('@/widgets/focus-widget', () => ({
   updateSnapshot: jest.fn(),
   updateTimeline: jest.fn(),
   getTimeline: jest.fn(() => Promise.resolve([]))
@@ -150,4 +150,50 @@ test('shows why a session could not start', async () => {
   await user.press(screen.getByText('Start'));
 
   expect(screen.getByText('Notifications are disabled')).toBeTruthy();
+});
+
+test('marks the widget stopped instead of Invalid Date when an iOS leftover has no timeline', async () => {
+  jest.replaceProperty(Platform, 'OS', 'ios');
+  const widget = jest.mocked(FocusWidget);
+  jest.mocked(getProgressActivities).mockResolvedValueOnce([activity]);
+  widget.getTimeline.mockResolvedValueOnce([]);
+
+  await renderRouter({ index: FocusScreen });
+
+  expect(widget.updateSnapshot.mock.calls).toContainEqual([
+    expect.objectContaining({
+      title: 'Stopped',
+      caption: expect.not.stringContaining('Invalid Date') as string
+    })
+  ]);
+});
+
+test('ignores a stale push token that resolves after stopping a session', async () => {
+  let resolveFirstToken = (_token: string | null) => {};
+  const firstActivity: ProgressActivity = {
+    ...activity,
+    getPushToken: () =>
+      new Promise((resolve) => {
+        resolveFirstToken = resolve;
+      })
+  };
+  const secondActivity: ProgressActivity = {
+    ...activity,
+    getPushToken: () => Promise.resolve(null)
+  };
+  jest
+    .mocked(startProgressActivity)
+    .mockResolvedValueOnce(firstActivity)
+    .mockResolvedValueOnce(secondActivity);
+  const user = userEvent.setup();
+  await renderRouter({ index: FocusScreen });
+
+  await user.press(screen.getByText('Start'));
+  await user.press(screen.getByText('Stop'));
+  await user.press(screen.getByText('Start'));
+  await act(() => {
+    resolveFirstToken('stale-token');
+  });
+
+  expect(screen.queryByText('Push token stale-token')).toBeNull();
 });

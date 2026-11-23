@@ -58,6 +58,21 @@ private fun scheduleWidgetsReload(
   context.getSystemService(AlarmManager::class.java).set(AlarmManager.RTC, endsAt, reloadWidgetsIntent(context, id, endsAt))
 }
 
+private fun cancelWidgetsReload(
+  context: Context,
+  id: String,
+) {
+  val existing =
+    PendingIntent.getBroadcast(
+      context,
+      0,
+      Intent(context, ReloadWidgetsReceiver::class.java).setData(Uri.fromParts("activity", id, null)),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
+    ) ?: return
+  context.getSystemService(AlarmManager::class.java).cancel(existing)
+  existing.cancel()
+}
+
 // NOTE: Android widgets have no timeline, so the app's widgets rerender when the notification times out at endsAt or is dismissed
 class ReloadWidgetsReceiver : BroadcastReceiver() {
   override fun onReceive(
@@ -75,14 +90,18 @@ class ReloadWidgetsReceiver : BroadcastReceiver() {
     val appWidgetManager = AppWidgetManager.getInstance(context)
     val pendingResult = goAsync()
     CoroutineScope(Dispatchers.Default).launch {
-      appWidgetManager.installedProviders
-        .filter { provider -> provider.provider.packageName == context.packageName }
-        .forEach { provider ->
-          val widget =
-            (Class.forName(provider.provider.className).getDeclaredConstructor().newInstance() as ExpoWidgetsAppWidgetProvider).glanceAppWidget
-          appWidgetManager.getAppWidgetIds(provider.provider).forEach { appWidgetId -> widget.refresh(context, AppWidgetId(appWidgetId)) }
-        }
-      pendingResult.finish()
+      try {
+        appWidgetManager.installedProviders
+          .filter { provider -> provider.provider.packageName == context.packageName }
+          .forEach { provider ->
+            val widget =
+              (Class.forName(provider.provider.className).getDeclaredConstructor().newInstance() as? ExpoWidgetsAppWidgetProvider)
+                ?.glanceAppWidget ?: return@forEach
+            appWidgetManager.getAppWidgetIds(provider.provider).forEach { appWidgetId -> widget.refresh(context, AppWidgetId(appWidgetId)) }
+          }
+      } finally {
+        pendingResult.finish()
+      }
     }
   }
 }
@@ -118,6 +137,7 @@ class LiveUpdatesModule : Module() {
 
       AsyncFunction("end") { id: String ->
         notificationManager().cancel(id, 0)
+        cancelWidgetsReload(context(), id)
       }
 
       AsyncFunction("active") {
@@ -139,8 +159,8 @@ class LiveUpdatesModule : Module() {
     state: ProgressActivityState,
   ) {
     val now = System.currentTimeMillis()
-    val duration = (state.endsAt - state.startedAt).toInt()
-    val elapsed = (now - state.startedAt).toInt().coerceIn(0, duration)
+    val duration = (state.endsAt - state.startedAt).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+    val elapsed = (now - state.startedAt).coerceIn(0L, duration.toLong()).toInt()
     val openApp =
       PendingIntent.getActivity(
         context,
