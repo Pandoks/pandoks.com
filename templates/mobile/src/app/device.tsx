@@ -44,6 +44,7 @@ export default function DeviceScreen() {
           </View>
         ))}
         <Pressable
+          role="button"
           disabled={pending}
           style={({ pressed }) => [
             styles.row,

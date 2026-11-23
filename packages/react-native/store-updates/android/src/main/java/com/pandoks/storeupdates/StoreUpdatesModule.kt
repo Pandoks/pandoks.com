@@ -1,5 +1,6 @@
 package com.pandoks.storeupdates
 
+import android.app.Activity
 import android.content.Context
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory
 import com.google.android.play.core.appupdate.AppUpdateOptions
@@ -14,11 +15,11 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class StoreUpdatesModule : Module() {
-  private val appUpdateManager by lazy { AppUpdateManagerFactory.create(appContext.reactContext!!) }
+  private val appUpdateManager by lazy { AppUpdateManagerFactory.create(requireNotNull(appContext.reactContext)) }
 
   // NOTE: persisted so an immediate update resumes after Play recreates the app
   private val preferences by lazy {
-    appContext.reactContext!!.getSharedPreferences("store-updates", Context.MODE_PRIVATE)
+    requireNotNull(appContext.reactContext).getSharedPreferences("store-updates", Context.MODE_PRIVATE)
   }
 
   // NOTE: completing a flexible update installs it and restarts the app
@@ -36,15 +37,19 @@ class StoreUpdatesModule : Module() {
     // NOTE: resumes updates stalled while the app was in the background
     OnActivityEntersForeground {
       appUpdateManager.appUpdateInfo.addOnSuccessListener { appUpdateInfo ->
+        if (appUpdateInfo.updateAvailability() != UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
+          preferences.edit().remove("immediateUpdateStarted").apply()
+        }
         if (appUpdateInfo.installStatus() == InstallStatus.DOWNLOADED) {
           appUpdateManager.completeUpdate()
         } else if (
           preferences.getBoolean("immediateUpdateStarted", false) &&
           appUpdateInfo.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS
         ) {
+          val activity = appContext.currentActivity ?: return@addOnSuccessListener
           appUpdateManager.startUpdateFlow(
             appUpdateInfo,
-            appContext.throwingActivity,
+            activity,
             AppUpdateOptions.defaultOptions(AppUpdateType.IMMEDIATE)
           )
         }
@@ -66,7 +71,14 @@ class StoreUpdatesModule : Module() {
     }
 
     AsyncFunction("startStoreUpdate") { mode: String, promise: Promise ->
-      val updateType = if (mode == "immediate") AppUpdateType.IMMEDIATE else AppUpdateType.FLEXIBLE
+      val updateType = when (mode) {
+        "immediate" -> AppUpdateType.IMMEDIATE
+        "flexible" -> AppUpdateType.FLEXIBLE
+        else -> {
+          promise.reject(CodedException("Unknown store update mode: $mode"))
+          return@AsyncFunction
+        }
+      }
       appUpdateManager.appUpdateInfo
         .onSuccessTask { appUpdateInfo ->
           check(appUpdateInfo.isUpdateTypeAllowed(updateType)) { "Play doesn't allow a $mode update now" }
@@ -78,13 +90,21 @@ class StoreUpdatesModule : Module() {
           )
         }
         .addOnSuccessListener { resultCode ->
+          if (resultCode != Activity.RESULT_OK) {
+            preferences.edit().remove("immediateUpdateStarted").apply()
+          }
           if (resultCode == ActivityResult.RESULT_IN_APP_UPDATE_FAILED) {
             promise.reject(CodedException("The Play update failed"))
           } else {
             promise.resolve()
           }
         }
-        .addOnFailureListener { exception -> promise.reject(CodedException(exception)) }
+        .addOnFailureListener { exception ->
+          if (updateType == AppUpdateType.IMMEDIATE) {
+            preferences.edit().remove("immediateUpdateStarted").apply()
+          }
+          promise.reject(CodedException(exception))
+        }
     }
   }
 }
