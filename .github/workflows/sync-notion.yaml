@@ -34,6 +34,9 @@ jobs:
             'aws ssm get-parameter --region us-west-1 --name /pulumi/r2-state-credentials --with-decryption --query Parameter.Value --output text'
 
       - name: Sync all Notion content
+        env:
+          # NOTE: Pulumi.yaml points at the non-production state bucket
+          PULUMI_BACKEND_URL: s3://pandoks-pulumi-state?endpoint=3c8d5c4cf3f877d2b7e81dd40485bdc5.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true&awssdk=v2&profile=pandoks-pulumi-state
         run: |
           outputs=$(pulumi stack output --stack production --json --show-secrets)
           NOTION_API_KEY=$(jq -er .NotionApiKey <<<"${outputs}")

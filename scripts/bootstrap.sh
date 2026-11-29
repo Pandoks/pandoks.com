@@ -14,13 +14,14 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/ui.sh"
 . "${REPO_ROOT}/scripts/lib/aws.sh"
 
+readonly PULUMI_PRODUCTION_BUCKET='pandoks-pulumi-state'
 readonly KMS_PRODUCTION_ALIAS='pulumi-production'
 readonly KMS_NONPRODUCTION_ALIAS='pulumi-nonproduction'
 readonly GITHUB_OIDC_HOST='token.actions.githubusercontent.com'
 readonly CI_ROLE_NAME='PandoksGithubActions'
 
 usage() {
-  printf "Usage: %s\n\nAdmin-only one-time bootstrap for both AWS member accounts:\n  - pandoks-production: R2 state bucket, KMS key, SSM R2 token, CI OIDC role, GitHub vars\n  - pandoks-dev: nonproduction KMS key, SSM R2 token\n  - local ~/.aws/config profile for Pulumi state\n" "$0"
+  printf "Usage: %s\n\nAdmin-only one-time bootstrap for both AWS member accounts:\n  - pandoks-production: R2 state bucket, KMS key, SSM R2 token, CI OIDC role, GitHub vars\n  - pandoks-dev: R2 state bucket, nonproduction KMS key, SSM R2 token\n  - local ~/.aws/config profile for Pulumi state\n" "$0"
 }
 
 ensure_github_login() {
@@ -217,9 +218,9 @@ bootstrap_prod() {
   ensure_github_variable "${bootstrap_prod_repo}" AWS_ROLE_ARN "arn:aws:iam::${bootstrap_prod_aws_account_id}:role/${CI_ROLE_NAME}"
   ensure_github_variable "${bootstrap_prod_repo}" AWS_REGION "${PULUMI_AWS_REGION}"
   ensure_cloudflare_login "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
-  ensure_r2_bucket "${PULUMI_BUCKET}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
+  ensure_r2_bucket "${PULUMI_PRODUCTION_BUCKET}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
   ensure_kms_alias "${KMS_PRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "Pulumi secrets for the production stack"
-  ensure_r2_token_parameter "${PULUMI_SSM_READ_WRITE_NAME}" "${KMS_PRODUCTION_ALIAS}" "Pulumi (prod)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
+  ensure_r2_token_parameter "${PULUMI_SSM_READ_WRITE_NAME}" "${KMS_PRODUCTION_ALIAS}" "Pulumi (prod)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_PRODUCTION_BUCKET}"
   ensure_github_oidc_provider
   ensure_github_role "${bootstrap_prod_aws_account_id}" "${bootstrap_prod_repo}"
 }
@@ -232,6 +233,7 @@ bootstrap_dev() {
   ensure_aws_sso_profile "${AWS_PROFILE}" dev
   ensure_aws_login
   verify_aws_account dev
+  ensure_r2_bucket "${PULUMI_BUCKET}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
   ensure_kms_alias "${KMS_NONPRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "Pulumi secrets for non-production stacks"
   ensure_r2_token_parameter "${PULUMI_SSM_READ_WRITE_NAME}" "${KMS_NONPRODUCTION_ALIAS}" "Pulumi (dev)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
 }
@@ -253,7 +255,7 @@ main() {
   cd "${REPO_ROOT}"
 
   read_pulumi_config
-  print_banner "Pulumi Bootstrap" "${PULUMI_AWS_REGION} · ${PULUMI_BUCKET}"
+  print_banner "Pulumi Bootstrap" "${PULUMI_AWS_REGION} · ${PULUMI_PRODUCTION_BUCKET} · ${PULUMI_BUCKET}"
 
   bootstrap_prod
   bootstrap_dev
