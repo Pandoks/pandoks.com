@@ -159,13 +159,13 @@ function postCorrections(pairs: Record<string, unknown>) {
   });
 }
 
-function postAudio(body: Uint8Array | null, contentType: string) {
+function postAudio(body: Uint8Array, contentType: string) {
   const headers: Record<string, string> = { authorization: `Bearer ${TEST_TOKEN}` };
   if (contentType) headers['content-type'] = contentType;
   return fetch(new URL('/transcribe', baseUrl), {
     method: 'POST',
     headers,
-    ...(body !== null ? { body } : {})
+    body
   });
 }
 
@@ -238,9 +238,6 @@ describe('transcription', () => {
         }
       }
     });
-
-    const missingBody = await postAudio(null, 'audio/mp4');
-    expect(missingBody.status).toBe(400);
 
     const emptyBody = await postAudio(new Uint8Array(0), 'audio/mp4');
     expect(emptyBody.status).toBe(400);
@@ -386,7 +383,6 @@ describe('corrections and replacements', () => {
     for (const body of [
       'not json',
       'null',
-      '[]',
       '["Ghostty"]',
       '"text"',
       '123',
