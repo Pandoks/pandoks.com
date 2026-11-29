@@ -583,6 +583,14 @@ describe('daily free allowance', () => {
     expect(await aiStub.getCalls()).toHaveLength(2);
   });
 
+  it('does not count usage recorded on another day', async () => {
+    await store.put('usage:2000-01-01:prior', '', { metadata: { neurons: 10_000 } });
+    await aiStub.configure({ output: transcriptEndingAt(60) });
+
+    const response = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+    expect(response.status).toBe(200);
+  });
+
   it('counts concurrent transcriptions without losing updates', async () => {
     await aiStub.configure({ output: transcriptEndingAt(300) });
 
