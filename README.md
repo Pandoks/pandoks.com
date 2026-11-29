@@ -136,8 +136,8 @@ pnpm bootstrap
   - Cloudflare R2 state bucket (`pandoks-pulumi-state`)
   - KMS key `alias/pulumi-production`
   - SSM R2 tokens (`/pulumi/r2-state-credentials`, `/pulumi/r2-state-read-credentials`)
-  - GitHub OIDC provider, `PandoksGithubActions` CI role, and repo vars (`AWS_ROLE_ARN`,
-    `AWS_REGION`)
+  - GitHub OIDC provider, `PandoksGithubActions` CI role (only jobs in the `production` GitHub
+    environment can assume it), and repo vars (`AWS_ROLE_ARN`, `AWS_REGION`)
 - **`pandoks-dev`** (non-production)
   - KMS key `alias/pulumi-nonproduction`
   - SSM R2 token (`/pulumi/r2-state-credentials`)
