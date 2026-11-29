@@ -8,8 +8,7 @@ export function createNova3(ai: Ai): SpeechModel {
   return {
     neuronsPerAudioMinute: NEURONS_PER_AUDIO_MINUTE,
     async transcribe(audio, keyterms) {
-      const cappedKeyterms = keyterms.slice(-MAX_KEYTERMS);
-      const keyterm = cappedKeyterms.length > 0 ? cappedKeyterms.join(', ') : undefined;
+      const keyterm = keyterms.slice(-MAX_KEYTERMS).join(', ');
 
       let output: Ai_Cf_Deepgram_Nova_3_Output;
       try {

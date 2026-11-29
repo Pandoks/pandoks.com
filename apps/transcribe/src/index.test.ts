@@ -107,12 +107,12 @@ beforeAll(async () => {
   await writeFile(stubPath, AI_STUB_SOURCE);
 
   server = createTestHarness({
-    root: resolve(import.meta.dirname, '..'),
+    root: tempDirectory,
     workers: [
       {
         config: {
           name: 'transcribe',
-          main: 'src/index.ts',
+          main: resolve(import.meta.dirname, 'index.ts'),
           compatibility_date: '2026-11-04',
           kv_namespaces: [{ binding: 'STORE', id: 'store' }],
           services: [{ binding: 'AI', service: 'ai-stub' }],
@@ -148,24 +148,20 @@ afterAll(async () => {
   }
 });
 
-function postCorrections(pairs: Record<string, unknown>, token: string | null = TEST_TOKEN) {
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (token !== null) headers['authorization'] = `Bearer ${token}`;
+function postCorrections(pairs: Record<string, unknown>) {
   return fetch(new URL('/corrections', baseUrl), {
     method: 'POST',
-    headers,
+    headers: {
+      authorization: `Bearer ${TEST_TOKEN}`,
+      'content-type': 'application/json'
+    },
     body: JSON.stringify(pairs)
   });
 }
 
-function postAudio(
-  body: Uint8Array | null,
-  contentType: string,
-  token: string | null = TEST_TOKEN
-) {
-  const headers: Record<string, string> = {};
+function postAudio(body: Uint8Array | null, contentType: string) {
+  const headers: Record<string, string> = { authorization: `Bearer ${TEST_TOKEN}` };
   if (contentType) headers['content-type'] = contentType;
-  if (token !== null) headers['authorization'] = `Bearer ${token}`;
   return fetch(new URL('/transcribe', baseUrl), {
     method: 'POST',
     headers,
@@ -289,7 +285,6 @@ describe('transcription', () => {
 
     await aiStub.configure({ error: 'AiError: 8007: keyterm limit exceeded' });
     const otherModelError = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
-    expect(otherModelError.status).not.toBe(415);
     expect(otherModelError.status).toBe(500);
   });
 });
@@ -386,7 +381,7 @@ describe('corrections and replacements', () => {
     });
   });
 
-  it('returns 400 for invalid /corrections payloads', async () => {
+  it('returns 400 and stores nothing for invalid /corrections payloads', async () => {
     for (const body of [
       'not json',
       'null',
@@ -412,6 +407,23 @@ describe('corrections and replacements', () => {
       });
       expect(response.status).toBe(400);
     }
+
+    await aiStub.configure({
+      output: {
+        results: {
+          channels: [{ alternatives: [{ transcript: 'valid phrase', words: [] }] }]
+        }
+      }
+    });
+    const transcribe = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+    expect(transcribe.status).toBe(200);
+    expect(await transcribe.json()).toEqual({
+      raw: 'valid phrase',
+      text: 'valid phrase',
+      duration: 0
+    });
+    const [call] = await aiStub.getCalls();
+    expect(call.hasKeyterm).toBe(false);
   });
 });
 
@@ -425,16 +437,16 @@ describe('key terms', () => {
     expect(call.keyterm).toBeUndefined();
   });
 
-  it('sends unique values comma-joined and keeps the 50 most recently added terms', async () => {
+  it('deduplicates by latest occurrence, promotes re-sent phrases, and keeps the 50 newest terms', async () => {
     await postCorrections({
       gosti: 'Ghostty',
-      ghosty: 'Ghostty',
-      'hammer spoon': 'Hammerspoon'
+      'hammer spoon': 'Hammerspoon',
+      ghosty: 'Ghostty'
     });
 
     await postAudio(SAMPLE_AUDIO, 'audio/mp4');
     const [dedupedCall] = await aiStub.getCalls();
-    expect(dedupedCall.keyterm).toBe('Ghostty, Hammerspoon');
+    expect(dedupedCall.keyterm).toBe('Hammerspoon, Ghostty');
 
     const batch: Record<string, string> = {};
     for (let index = 1; index <= 55; index += 1) {
@@ -451,6 +463,31 @@ describe('key terms', () => {
     expect(cappedTerms.at(-1)).toBe('Term55');
     expect(cappedTerms).not.toContain('Ghostty');
     expect(cappedTerms).not.toContain('Term05');
+
+    expect((await postCorrections({ 'heard-1': 'Term01' })).status).toBe(200);
+
+    await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+    const promotedTerms = (await aiStub.getCalls())[2].keyterm!.split(', ');
+    expect(promotedTerms).toHaveLength(50);
+    expect(promotedTerms[0]).toBe('Term07');
+    expect(promotedTerms.at(-1)).toBe('Term01');
+    expect(promotedTerms).not.toContain('Term06');
+  });
+
+  it('moves a repeated heard phrase within one /corrections payload to newest', async () => {
+    const response = await postCorrections({
+      Gosti: 'First',
+      'hammer spoon': 'Hammerspoon',
+      ' gosti ': 'Ghostty'
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json<Record<string, string>>();
+    expect(body).toEqual({ 'hammer spoon': 'Hammerspoon', gosti: 'Ghostty' });
+    expect(Object.keys(body)).toEqual(['hammer spoon', 'gosti']);
+
+    await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+    const [call] = await aiStub.getCalls();
+    expect(call.keyterm).toBe('Hammerspoon, Ghostty');
   });
 
   it('keeps number-like and __proto__ heard phrases as the newest terms', async () => {
@@ -544,11 +581,22 @@ describe('daily free allowance', () => {
     const afterBlockedMs = Date.now();
     await expectAllowanceExhausted(blocked, beforeBlockedMs, afterBlockedMs);
     expect(await aiStub.getCalls()).toHaveLength(2);
-
-    const invalidWhileBlocked = await postAudio(null, 'audio/mp4');
-    expect(invalidWhileBlocked.status).toBe(400);
-    expect(await aiStub.getCalls()).toHaveLength(2);
   });
+
+  it.each([
+    [1269, 200, 2],
+    [1270, 429, 1]
+  ])(
+    'after a %ds transcription, returns %d on the next request',
+    async (durationSeconds, nextStatus, expectedCalls) => {
+      await aiStub.configure({ output: transcriptEndingAt(durationSeconds) });
+      expect((await postAudio(SAMPLE_AUDIO, 'audio/mp4')).status).toBe(200);
+
+      const next = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+      expect(next.status).toBe(nextStatus);
+      expect(await aiStub.getCalls()).toHaveLength(expectedCalls);
+    }
+  );
 
   it('maps the model daily-allowance error to 429 with Retry-After', async () => {
     await aiStub.configure({

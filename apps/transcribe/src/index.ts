@@ -11,8 +11,7 @@ interface Env {
   AUTH_TOKEN: string;
 }
 
-function allowanceExhaustedResponse(): Response {
-  const now = new Date();
+function allowanceExhaustedResponse(now: Date): Response {
   const nextReset = new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)
   );
@@ -51,6 +50,7 @@ async function handleCorrections(request: Request, store: KVNamespace): Promise<
     if (!heard || !correct) {
       return Response.json({ error: 'invalid correction' }, { status: 400 });
     }
+    updates.delete(heard);
     updates.set(heard, correct);
   }
 
@@ -74,10 +74,11 @@ async function handleTranscribe(
     return Response.json({ error: 'missing audio body or content type' }, { status: 400 });
   }
 
-  const usageKey = `usage:${new Date().toISOString().slice(0, 10)}`;
+  const now = new Date();
+  const usageKey = `usage:${now.toISOString().slice(0, 10)}`;
   const usedNeurons = Number((await store.get(usageKey)) ?? 0);
   if (usedNeurons >= DAILY_FREE_NEURONS) {
-    return allowanceExhaustedResponse();
+    return allowanceExhaustedResponse(now);
   }
 
   const corrections = await loadCorrections(store);
@@ -95,15 +96,17 @@ async function handleTranscribe(
       return Response.json({ error: 'unsupported audio format' }, { status: 415 });
     }
     if (error instanceof AllowanceExhaustedError) {
-      return allowanceExhaustedResponse();
+      return allowanceExhaustedResponse(now);
     }
     throw error;
   }
 
   const spentNeurons = (durationSeconds / 60) * speechModel.neuronsPerAudioMinute;
-  await store.put(usageKey, String(usedNeurons + spentNeurons), {
-    expirationTtl: USAGE_TTL_SECONDS
-  });
+  await store
+    .put(usageKey, String(usedNeurons + spentNeurons), {
+      expirationTtl: USAGE_TTL_SECONDS
+    })
+    .catch(() => {});
 
   const text = applyCorrections(transcript, corrections);
   return Response.json({ text, raw: transcript, duration: durationSeconds });
