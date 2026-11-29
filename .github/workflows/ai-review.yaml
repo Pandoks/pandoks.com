@@ -103,10 +103,18 @@ jobs:
           fi
 
       - name: Revoke claude[bot] token
+        id: revoke
         if: ${{ always() && steps.claude-app.outputs.token }}
         env:
           TOKEN: ${{ steps.claude-app.outputs.token }}
         run: 'curl -sSf -X DELETE -H "Authorization: Bearer ${TOKEN}" -H "X-GitHub-Api-Version: 2026-03-10" https://api.github.com/installation/token'
+
+      # WARNING: The transcript can contain GH_TOKEN, so keep this step after token revocation.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && steps.revoke.outcome == 'success' }}
+        with:
+          name: claude-transcript
+          path: ~/.claude/projects
 
   gemini:
     if: *reviewable
@@ -159,3 +167,10 @@ jobs:
           GEMINI_API_KEY: cliproxyapi
           GH_TOKEN: ${{ steps.gemini-app.outputs.token }}
         run: uv run --package ai-review --locked scripts/ai-review/gemini.py
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: gemini-transcript
+          path: ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript_full.jsonl
+          include-hidden-files: true
