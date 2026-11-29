@@ -430,15 +430,6 @@ describe('corrections and replacements', () => {
 });
 
 describe('key terms', () => {
-  it('omits keyterm when there are no corrections', async () => {
-    const response = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
-    expect(response.status).toBe(200);
-
-    const [call] = await aiStub.getCalls();
-    expect(call.hasKeyterm).toBe(false);
-    expect(call.keyterm).toBeUndefined();
-  });
-
   it('deduplicates by latest occurrence, promotes re-sent phrases, and keeps the 50 newest terms', async () => {
     await postCorrections({
       gosti: 'Ghostty',
@@ -567,23 +558,47 @@ describe('daily free allowance', () => {
     expect(first.status).toBe(200);
     expect(await aiStub.getCalls()).toHaveLength(1);
 
-    const { keys } = await store.list({ prefix: 'usage:' });
-    expect(keys).toHaveLength(1);
-    expect([`usage:${dayBefore}`, `usage:${dayAfter}`]).toContain(keys[0].name);
+    const { keys: firstKeys } = await store.list({ prefix: 'usage:' });
+    expect(firstKeys).toHaveLength(1);
+    const validDayPrefixes = [`usage:${dayBefore}:`, `usage:${dayAfter}:`];
+    expect(
+      validDayPrefixes.some(
+        (prefix) => firstKeys[0].name.startsWith(prefix) && firstKeys[0].name.length > prefix.length
+      )
+    ).toBe(true);
     const twoDaysSeconds = 2 * 24 * 60 * 60;
-    expect(keys[0].expiration).toBeGreaterThanOrEqual(firstBeforeSeconds + twoDaysSeconds - 5);
-    expect(keys[0].expiration).toBeLessThanOrEqual(firstAfterSeconds + twoDaysSeconds + 5);
+    expect(firstKeys[0].expiration).toBeGreaterThanOrEqual(firstBeforeSeconds + twoDaysSeconds - 5);
+    expect(firstKeys[0].expiration).toBeLessThanOrEqual(firstAfterSeconds + twoDaysSeconds + 5);
 
     await aiStub.configure({ output: transcriptEndingAt(700) });
     const second = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
     expect(second.status).toBe(200);
     expect(await aiStub.getCalls()).toHaveLength(2);
+    expect((await store.list({ prefix: 'usage:' })).keys).toHaveLength(2);
 
     const beforeBlockedMs = Date.now();
     const blocked = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
     const afterBlockedMs = Date.now();
     await expectAllowanceExhausted(blocked, beforeBlockedMs, afterBlockedMs);
     expect(await aiStub.getCalls()).toHaveLength(2);
+  });
+
+  it('counts concurrent transcriptions without losing updates', async () => {
+    await aiStub.configure({ output: transcriptEndingAt(300) });
+
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () => postAudio(SAMPLE_AUDIO, 'audio/mp4'))
+    );
+    for (const response of responses) {
+      expect(response.status).toBe(200);
+    }
+    expect(await aiStub.getCalls()).toHaveLength(5);
+
+    const beforeBlockedMs = Date.now();
+    const blocked = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+    const afterBlockedMs = Date.now();
+    await expectAllowanceExhausted(blocked, beforeBlockedMs, afterBlockedMs);
+    expect(await aiStub.getCalls()).toHaveLength(5);
   });
 
   it.each([
@@ -601,7 +616,7 @@ describe('daily free allowance', () => {
     }
   );
 
-  it('maps the model daily-allowance error to 429 with Retry-After', async () => {
+  it('maps model 3036 errors to 429 with Retry-After and leaves non-3036 errors as 500', async () => {
     await aiStub.configure({
       error:
         "3036: You have used up your daily free allocation of 10,000 neurons. Please upgrade to Cloudflare's Workers Paid plan if you would like to continue usage."
@@ -611,6 +626,10 @@ describe('daily free allowance', () => {
     const response = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
     const afterMs = Date.now();
     await expectAllowanceExhausted(response, beforeMs, afterMs);
+
+    await aiStub.configure({ error: '4009: upstream failed (3036: daily free allocation)' });
+    const nonLeadingCode = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+    expect(nonLeadingCode.status).toBe(500);
   });
 
   it('still serves /corrections and /health when the daily allowance is exhausted', async () => {

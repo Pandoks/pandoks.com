@@ -22,7 +22,7 @@ export function createNova3(ai: Ai): SpeechModel {
           if (error.message.includes('corrupt or unsupported data')) {
             throw new UnsupportedAudioError(error.message, { cause: error });
           }
-          if (/\b3036:|daily free allocation/i.test(error.message)) {
+          if (error.message.startsWith('3036:')) {
             throw new AllowanceExhaustedError(error.message, { cause: error });
           }
         }

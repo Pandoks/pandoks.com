@@ -75,8 +75,12 @@ async function handleTranscribe(
   }
 
   const now = new Date();
-  const usageKey = `usage:${now.toISOString().slice(0, 10)}`;
-  const usedNeurons = Number((await store.get(usageKey)) ?? 0);
+  const usagePrefix = `usage:${now.toISOString().slice(0, 10)}:`;
+  const { keys: usageEntries } = await store.list<{ neurons: number }>({ prefix: usagePrefix });
+  const usedNeurons = usageEntries.reduce(
+    (total, entry) => total + (entry.metadata?.neurons ?? 0),
+    0
+  );
   if (usedNeurons >= DAILY_FREE_NEURONS) {
     return allowanceExhaustedResponse(now);
   }
@@ -101,12 +105,11 @@ async function handleTranscribe(
     throw error;
   }
 
-  const spentNeurons = (durationSeconds / 60) * speechModel.neuronsPerAudioMinute;
-  await store
-    .put(usageKey, String(usedNeurons + spentNeurons), {
-      expirationTtl: USAGE_TTL_SECONDS
-    })
-    .catch(() => {});
+  const neurons = (durationSeconds / 60) * speechModel.neuronsPerAudioMinute;
+  await store.put(`${usagePrefix}${crypto.randomUUID()}`, '', {
+    expirationTtl: USAGE_TTL_SECONDS,
+    metadata: { neurons }
+  });
 
   const text = applyCorrections(transcript, corrections);
   return Response.json({ text, raw: transcript, duration: durationSeconds });
