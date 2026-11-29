@@ -184,7 +184,8 @@ describe('routing and auth', () => {
     ['GET', '/unknown'],
     ['GET', '/transcribe'],
     ['GET', '/corrections'],
-    ['POST', '/health']
+    ['POST', '/health'],
+    ['POST', '/unknown']
   ])('returns 404 on %s %s', async (method, path) => {
     const response = await fetch(new URL(path, baseUrl), { method });
     expect(response.status).toBe(404);
@@ -386,6 +387,7 @@ describe('corrections and replacements', () => {
       'not json',
       'null',
       '[]',
+      '["Ghostty"]',
       '"text"',
       '123',
       '{}',
@@ -452,6 +454,7 @@ describe('key terms', () => {
     for (let index = 1; index <= 55; index += 1) {
       batch[`heard-${index}`] = `Term${String(index).padStart(2, '0')}`;
     }
+    batch['heard-55 again'] = 'Term55';
     expect((await postCorrections(batch)).status).toBe(200);
 
     await postAudio(SAMPLE_AUDIO, 'audio/mp4');
