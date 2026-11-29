@@ -35,12 +35,13 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    target, and effect, then wait.
 2. **Deploying a stack by accident.** Pass `--stack <stack>` to every `pulumi` command; mine is
    `pandoks`. `mise.toml` defaults `AWS_PROFILE=pandoks-dev` and `Pulumi.{production,dev}.yaml` pin
-   `aws:allowedAccountIds` to their AWS member accounts. For the site, run
-   `pnpm exec portless doctor` before `pnpm --filter web dev`, which can start a missing proxy with
-   `sudo`; if doctor prints a `warn` or `fail` line (it exits 0 on a stopped proxy), give me its fix
-   instead of starting the proxy or working around it with `PORTLESS=0`, `--force`, or `sudo`. If
-   portless says the host is already registered, use `pnpm exec portless get web` only if that
-   process runs from this checkout; otherwise tell me. `pulumi preview` changes nothing, but
+   `aws:allowedAccountIds` to their AWS member accounts. `Pulumi.yaml` points at the non-production
+   state bucket; `production`'s needs the `PULUMI_BACKEND_URL` set in `deploy-infra.yaml`. For the
+   site, run `pnpm exec portless doctor` before `pnpm --filter web dev`, which can start a missing
+   proxy with `sudo`; if doctor prints a `warn` or `fail` line (it exits 0 on a stopped proxy), give
+   me its fix instead of starting the proxy or working around it with `PORTLESS=0`, `--force`, or
+   `sudo`. If portless says the host is already registered, use `pnpm exec portless get web` only if
+   that process runs from this checkout; otherwise tell me. `pulumi preview` changes nothing, but
    `pulumi up` on `dev` with zero nodes deletes Tailscale devices tagged for `dev`. Run `pulumi up`,
    `refresh`, `destroy`, or `stack init` only when I ask. If AWS credentials are missing or expired,
    ask me to run `pnpm sso`.
@@ -90,8 +91,8 @@ are unpinned globals; run repo commands, `kubectl` included, as `mise exec -- <c
 checkout.
 
 - `./scripts/setup.sh` installs tools/deps, signs into `pandoks-dev` SSO, and adds the Pulumi state
-  profile; `pnpm bootstrap` (mine to run) creates both accounts' KMS keys, SSM R2 tokens, the R2
-  state bucket, and the prod CI role.
+  profile; `pnpm bootstrap` (mine to run) creates both accounts' KMS keys, SSM R2 tokens, R2 state
+  buckets, and the prod CI role.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.

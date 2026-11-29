@@ -93,8 +93,8 @@ More docs: [scripts/cluster/README.md](./scripts/cluster/README.md) ·
 ## Infrastructure
 
 `infra/` is a Pulumi program (generic helpers in `packages/infra/`) backed by Cloudflare R2 state
-(`Pulumi.yaml`), with each stack's secrets KMS-encrypted and pinned to its AWS account via
-`aws:allowedAccountIds`:
+(`Pulumi.yaml`; `production`'s is in its own bucket), with each stack's secrets KMS-encrypted and
+pinned to its AWS account via `aws:allowedAccountIds`:
 
 - **`production`** (`pandoks-production`, committed) — full prod infra, deployed only by GitHub
   Actions on `main`.
@@ -115,7 +115,9 @@ pulumi stack init <name> --no-select \
 
 # Set secrets (--raw < <file> for multiline keys)
 pulumi config set --secret --stack <stack> <Name>
-AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
+AWS_PROFILE=pandoks-production \
+  PULUMI_BACKEND_URL='s3://pandoks-pulumi-state?endpoint=3c8d5c4cf3f877d2b7e81dd40485bdc5.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true&awssdk=v2&profile=pandoks-pulumi-state' \
+  pulumi config set --secret --stack production <Name>
 ```
 
 > [!TIP]
@@ -142,6 +144,7 @@ pnpm bootstrap
   - GitHub OIDC provider, `PandoksGithubActions` CI role, and repo vars (`AWS_ROLE_ARN`,
     `AWS_REGION`)
 - **`pandoks-dev`** (non-production)
+  - Cloudflare R2 state bucket (`pandoks-pulumi-state-nonproduction`)
   - KMS key `alias/pulumi-nonproduction`
   - SSM R2 token (`/pulumi/r2-state-credentials`)
 - **Local**
