@@ -7,9 +7,9 @@ import { secrets } from './secrets.ts';
 
 const scriptName = `${STAGE_NAME}-transcribe`;
 
-const correctionsNamespace = new cloudflare.WorkersKvNamespace('TranscribeCorrections', {
+const storeNamespace = new cloudflare.WorkersKvNamespace('TranscribeStore', {
   accountId: cloudflareAccountId,
-  title: `${scriptName}-corrections`
+  title: `${scriptName}-store`
 });
 
 const [bundle] = buildSync({
@@ -28,7 +28,7 @@ const worker = new cloudflare.WorkersScript('TranscribeWorker', {
   compatibilityDate: '2026-11-04',
   bindings: [
     { name: 'AI', type: 'ai' },
-    { name: 'CORRECTIONS', type: 'kv_namespace', namespaceId: correctionsNamespace.id },
+    { name: 'STORE', type: 'kv_namespace', namespaceId: storeNamespace.id },
     { name: 'AUTH_TOKEN', type: 'secret_text', text: secrets.transcribe.AuthToken }
   ]
 });

@@ -1,34 +1,30 @@
-const SPEECH_MODEL = '@cf/deepgram/nova-3';
-const CORRECTIONS_KEY = 'corrections';
-const MAX_KEYTERMS = 50;
+import { applyCorrections, loadCorrections, normalizePhrase, saveCorrections } from './corrections';
+import { createNova3 } from './nova-3';
+import { AllowanceExhaustedError, UnsupportedAudioError, type SpeechModel } from './speech-model';
+
+const DAILY_FREE_NEURONS = 10_000;
+const USAGE_TTL_SECONDS = 2 * 24 * 60 * 60;
 
 interface Env {
   AI: Ai;
-  CORRECTIONS: KVNamespace;
+  STORE: KVNamespace;
   AUTH_TOKEN: string;
 }
 
-function normalizePhrase(phrase: string): string {
-  return phrase.trim().replace(/\s+/g, ' ').toLowerCase();
+function allowanceExhaustedResponse(): Response {
+  const now = new Date();
+  const nextReset = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)
+  );
+  const retryAfterSeconds = Math.ceil((nextReset.getTime() - now.getTime()) / 1000);
+
+  return Response.json(
+    { error: 'daily free allowance used', retryAt: nextReset.toISOString() },
+    { status: 429, headers: { 'Retry-After': String(retryAfterSeconds) } }
+  );
 }
 
-async function loadCorrections(env: Env): Promise<Map<string, string>> {
-  return new Map(await env.CORRECTIONS.get<[string, string][]>(CORRECTIONS_KEY, 'json'));
-}
-
-function applyCorrections(raw: string, corrections: Map<string, string>): string {
-  if (!raw || corrections.size === 0) return raw;
-
-  const alternation = [...corrections.keys()]
-    .sort((left, right) => right.length - left.length)
-    .map((phrase) => phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+'))
-    .join('|');
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])(?:${alternation})(?![\\p{L}\\p{N}_])`, 'giu');
-
-  return raw.replace(pattern, (matched) => corrections.get(normalizePhrase(matched)) ?? matched);
-}
-
-async function handleCorrections(request: Request, env: Env): Promise<Response> {
+async function handleCorrections(request: Request, store: KVNamespace): Promise<Response> {
   let payload: unknown;
   try {
     payload = await request.json();
@@ -58,49 +54,59 @@ async function handleCorrections(request: Request, env: Env): Promise<Response> 
     updates.set(heard, correct);
   }
 
-  const stored = await loadCorrections(env);
+  const stored = await loadCorrections(store);
   for (const [heard, correct] of updates) {
     stored.delete(heard);
     stored.set(heard, correct);
   }
 
-  await env.CORRECTIONS.put(CORRECTIONS_KEY, JSON.stringify([...stored]));
+  await saveCorrections(store, stored);
   return Response.json(Object.fromEntries(updates));
 }
 
-async function handleTranscribe(request: Request, env: Env): Promise<Response> {
+async function handleTranscribe(
+  request: Request,
+  store: KVNamespace,
+  speechModel: SpeechModel
+): Promise<Response> {
   const contentType = request.headers.get('content-type');
   if (!request.body || !contentType || request.headers.get('content-length') === '0') {
     return Response.json({ error: 'missing audio body or content type' }, { status: 400 });
   }
 
-  const corrections = await loadCorrections(env);
-  const keyterms = [...new Set([...corrections.values()].reverse())]
-    .slice(0, MAX_KEYTERMS)
-    .reverse();
-  const keyterm = keyterms.length > 0 ? keyterms.join(', ') : undefined;
+  const usageKey = `usage:${new Date().toISOString().slice(0, 10)}`;
+  const usedNeurons = Number((await store.get(usageKey)) ?? 0);
+  if (usedNeurons >= DAILY_FREE_NEURONS) {
+    return allowanceExhaustedResponse();
+  }
 
-  let output: Ai_Cf_Deepgram_Nova_3_Output;
+  const corrections = await loadCorrections(store);
+  const keyterms = [...new Set([...corrections.values()].reverse())].reverse();
+
+  let transcript: string;
+  let durationSeconds: number;
   try {
-    output = await env.AI.run(SPEECH_MODEL, {
-      audio: { body: request.body, contentType },
-      smart_format: true,
-      ...(keyterm ? { keyterm } : {})
-    });
+    ({ transcript, durationSeconds } = await speechModel.transcribe(
+      { body: request.body, contentType },
+      keyterms
+    ));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('corrupt or unsupported data')) {
+    if (error instanceof UnsupportedAudioError) {
       return Response.json({ error: 'unsupported audio format' }, { status: 415 });
+    }
+    if (error instanceof AllowanceExhaustedError) {
+      return allowanceExhaustedResponse();
     }
     throw error;
   }
 
-  const alternative = output.results?.channels?.[0]?.alternatives?.[0];
-  const raw = alternative?.transcript ?? '';
-  // NOTE: Workers AI Nova-3 omits a top-level duration field.
-  const duration = alternative?.words?.at(-1)?.end ?? 0;
-  const text = applyCorrections(raw, corrections);
+  const spentNeurons = (durationSeconds / 60) * speechModel.neuronsPerAudioMinute;
+  await store.put(usageKey, String(usedNeurons + spentNeurons), {
+    expirationTtl: USAGE_TTL_SECONDS
+  });
 
-  return Response.json({ text, raw, duration });
+  const text = applyCorrections(transcript, corrections);
+  return Response.json({ text, raw: transcript, duration: durationSeconds });
 }
 
 export default {
@@ -126,7 +132,7 @@ export default {
       return Response.json({ error: 'unauthorized' }, { status: 401 });
     }
 
-    if (pathname === '/corrections') return handleCorrections(request, env);
-    return handleTranscribe(request, env);
+    if (pathname === '/corrections') return handleCorrections(request, env.STORE);
+    return handleTranscribe(request, env.STORE, createNova3(env.AI));
   }
 } satisfies ExportedHandler<Env>;

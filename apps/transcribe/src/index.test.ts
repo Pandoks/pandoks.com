@@ -99,7 +99,7 @@ let tempDirectory: string;
 let server: TestHarness;
 let baseUrl: URL;
 let aiStub: AiStubRpc;
-let correctionsStore: KVNamespace;
+let store: KVNamespace;
 
 beforeAll(async () => {
   tempDirectory = await mkdtemp(join(tmpdir(), 'transcribe-test-'));
@@ -114,7 +114,7 @@ beforeAll(async () => {
           name: 'transcribe',
           main: 'src/index.ts',
           compatibility_date: '2026-11-04',
-          kv_namespaces: [{ binding: 'CORRECTIONS', id: 'corrections' }],
+          kv_namespaces: [{ binding: 'STORE', id: 'store' }],
           services: [{ binding: 'AI', service: 'ai-stub' }],
           vars: { AUTH_TOKEN: TEST_TOKEN }
         }
@@ -131,14 +131,14 @@ beforeAll(async () => {
 
   ({ url: baseUrl } = await server.listen());
   aiStub = (await server.getWorker('ai-stub').getExport()) as unknown as AiStubRpc;
-  const env = await server.getWorker<{ CORRECTIONS: KVNamespace }>('transcribe').getEnv();
-  correctionsStore = env.CORRECTIONS;
+  const env = await server.getWorker<{ STORE: KVNamespace }>('transcribe').getEnv();
+  store = env.STORE;
 }, 30_000);
 
 beforeEach(async () => {
   await aiStub.reset();
-  const { keys } = await correctionsStore.list();
-  await Promise.all(keys.map((key) => correctionsStore.delete(key.name)));
+  const { keys } = await store.list();
+  await Promise.all(keys.map((key) => store.delete(key.name)));
 });
 
 afterAll(async () => {
@@ -468,5 +468,111 @@ describe('key terms', () => {
     await postAudio(SAMPLE_AUDIO, 'audio/mp4');
     const [call] = await aiStub.getCalls();
     expect(call.keyterm!.split(', ').slice(-2)).toEqual(['FourOhFour', 'Proto']);
+  });
+});
+
+function nextUtcMidnightMs(timestampMs: number): number {
+  const date = new Date(timestampMs);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1);
+}
+
+async function expectAllowanceExhausted(
+  response: Response,
+  beforeMs: number,
+  afterMs: number
+): Promise<void> {
+  expect(response.status).toBe(429);
+
+  const body = await response.json<{ error: string; retryAt: string }>();
+  expect(body).toEqual({ error: 'daily free allowance used', retryAt: body.retryAt });
+  expect(body.retryAt).toMatch(/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/);
+
+  const retryAtMs = Date.parse(body.retryAt);
+  expect(retryAtMs).toBeGreaterThanOrEqual(nextUtcMidnightMs(beforeMs));
+  expect(retryAtMs).toBeLessThanOrEqual(nextUtcMidnightMs(afterMs));
+
+  const retryAfterHeader = response.headers.get('retry-after');
+  expect(retryAfterHeader).toMatch(/^\d+$/);
+  const retryAfterSeconds = Number(retryAfterHeader);
+  expect(retryAfterSeconds).toBeGreaterThanOrEqual(Math.ceil((retryAtMs - afterMs) / 1000));
+  expect(retryAfterSeconds).toBeLessThanOrEqual(Math.ceil((retryAtMs - beforeMs) / 1000));
+}
+
+function transcriptEndingAt(endSeconds: number): Ai_Cf_Deepgram_Nova_3_Output {
+  return {
+    results: {
+      channels: [
+        {
+          alternatives: [
+            {
+              transcript: 'Long memo',
+              words: [{ word: 'memo', start: 0, end: endSeconds }]
+            }
+          ]
+        }
+      ]
+    }
+  };
+}
+
+describe('daily free allowance', () => {
+  it('allows transcriptions under the allowance, then returns 429 without calling the model once reached', async () => {
+    await aiStub.configure({ output: transcriptEndingAt(600) });
+    const dayBefore = new Date().toISOString().slice(0, 10);
+    const firstBeforeSeconds = Math.floor(Date.now() / 1000);
+    const first = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+    const firstAfterSeconds = Math.ceil(Date.now() / 1000);
+    const dayAfter = new Date().toISOString().slice(0, 10);
+
+    expect(first.status).toBe(200);
+    expect(await aiStub.getCalls()).toHaveLength(1);
+
+    const { keys } = await store.list({ prefix: 'usage:' });
+    expect(keys).toHaveLength(1);
+    expect([`usage:${dayBefore}`, `usage:${dayAfter}`]).toContain(keys[0].name);
+    const twoDaysSeconds = 2 * 24 * 60 * 60;
+    expect(keys[0].expiration).toBeGreaterThanOrEqual(firstBeforeSeconds + twoDaysSeconds - 5);
+    expect(keys[0].expiration).toBeLessThanOrEqual(firstAfterSeconds + twoDaysSeconds + 5);
+
+    await aiStub.configure({ output: transcriptEndingAt(700) });
+    const second = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+    expect(second.status).toBe(200);
+    expect(await aiStub.getCalls()).toHaveLength(2);
+
+    const beforeBlockedMs = Date.now();
+    const blocked = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+    const afterBlockedMs = Date.now();
+    await expectAllowanceExhausted(blocked, beforeBlockedMs, afterBlockedMs);
+    expect(await aiStub.getCalls()).toHaveLength(2);
+
+    const invalidWhileBlocked = await postAudio(null, 'audio/mp4');
+    expect(invalidWhileBlocked.status).toBe(400);
+    expect(await aiStub.getCalls()).toHaveLength(2);
+  });
+
+  it('maps the model daily-allowance error to 429 with Retry-After', async () => {
+    await aiStub.configure({
+      error:
+        "3036: You have used up your daily free allocation of 10,000 neurons. Please upgrade to Cloudflare's Workers Paid plan if you would like to continue usage."
+    });
+
+    const beforeMs = Date.now();
+    const response = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+    const afterMs = Date.now();
+    await expectAllowanceExhausted(response, beforeMs, afterMs);
+  });
+
+  it('still serves /corrections and /health when the daily allowance is exhausted', async () => {
+    await aiStub.configure({ output: transcriptEndingAt(1300) });
+    expect((await postAudio(SAMPLE_AUDIO, 'audio/mp4')).status).toBe(200);
+    expect((await postAudio(SAMPLE_AUDIO, 'audio/mp4')).status).toBe(429);
+
+    const corrections = await postCorrections({ gosti: 'Ghostty' });
+    expect(corrections.status).toBe(200);
+    expect(await corrections.json()).toEqual({ gosti: 'Ghostty' });
+
+    const health = await fetch(new URL('/health', baseUrl));
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ ok: true });
   });
 });
