@@ -36,7 +36,7 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
 2. **Deploying a stack by accident.** Pass `--stack <stack>` to every `pulumi` command; mine is
    `pandoks`. `mise.toml` defaults `AWS_PROFILE=pandoks-dev` and `Pulumi.{production,dev}.yaml` pin
    `aws:allowedAccountIds` to their AWS member accounts. `Pulumi.yaml` points at the non-production
-   state bucket; `production`'s needs the `PULUMI_BACKEND_URL` set in `deploy-infra.yaml`. For the
+   state bucket; `production` needs the `PULUMI_BACKEND_URL` set in `deploy-infra.yaml`. For the
    site, run `pnpm exec portless doctor` before `pnpm --filter web dev`, which can start a missing
    proxy with `sudo`; if doctor prints a `warn` or `fail` line (it exits 0 on a stopped proxy), give
    me its fix instead of starting the proxy or working around it with `PORTLESS=0`, `--force`, or

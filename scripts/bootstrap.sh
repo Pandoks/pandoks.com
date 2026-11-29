@@ -255,7 +255,7 @@ main() {
   cd "${REPO_ROOT}"
 
   read_pulumi_config
-  print_banner "Pulumi Bootstrap" "${PULUMI_AWS_REGION} · ${PULUMI_BUCKET}"
+  print_banner "Pulumi Bootstrap" "${PULUMI_AWS_REGION} · ${PULUMI_PRODUCTION_BUCKET} · ${PULUMI_BUCKET}"
 
   bootstrap_prod
   bootstrap_dev

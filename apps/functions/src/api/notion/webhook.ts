@@ -63,7 +63,7 @@ export const webhookHandler = async (
         parameterUrl,
         '',
         '[ACTION] Set the stack secret, then merge Pulumi.production.yaml to main through a PR:',
-        `aws ssm get-parameter --region ${env.AWS_REGION} --name ${parameterName} --with-decryption --query Parameter.Value --output text | pulumi config set --secret --stack production NotionWebhookVerificationToken`,
+        `aws ssm get-parameter --region ${env.AWS_REGION} --name ${parameterName} --with-decryption --query Parameter.Value --output text | PULUMI_BACKEND_URL='s3://pandoks-pulumi-state?endpoint=3c8d5c4cf3f877d2b7e81dd40485bdc5.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true&awssdk=v2&profile=pandoks-pulumi-state' pulumi config set --secret --stack production NotionWebhookVerificationToken`,
         '',
         '[REMINDER] Delete the temporary SSM parameter after the secret is set.'
       ].join('\n')
