@@ -23,8 +23,7 @@ export const secrets = {
   },
   github: {
     PersonalAccessToken: requireSecret('GithubPersonalAccessToken'),
-    PackageManagementToken: requireSecret('GithubPackageManagementToken'),
-    GeminiAppPrivateKey: requireSecret('GithubGeminiAppPrivateKey')
+    PackageManagementToken: requireSecret('GithubPackageManagementToken')
   },
   personal: {
     KwokPhoneNumber: requireSecret('KwokPhoneNumber'),

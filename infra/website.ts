@@ -23,8 +23,7 @@ if (isProduction) {
           'package.json',
           'packages/svelte/*',
           'pnpm-lock.yaml',
-          'pnpm-workspace.yaml',
-          'pyproject.toml' // NOTE: Pages automatically runs `pip install .` when present
+          'pnpm-workspace.yaml'
         ]
       }
     },

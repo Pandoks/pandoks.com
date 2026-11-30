@@ -6,8 +6,7 @@
   "plugins": [
     "@pandoks.com/prettier/github-markdown",
     "prettier-plugin-svelte",
-    "prettier-plugin-tailwindcss",
-    "prettier-plugin-toml"
+    "prettier-plugin-tailwindcss"
   ],
   "overrides": [
     {
@@ -26,12 +25,6 @@
       "files": "*.svelte",
       "options": {
         "parser": "svelte"
-      }
-    },
-    {
-      "files": "*.toml",
-      "options": {
-        "singleQuote": false
       }
     }
   ]

@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   claude:
-    if: &reviewable >-
+    if: >-
       ${{
         !github.event.pull_request.draft &&
         (github.event.pull_request.user.type != 'Bot' ||
@@ -115,62 +115,3 @@ jobs:
         with:
           name: claude-transcript
           path: ~/.claude/projects
-
-  gemini:
-    if: *reviewable
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Pandoks/skills
-          ref: cf80975dbd825ec70a6225d0c71d0699b02f1f9c
-          path: .gemini-skills
-          persist-credentials: false
-
-      - name: Install test-audit skill
-        shell: bash
-        run: |
-          mkdir -p "${HOME}/.gemini/skills"
-          mv .gemini-skills/skills/test-audit "${HOME}/.gemini/skills/"
-          rm -rf .gemini-skills
-
-      - uses: ./.github/actions/setup-mise
-        with:
-          tools: python uv
-
-      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: tag:ci
-
-      - name: Get pandoks-gemini[bot] token
-        id: gemini-app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: Iv23liO7LwTHugcrphjw
-          private-key: ${{ secrets.GEMINI_APP_PRIVATE_KEY }}
-          permission-pull-requests: write
-
-      - name: Review with Gemini
-        env:
-          GOOGLE_GEMINI_BASE_URL: https://cliproxyapi.tailb2c81d.ts.net
-          GEMINI_API_KEY: cliproxyapi
-          GH_TOKEN: ${{ steps.gemini-app.outputs.token }}
-        run: uv run --package ai-review --locked scripts/ai-review/gemini.py
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() }}
-        with:
-          name: gemini-transcript
-          path: ~/.gemini/antigravity/brain/*/.system_generated/logs/transcript_full.jsonl
-          include-hidden-files: true
