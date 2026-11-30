@@ -12,7 +12,7 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/log.sh"
 . "${REPO_ROOT}/scripts/lib/ui.sh"
 . "${REPO_ROOT}/scripts/lib/aws.sh"
-. "${REPO_ROOT}/scripts/lib/device-login.sh"
+. "${REPO_ROOT}/scripts/lib/device.sh"
 
 usage() {
   printf "Usage: %s [--device [<device-name>] [--trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>]]\n\nSets up this machine for development: installs mise tools and pnpm\ndependencies, signs into AWS SSO, configures the Pulumi state profile,\nand verifies Pulumi state access.\n\nOptions:\n  --device [<device-name>]\n      Always-on hosts: instead of SSO, issue this device's 1-year certificate\n      (macOS login keychain or Linux files), configure AWS profile <device-name>\n      (prompts with saved mise.local.toml profile or '%s' when omitted),\n      and set it in mise.local.toml\n  --trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>\n      DeviceLogin*Arn outputs of the dev stack, for a device that cannot read them yet\n" "$0" "${DEVICE_LOGIN_DEFAULT_NAME}"

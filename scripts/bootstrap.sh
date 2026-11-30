@@ -13,7 +13,7 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/prompt.sh"
 . "${REPO_ROOT}/scripts/lib/ui.sh"
 . "${REPO_ROOT}/scripts/lib/aws.sh"
-. "${REPO_ROOT}/scripts/lib/device-login.sh"
+. "${REPO_ROOT}/scripts/lib/device.sh"
 
 readonly KMS_PRODUCTION_ALIAS='pulumi-production'
 readonly KMS_NONPRODUCTION_ALIAS='pulumi-nonproduction'
