@@ -154,10 +154,7 @@ ensure_github_role() {
       "Condition": {
         "StringEquals": {
           "${GITHUB_OIDC_HOST}:aud": "sts.amazonaws.com",
-          "${GITHUB_OIDC_HOST}:sub": [
-            "repo:${ensure_github_role_repo}:environment:production",
-            "repo:${ensure_github_role_repo}:ref:refs/heads/main"
-          ]
+          "${GITHUB_OIDC_HOST}:sub": "repo:${ensure_github_role_repo}:environment:production"
         }
       }
     }
