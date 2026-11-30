@@ -27,25 +27,38 @@ ensure_device_login_dir() {
 
 validate_device_name() {
   validate_device_name_value=$1
-  case "${validate_device_name_value}" in
-    '' | ca | default | pandoks-dev | pandoks-production | pandoks-pulumi-state | -* | .* | *[!A-Za-z0-9._-]*)
-      die "Invalid device name '${validate_device_name_value}': use letters, digits, '.', '_', or '-' (cannot be 'ca', 'default', 'pandoks-dev', 'pandoks-production', 'pandoks-pulumi-state', or start with '-' or '.')"
-      ;;
-  esac
+  if ! (
+    LC_ALL=C
+    case "${validate_device_name_value}" in
+      '' | ca | default | pandoks-dev | pandoks-production | pandoks-pulumi-state | -* | .* | *[!A-Za-z0-9._-]*)
+        exit 1
+        ;;
+    esac
+  ) then
+    die "Invalid device name '${validate_device_name_value}': use ASCII letters, digits, '.', '_', or '-' (cannot be 'ca', 'default', 'pandoks-dev', 'pandoks-production', 'pandoks-pulumi-state', or start with '-' or '.')"
+  fi
   [ "${#validate_device_name_value}" -le 64 ] \
     || die "Invalid device name '${validate_device_name_value}': must be at most 64 characters (X.509 CN limit)"
 }
 
 prompt_device_name() {
+  prompt_device_name_default="${DEVICE_LOGIN_DEFAULT_NAME}"
+  if [ -f "${REPO_ROOT}/mise.local.toml" ] \
+    && prompt_device_name_saved=$(mise set --file "${REPO_ROOT}/mise.local.toml" AWS_PROFILE 2> /dev/null); then
+    case "${prompt_device_name_saved}" in
+      '' | ca | default | pandoks-dev | pandoks-production | pandoks-pulumi-state) ;;
+      *) prompt_device_name_default="${prompt_device_name_saved}" ;;
+    esac
+  fi
   if [ -t 0 ]; then
-    printf "%b│%b  Device / AWS profile name [%s]: " "${DIM}" "${NORMAL}" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
+    printf "%b│%b  Device / AWS profile name [%s]: " "${DIM}" "${NORMAL}" "${prompt_device_name_default}" >&2
   fi
   prompt_device_name_input=''
   if IFS= read -r prompt_device_name_input || [ -n "${prompt_device_name_input}" ]; then
-    prompt_device_name_value=${prompt_device_name_input:-${DEVICE_LOGIN_DEFAULT_NAME}}
+    prompt_device_name_value=${prompt_device_name_input:-${prompt_device_name_default}}
   else
     [ -t 0 ] && printf '\n' >&2
-    prompt_device_name_value=${DEVICE_LOGIN_DEFAULT_NAME}
+    prompt_device_name_value=${prompt_device_name_default}
   fi
   validate_device_name "${prompt_device_name_value}"
   printf '%s\n' "${prompt_device_name_value}"
@@ -119,19 +132,22 @@ ${find_device_identities_line}"
 ensure_device_login_ca() {
   ensure_device_login_ca_key="${DEVICE_LOGIN_DIR}/ca.key"
   ensure_device_login_ca_certificate="${DEVICE_LOGIN_DIR}/ca.pem"
+  ensure_device_login_ca_created=0
 
   if [ -f "${ensure_device_login_ca_certificate}" ]; then
     print_ok "Device login CA (${ensure_device_login_ca_certificate})"
   else
     [ ! -f "${ensure_device_login_ca_key}" ] \
       || die "CA key already exists without ${ensure_device_login_ca_certificate}: ${ensure_device_login_ca_key}"
-    (: < /dev/tty) 2> /dev/null || die "'device-login ca init' needs a terminal for the CA key passphrase"
+    (: < /dev/tty) 2> /dev/null || die "'pnpm bootstrap' needs a terminal for the CA key passphrase"
 
     ensure_device_login_dir
-    DEVICE_LOGIN_TEMP_DIR=$(mktemp -d "${DEVICE_LOGIN_DIR}/.tmp.XXXXXX")
+    DEVICE_LOGIN_TEMP_DIR=$(umask 077 && mktemp -d "${DEVICE_LOGIN_DIR}/.tmp.XXXXXX")
 
     # NOTE: explicit -config avoids OpenSSL 4 failing when its default openssl.cnf is absent
-    cat > "${DEVICE_LOGIN_TEMP_DIR}/ca.cnf" << 'EOF'
+    (
+      umask 077
+      cat > "${DEVICE_LOGIN_TEMP_DIR}/ca.cnf" << 'EOF'
 [req]
 distinguished_name = dn
 [dn]
@@ -140,26 +156,30 @@ basicConstraints = critical, CA:TRUE
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
 EOF
-
-    run_openssl genrsa -aes256 -out "${DEVICE_LOGIN_TEMP_DIR}/ca.key" 4096
-    run_openssl req -new -x509 \
-      -key "${DEVICE_LOGIN_TEMP_DIR}/ca.key" \
-      -sha256 \
-      -days 3650 \
-      -subj "/CN=${DEVICE_LOGIN_CA_CN}" \
-      -config "${DEVICE_LOGIN_TEMP_DIR}/ca.cnf" \
-      -extensions v3_ca \
-      -out "${DEVICE_LOGIN_TEMP_DIR}/ca.pem"
+      run_openssl genrsa -aes256 -out "${DEVICE_LOGIN_TEMP_DIR}/ca.key" 4096
+      run_openssl req -new -x509 \
+        -key "${DEVICE_LOGIN_TEMP_DIR}/ca.key" \
+        -sha256 \
+        -days 3650 \
+        -subj "/CN=${DEVICE_LOGIN_CA_CN}" \
+        -config "${DEVICE_LOGIN_TEMP_DIR}/ca.cnf" \
+        -extensions v3_ca \
+        -out "${DEVICE_LOGIN_TEMP_DIR}/ca.pem"
+    )
     mv "${DEVICE_LOGIN_TEMP_DIR}/ca.key" "${ensure_device_login_ca_key}"
     mv "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" "${ensure_device_login_ca_certificate}"
+    remove_device_login_temp_dir
 
+    ensure_device_login_ca_created=1
     print_added "Device login CA (${ensure_device_login_ca_certificate})"
   fi
 
-  printf "%b│%b  CA key: %s (passphrase-protected; move offline after issuing device certificates)\n" "${DIM}" "${NORMAL}" "${ensure_device_login_ca_key}"
-  printf "%b│%b\n" "${DIM}" "${NORMAL}"
-  printf "%b│%b  %bStore the CA certificate in Pulumi%b\n" "${DIM}" "${NORMAL}" "${BOLD}" "${NORMAL}"
-  printf "%b│%b  %bpulumi config set --raw --stack dev DeviceLoginCaCertificate < %s%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${ensure_device_login_ca_certificate}" "${NORMAL}"
+  if [ "${ensure_device_login_ca_created}" -eq 1 ] || ! grep -q 'DeviceLoginCaCertificate:' "${REPO_ROOT}/Pulumi.dev.yaml" 2> /dev/null; then
+    printf "%b│%b  CA key: %s (passphrase-protected; move offline after issuing device certificates)\n" "${DIM}" "${NORMAL}" "${ensure_device_login_ca_key}"
+    printf "%b│%b\n" "${DIM}" "${NORMAL}"
+    printf "%b│%b  %bStore the CA certificate in Pulumi%b\n" "${DIM}" "${NORMAL}" "${BOLD}" "${NORMAL}"
+    printf "%b│%b  %bpulumi config set --raw --stack dev DeviceLoginCaCertificate < %s%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${ensure_device_login_ca_certificate}" "${NORMAL}"
+  fi
 }
 
 ensure_device_certificate() {
@@ -173,7 +193,7 @@ ensure_device_certificate() {
   ensure_device_certificate_expired=''
 
   [ -f "${ensure_device_certificate_ca_certificate}" ] \
-    || die "Missing CA certificate: ${ensure_device_certificate_ca_certificate} (copy it from the CA machine, where 'pnpm bootstrap device-login ca init' creates it)"
+    || die "Missing CA certificate: ${ensure_device_certificate_ca_certificate} (copy it from the CA machine, where 'pnpm bootstrap' creates it)"
 
   if [ "${ensure_device_certificate_os}" = "Darwin" ]; then
     ensure_device_certificate_keychain=$(security login-keychain 2> /dev/null | sed 's/^[[:space:]]*"//;s/"[[:space:]]*$//')
@@ -341,15 +361,17 @@ ensure_mise_aws_profile() {
 
 verify_device_login() {
   verify_device_login_profile=$1
+  verify_device_login_account_id=$(read_pulumi_allowed_account_id dev)
+  [ -n "${verify_device_login_account_id}" ] || die "Could not read aws:allowedAccountIds from Pulumi.dev.yaml"
   verify_device_login_arn=$(aws sts get-caller-identity --profile "${verify_device_login_profile}" --query Arn --output text) \
     || die "AWS device login verification failed for profile '${verify_device_login_profile}'"
 
   case "${verify_device_login_arn}" in
-    arn:aws:sts::*:assumed-role/device-login/*)
+    "arn:aws:sts::${verify_device_login_account_id}:assumed-role/device-login/"*)
       print_ok "AWS device login (${verify_device_login_arn})"
       ;;
     *)
-      die "Profile '${verify_device_login_profile}' resolved to ${verify_device_login_arn}, not the device-login role"
+      die "Profile '${verify_device_login_profile}' resolved to ${verify_device_login_arn}, not the dev device-login role (account ${verify_device_login_account_id})"
       ;;
   esac
 }

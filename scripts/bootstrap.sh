@@ -22,7 +22,7 @@ readonly GITHUB_OIDC_HOST='token.actions.githubusercontent.com'
 readonly CI_ROLE_NAME='PandoksGithubActions'
 
 usage() {
-  printf "Usage: %s [device-login ca init]\n\nAdmin-only one-time bootstrap for both AWS member accounts (no arguments):\n  - pandoks-production: R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n  - pandoks-dev: nonproduction KMS key, SSM R2 token\n  - local ~/.aws/config profile for Pulumi state\n\ndevice-login ca init: create the private CA for per-device AWS dev login\n(devices then run ./scripts/setup.sh --device-login [<device-name>])\n" "$0"
+  printf "Usage: %s\n\nAdmin-only one-time bootstrap for both AWS member accounts:\n  - pandoks-production: R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n  - pandoks-dev: nonproduction KMS key, SSM R2 token\n  - local ~/.aws/config profile for Pulumi state\n  - private CA for per-device AWS dev login (~/.aws/device-login/ca.pem)\n" "$0"
 }
 
 ensure_github_login() {
@@ -243,19 +243,6 @@ bootstrap_dev() {
 main() {
   case "${1:-}" in
     '') ;;
-    device-login)
-      [ "$*" = 'device-login ca init' ] || die "Unknown argument: $*"
-
-      umask 077
-      trap 'cleanup_on_exit' EXIT
-      trap 'exit 130' HUP INT TERM
-
-      print_banner "Device Login" "${DEVICE_LOGIN_DIR}"
-      print_section "Certificate Authority"
-      ensure_device_login_ca
-      print_footer "Device login CA ready"
-      return
-      ;;
     -h | --help)
       usage
       exit 0
@@ -266,7 +253,7 @@ main() {
   esac
 
   trap 'cleanup_on_exit' EXIT
-  trap 'exit 130' INT TERM
+  trap 'exit 130' HUP INT TERM
   cd "${REPO_ROOT}"
 
   read_pulumi_config
@@ -277,6 +264,9 @@ main() {
 
   print_section "Local Profile"
   ensure_pulumi_state_profile "${PULUMI_AWS_REGION}"
+
+  print_section "Device Login CA"
+  ensure_device_login_ca
 
   print_footer "Bootstrap complete"
 }

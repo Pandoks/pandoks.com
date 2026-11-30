@@ -44,9 +44,8 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    process runs from this checkout; otherwise tell me. `pulumi preview` changes nothing, but
    `pulumi up` on `dev` with zero nodes deletes Tailscale devices tagged for `dev`. Run `pulumi up`,
    `refresh`, `destroy`, or `stack init` only when I ask. If AWS credentials are missing or expired,
-   ask me to run `pnpm sso` (on device-login hosts:
-   `./scripts/setup.sh --device-login [<device-name>]` to renew the cert, or
-   `pnpm sso --profile pandoks-production` for prod).
+   ask me to run `pnpm sso` (on device-login hosts: `./scripts/setup.sh --device [<device-name>]` to
+   renew the cert, or `pnpm sso --profile pandoks-production` for prod).
 3. **Editing my checkout from an experiment.** Use absolute paths in experiment copies;
    `mise exec -C <dir>` runs inside `<dir>`, so never point it at my checkout. Leave my staged and
    unstaged changes alone.
@@ -93,9 +92,9 @@ are unpinned globals; run repo commands, `kubectl` included, as `mise exec -- <c
 checkout.
 
 - `./scripts/setup.sh` sets up tools/deps, the dev AWS profile (`pandoks-dev` SSO, or
-  `--device-login [<name>]`, default `pandoks-host` via `mise.local.toml`), and the Pulumi state
-  profile; `pnpm bootstrap` (mine to run) creates both accounts' KMS keys, SSM R2 tokens, R2 bucket,
-  and prod CI role; `pnpm bootstrap device-login ca init` creates the CA.
+  `--device [<device-name>]`, defaulting to `pandoks-host` and recorded in `mise.local.toml`), and
+  the Pulumi state profile; `pnpm bootstrap` (mine to run) creates both accounts' KMS keys, SSM R2
+  tokens, R2 bucket, prod CI role, and device-login CA.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.

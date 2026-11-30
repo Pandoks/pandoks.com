@@ -15,7 +15,7 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/device-login.sh"
 
 usage() {
-  printf "Usage: %s [--device-login [<device-name>] [--trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>]]\n\nSets up this machine for development: installs mise tools and pnpm\ndependencies, signs into AWS SSO, configures the Pulumi state profile,\nand verifies Pulumi state access.\n\nOptions:\n  --device-login [<device-name>]\n      Always-on hosts: instead of SSO, issue this device's 1-year certificate\n      (macOS login keychain or Linux files), configure AWS profile <device-name>\n      (prompts with default '%s' when omitted), and set it in mise.local.toml\n  --trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>\n      DeviceLogin*Arn outputs of the dev stack, for a device that cannot read them yet\n" "$0" "${DEVICE_LOGIN_DEFAULT_NAME}"
+  printf "Usage: %s [--device [<device-name>] [--trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>]]\n\nSets up this machine for development: installs mise tools and pnpm\ndependencies, signs into AWS SSO, configures the Pulumi state profile,\nand verifies Pulumi state access.\n\nOptions:\n  --device [<device-name>]\n      Always-on hosts: instead of SSO, issue this device's 1-year certificate\n      (macOS login keychain or Linux files), configure AWS profile <device-name>\n      (prompts with saved mise.local.toml profile or '%s' when omitted),\n      and set it in mise.local.toml\n  --trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>\n      DeviceLogin*Arn outputs of the dev stack, for a device that cannot read them yet\n" "$0" "${DEVICE_LOGIN_DEFAULT_NAME}"
 }
 
 ensure_mise_tools() {
@@ -90,11 +90,11 @@ main() {
 
   while [ $# -gt 0 ]; do
     case "$1" in
-      --device-login)
+      --device)
         main_device_login=1
         if [ $# -ge 2 ]; then
           case "$2" in
-            --trust-anchor-arn | --profile-arn | --role-arn | -h | --help)
+            -*)
               shift
               ;;
             *)
@@ -133,7 +133,7 @@ main() {
   done
 
   if [ -n "${main_trust_anchor_arn}${main_profile_arn}${main_role_arn}" ]; then
-    [ "${main_device_login}" -eq 1 ] || die "--trust-anchor-arn, --profile-arn, and --role-arn need --device-login"
+    [ "${main_device_login}" -eq 1 ] || die "--trust-anchor-arn, --profile-arn, and --role-arn need --device"
     [ -n "${main_trust_anchor_arn}" ] && [ -n "${main_profile_arn}" ] && [ -n "${main_role_arn}" ] \
       || die "Pass all three of --trust-anchor-arn, --profile-arn, and --role-arn, or none"
   fi

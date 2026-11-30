@@ -1,4 +1,5 @@
 import './providers.ts';
+import { outputs as deviceLoginOutputs } from './device-login.ts';
 import { isCoreStack } from '@pandoks.com/infra/stack';
 import { outputs as secretOutputs } from './secrets.ts';
 import { outputs as dnsOutputs } from './dns.ts';
@@ -9,7 +10,6 @@ import './website.ts';
 import { outputs as tailscaleOutputs } from './tailscale.ts';
 import { outputs as kubernetesOutputs } from './kubernetes.ts';
 import './dev.ts';
-import { outputs as deviceLoginOutputs } from './device-login.ts';
 
 let coreOutputs: Record<string, unknown> = {};
 if (isCoreStack) {
