@@ -2,16 +2,19 @@ import * as pulumi from '@pulumi/pulumi';
 import * as aws from '@pulumi/aws';
 import { isDev } from '@pandoks.com/infra/stack';
 
-const SESSION_DURATION_SECONDS = 3600;
 const DEFAULT_POLICY_ARNS: string[] = [aws.iam.ManagedPolicy.AdministratorAccess];
 
 export const outputs: Record<string, pulumi.Output<string>> = {};
 
 if (isDev) {
   const config = new pulumi.Config();
-  const caCertificate = config.requireSecret('DeviceLoginCaCertificate');
+  const caCertificate = config.require('DeviceLoginCaCertificate');
   const deviceNames = config.requireObject<string[]>('DeviceLoginDeviceNames');
   const policyArns = config.getObject<string[]>('DeviceLoginPolicyArns') ?? DEFAULT_POLICY_ARNS;
+
+  if (deviceNames.length === 0) {
+    throw new Error('DeviceLoginDeviceNames must list at least one device');
+  }
 
   const trustAnchor = new aws.rolesanywhere.TrustAnchor('DeviceLoginTrustAnchor', {
     name: 'device-login',
@@ -48,7 +51,6 @@ if (isDev) {
 
   const role = new aws.iam.Role('DeviceLoginRole', {
     name: 'device-login',
-    maxSessionDuration: SESSION_DURATION_SECONDS,
     assumeRolePolicy: assumeRolePolicy.json
   });
 
@@ -65,7 +67,6 @@ if (isDev) {
   const profile = new aws.rolesanywhere.Profile('DeviceLoginProfile', {
     name: 'device-login',
     enabled: true,
-    durationSeconds: SESSION_DURATION_SECONDS,
     roleArns: [role.arn]
   });
 

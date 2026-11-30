@@ -18,7 +18,7 @@ usage_device_login() {
 
   printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %bca init%b\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Create the private CA in ~/.aws/device-login\n\n" >&2
+  printf "      Create the private CA in ~/.aws/device-login (prompts for a key passphrase)\n\n" >&2
 
   printf "  %bissue%b <device-name>\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Issue a 1-year device certificate (macOS login keychain or Linux files)\n\n" >&2
@@ -40,8 +40,8 @@ ensure_device_login_dir() {
 validate_device_name() {
   validate_device_name_value=$1
   case "${validate_device_name_value}" in
-    '' | -* | .* | *[!A-Za-z0-9._-]*)
-      die "Invalid device name '${validate_device_name_value}': use letters, digits, '.', '_', or '-' (cannot start with '-' or '.')"
+    '' | ca | -* | .* | *[!A-Za-z0-9._-]*)
+      die "Invalid device name '${validate_device_name_value}': use letters, digits, '.', '_', or '-' (cannot be 'ca' or start with '-' or '.')"
       ;;
   esac
 }
@@ -90,7 +90,10 @@ ${find_device_identities_line}"
             | openssl x509 -noout -subject -nameopt RFC2253 2> /dev/null \
             | sed -n 's/^subject=[[:space:]]*//p')
           [ "${find_device_identities_subject}" = "CN=${find_device_identities_name}" ] || continue
-          printf '%s\n' "${find_device_identities_pem}" | verify_certificate_ca "${find_device_identities_ca_certificate}" || continue
+          if ! printf '%s\n' "${find_device_identities_pem}" | verify_certificate_ca "${find_device_identities_ca_certificate}"; then
+            printf 'foreign %s\n' "${find_device_identities_hash}"
+            continue
+          fi
 
           if printf '%s\n' "${find_device_identities_pem}" | openssl x509 -checkend 0 -noout > /dev/null 2>&1; then
             printf 'valid %s\n' "${find_device_identities_hash}"
@@ -125,9 +128,10 @@ cmd_device_login_ca_init() {
   else
     [ ! -f "${cmd_device_login_ca_init_key}" ] \
       || die "CA key already exists without ${cmd_device_login_ca_init_certificate}: ${cmd_device_login_ca_init_key}"
+    (: < /dev/tty) 2> /dev/null || die "'device-login ca init' needs a terminal for the CA key passphrase"
 
     ensure_device_login_dir
-    DEVICE_LOGIN_TEMP_DIR=$(mktemp -d)
+    DEVICE_LOGIN_TEMP_DIR=$(mktemp -d "${DEVICE_LOGIN_DIR}/.tmp.XXXXXX")
 
     # NOTE: explicit -config avoids OpenSSL 4 failing when its default openssl.cnf is absent
     cat > "${DEVICE_LOGIN_TEMP_DIR}/ca.cnf" << 'EOF'
@@ -140,7 +144,7 @@ keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
 EOF
 
-    run_openssl genrsa -out "${DEVICE_LOGIN_TEMP_DIR}/ca.key" 4096
+    run_openssl genrsa -aes256 -out "${DEVICE_LOGIN_TEMP_DIR}/ca.key" 4096
     run_openssl req -new -x509 \
       -key "${DEVICE_LOGIN_TEMP_DIR}/ca.key" \
       -sha256 \
@@ -155,9 +159,9 @@ EOF
     log_added "Device login CA (${cmd_device_login_ca_init_certificate})"
   fi
 
-  printf "  CA key: %s (move offline after issuing device certificates)\n" "${cmd_device_login_ca_init_key}"
+  printf "  CA key: %s (passphrase-protected; move offline after issuing device certificates)\n" "${cmd_device_login_ca_init_key}"
   printf "  Store the CA certificate in Pulumi:\n"
-  printf "    pulumi config set --secret --raw --stack dev DeviceLoginCaCertificate < %s\n" "${cmd_device_login_ca_init_certificate}"
+  printf "    pulumi config set --raw --stack dev DeviceLoginCaCertificate < %s\n" "${cmd_device_login_ca_init_certificate}"
 }
 
 cmd_device_login_issue() {
@@ -191,6 +195,9 @@ cmd_device_login_issue() {
     [ -n "${cmd_device_login_issue_keychain}" ] || die "Could not locate macOS login keychain"
 
     cmd_device_login_issue_identities=$(find_device_identities "${cmd_device_login_issue_name}" "${cmd_device_login_issue_keychain}" "${cmd_device_login_issue_ca_certificate}")
+    cmd_device_login_issue_foreign=$(printf '%s\n' "${cmd_device_login_issue_identities}" | sed -n 's/^foreign //p' | tr '\n' ' ')
+    [ -z "${cmd_device_login_issue_foreign}" ] \
+      || die "Login keychain has CN=${cmd_device_login_issue_name} identities from another CA, which aws_signing_helper cannot tell apart; delete each with 'security delete-identity -Z <hash>' or use another device name: ${cmd_device_login_issue_foreign}"
     if printf '%s\n' "${cmd_device_login_issue_identities}" | grep -q '^valid '; then
       log_ok "Device certificate ${cmd_device_login_issue_name} (login keychain)"
       return 0
@@ -208,9 +215,10 @@ cmd_device_login_issue() {
 
   [ -f "${cmd_device_login_issue_ca_key}" ] \
     || die "Missing CA private key: ${cmd_device_login_issue_ca_key} (copy your offline CA key back to issue or renew)"
+  (: < /dev/tty) 2> /dev/null || die "'device-login issue' needs a terminal for the CA key passphrase"
 
   ensure_device_login_dir
-  DEVICE_LOGIN_TEMP_DIR=$(mktemp -d)
+  DEVICE_LOGIN_TEMP_DIR=$(mktemp -d "${DEVICE_LOGIN_DIR}/.tmp.XXXXXX")
 
   cat > "${DEVICE_LOGIN_TEMP_DIR}/device.cnf" << 'EOF'
 [req]
@@ -263,7 +271,7 @@ ${cmd_device_login_issue_expired}
 EOF
     fi
 
-    security import "${DEVICE_LOGIN_TEMP_DIR}/device.p12" -k "${cmd_device_login_issue_keychain}" -f pkcs12 -P device-login > /dev/null
+    security import "${DEVICE_LOGIN_TEMP_DIR}/device.p12" -k "${cmd_device_login_issue_keychain}" -f pkcs12 -x -P device-login > /dev/null
 
     log_added "Device certificate ${cmd_device_login_issue_name} (login keychain)"
   else
@@ -394,11 +402,18 @@ cmd_device_login_verify() {
     usage_device_login 1
   fi
 
-  if cmd_device_login_verify_arn=$(aws sts get-caller-identity --profile "${AWS_DEV_PROFILE}" --query Arn --output text); then
-    log_ok "AWS device login (${cmd_device_login_verify_arn})"
-  else
-    die "AWS device login verification failed for profile '${AWS_DEV_PROFILE}'"
-  fi
+  cmd_device_login_verify_account_id=$(cd "${REPO_ROOT}" && read_pulumi_allowed_account_id dev)
+  cmd_device_login_verify_arn=$(aws sts get-caller-identity --profile "${AWS_DEV_PROFILE}" --query Arn --output text) \
+    || die "AWS device login verification failed for profile '${AWS_DEV_PROFILE}'"
+
+  case "${cmd_device_login_verify_arn}" in
+    "arn:aws:sts::${cmd_device_login_verify_account_id}:assumed-role/device-login/"*)
+      log_ok "AWS device login (${cmd_device_login_verify_arn})"
+      ;;
+    *)
+      die "Profile '${AWS_DEV_PROFILE}' resolved to ${cmd_device_login_verify_arn}, not the device-login role in account ${cmd_device_login_verify_account_id} (run 'pnpm bootstrap device-login configure <device-name>')"
+      ;;
+  esac
 }
 
 cmd_device_login() {
