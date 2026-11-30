@@ -56,7 +56,7 @@ if (isDev) {
 
   for (const policyArn of policyArns) {
     new aws.iam.RolePolicyAttachment(
-      `DeviceLoginRolePolicyAttachment-${policyArn.replace(/^.*:policy\//, '')}`,
+      `DeviceLoginRolePolicyAttachment-${policyArn.replace(/^arn:aws:iam::/, '')}`,
       {
         role: role.name,
         policyArn

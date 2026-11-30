@@ -35,4 +35,4 @@ python.uv_venv_auto = "source" # auto-activate uv-created .venvs (uv.lock projec
 # uv resolves interpreters from PATH (mise's python) instead of downloading its own
 UV_PYTHON_PREFERENCE = "system"
 # default local profile (non-production); CI writes its OIDC credentials to the same profile name
-AWS_PROFILE = "pandoks-dev"
+AWS_PROFILE = "{{ env.AWS_PROFILE | default(value='pandoks-dev', boolean=true) }}"
