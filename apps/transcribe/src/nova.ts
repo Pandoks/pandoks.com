@@ -1,18 +1,15 @@
 import { AllowanceExhaustedError, UnsupportedAudioError, type SpeechModel } from './speech-model';
 
-const MODEL = '@cf/deepgram/nova-3';
-const MAX_KEYTERMS = 50;
-const NEURONS_PER_AUDIO_MINUTE = 472.73;
-
 export function nova3(ai: Ai): SpeechModel {
   return {
-    neuronsPerAudioMinute: NEURONS_PER_AUDIO_MINUTE,
+    neuronsPerAudioMinute: 472.73,
     async transcribe(audio, keyterms) {
-      const keyterm = keyterms.slice(-MAX_KEYTERMS).join(', ');
+      const maxKeyterms = 50;
+      const keyterm = keyterms.slice(-maxKeyterms).join(', ');
 
       let output: Ai_Cf_Deepgram_Nova_3_Output;
       try {
-        output = await ai.run(MODEL, {
+        output = await ai.run('@cf/deepgram/nova-3', {
           audio,
           smart_format: true,
           ...(keyterm ? { keyterm } : {})
