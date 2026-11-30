@@ -1,5 +1,5 @@
 import { applyCorrections, loadCorrections, normalizePhrase, saveCorrections } from './corrections';
-import { createNova3 } from './nova-3';
+import { nova3 } from './nova';
 import { AllowanceExhaustedError, UnsupportedAudioError, type SpeechModel } from './speech-model';
 
 const DAILY_FREE_NEURONS = 10_000;
@@ -139,6 +139,6 @@ export default {
     }
 
     if (pathname === '/corrections') return handleCorrections(request, env.STORE);
-    return handleTranscribe(request, env.STORE, createNova3(env.AI));
+    return handleTranscribe(request, env.STORE, nova3(env.AI));
   }
 } satisfies ExportedHandler<Env>;

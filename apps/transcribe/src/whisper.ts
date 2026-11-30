@@ -3,7 +3,7 @@ import { AllowanceExhaustedError, UnsupportedAudioError, type SpeechModel } from
 const MODEL = '@cf/openai/whisper-large-v3-turbo';
 const NEURONS_PER_AUDIO_MINUTE = 46.63;
 
-export function createWhisperLargeV3Turbo(ai: Ai): SpeechModel {
+export function whisperLargeV3Turbo(ai: Ai): SpeechModel {
   return {
     neuronsPerAudioMinute: NEURONS_PER_AUDIO_MINUTE,
     async transcribe(audio, keyterms) {

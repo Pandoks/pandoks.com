@@ -4,7 +4,7 @@ const MODEL = '@cf/deepgram/nova-3';
 const MAX_KEYTERMS = 50;
 const NEURONS_PER_AUDIO_MINUTE = 472.73;
 
-export function createNova3(ai: Ai): SpeechModel {
+export function nova3(ai: Ai): SpeechModel {
   return {
     neuronsPerAudioMinute: NEURONS_PER_AUDIO_MINUTE,
     async transcribe(audio, keyterms) {
