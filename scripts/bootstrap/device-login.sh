@@ -123,8 +123,11 @@ cmd_device_login_ca_init() {
   cmd_device_login_ca_init_key="${DEVICE_LOGIN_DIR}/ca.key"
   cmd_device_login_ca_init_certificate="${DEVICE_LOGIN_DIR}/ca.pem"
 
+  print_banner "Device Login" "${AWS_DEV_PROFILE} · ${DEVICE_LOGIN_DIR}"
+  print_section "Certificate Authority"
+
   if [ -f "${cmd_device_login_ca_init_certificate}" ]; then
-    log_ok "Device login CA (${cmd_device_login_ca_init_certificate})"
+    print_ok "Device login CA (${cmd_device_login_ca_init_certificate})"
   else
     [ ! -f "${cmd_device_login_ca_init_key}" ] \
       || die "CA key already exists without ${cmd_device_login_ca_init_certificate}: ${cmd_device_login_ca_init_key}"
@@ -156,12 +159,13 @@ EOF
     mv "${DEVICE_LOGIN_TEMP_DIR}/ca.key" "${cmd_device_login_ca_init_key}"
     mv "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" "${cmd_device_login_ca_init_certificate}"
 
-    log_added "Device login CA (${cmd_device_login_ca_init_certificate})"
+    print_added "Device login CA (${cmd_device_login_ca_init_certificate})"
   fi
 
-  printf "  CA key: %s (passphrase-protected; move offline after issuing device certificates)\n" "${cmd_device_login_ca_init_key}"
-  printf "  Store the CA certificate in Pulumi:\n"
-  printf "    pulumi config set --raw --stack dev DeviceLoginCaCertificate < %s\n" "${cmd_device_login_ca_init_certificate}"
+  printf "%b│%b  CA key: %s (passphrase-protected; move offline after issuing device certificates)\n" "${DIM}" "${NORMAL}" "${cmd_device_login_ca_init_key}"
+  printf "%b│%b\n" "${DIM}" "${NORMAL}"
+  printf "%b│%b  %bStore the CA certificate in Pulumi%b\n" "${DIM}" "${NORMAL}" "${BOLD}" "${NORMAL}"
+  printf "%b│%b  %bpulumi config set --raw --stack dev DeviceLoginCaCertificate < %s%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${cmd_device_login_ca_init_certificate}" "${NORMAL}"
 }
 
 cmd_device_login_issue() {
@@ -179,6 +183,9 @@ cmd_device_login_issue() {
 
   cmd_device_login_issue_name=$1
   validate_device_name "${cmd_device_login_issue_name}"
+
+  print_banner "Device Login" "${AWS_DEV_PROFILE} · ${DEVICE_LOGIN_DIR}"
+  print_section "Device Certificate"
 
   cmd_device_login_issue_ca_key="${DEVICE_LOGIN_DIR}/ca.key"
   cmd_device_login_issue_ca_certificate="${DEVICE_LOGIN_DIR}/ca.pem"
@@ -199,7 +206,7 @@ cmd_device_login_issue() {
     [ -z "${cmd_device_login_issue_foreign}" ] \
       || die "Login keychain has CN=${cmd_device_login_issue_name} identities from another CA, which aws_signing_helper cannot tell apart; delete each with 'security delete-identity -Z <hash>' or use another device name: ${cmd_device_login_issue_foreign}"
     if printf '%s\n' "${cmd_device_login_issue_identities}" | grep -q '^valid '; then
-      log_ok "Device certificate ${cmd_device_login_issue_name} (login keychain)"
+      print_ok "Device certificate ${cmd_device_login_issue_name} (login keychain)"
       return 0
     fi
     cmd_device_login_issue_expired=$(printf '%s\n' "${cmd_device_login_issue_identities}" | sed -n 's/^expired //p')
@@ -208,7 +215,7 @@ cmd_device_login_issue() {
       && [ -f "${cmd_device_login_issue_key}" ] \
       && verify_certificate_ca "${cmd_device_login_issue_ca_certificate}" < "${cmd_device_login_issue_certificate}" \
       && openssl x509 -checkend 0 -noout -in "${cmd_device_login_issue_certificate}" > /dev/null 2>&1; then
-      log_ok "Device certificate ${cmd_device_login_issue_name} (${cmd_device_login_issue_certificate})"
+      print_ok "Device certificate ${cmd_device_login_issue_name} (${cmd_device_login_issue_certificate})"
       return 0
     fi
   fi
@@ -273,11 +280,11 @@ EOF
 
     security import "${DEVICE_LOGIN_TEMP_DIR}/device.p12" -k "${cmd_device_login_issue_keychain}" -f pkcs12 -x -P device-login > /dev/null
 
-    log_added "Device certificate ${cmd_device_login_issue_name} (login keychain)"
+    print_added "Device certificate ${cmd_device_login_issue_name} (login keychain)"
   else
     mv "${DEVICE_LOGIN_TEMP_DIR}/device.key" "${cmd_device_login_issue_key}"
     mv "${DEVICE_LOGIN_TEMP_DIR}/device.pem" "${cmd_device_login_issue_certificate}"
-    log_added "Device certificate ${cmd_device_login_issue_name} (${cmd_device_login_issue_certificate})"
+    print_added "Device certificate ${cmd_device_login_issue_name} (${cmd_device_login_issue_certificate})"
   fi
 }
 
@@ -333,6 +340,9 @@ cmd_device_login_configure() {
     fi
   fi
 
+  print_banner "Device Login" "${AWS_DEV_PROFILE} · ${DEVICE_LOGIN_DIR}"
+  print_section "AWS Profile"
+
   command -v aws_signing_helper > /dev/null 2>&1 \
     || die "aws_signing_helper is not on PATH: https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html"
 
@@ -374,7 +384,7 @@ cmd_device_login_configure() {
   AWS_CONFIG_FILE="${cmd_device_login_configure_temp_file}" aws configure set "profile.${AWS_DEV_PROFILE}.credential_process" "${cmd_device_login_configure_credential_process}"
 
   if [ -f "${cmd_device_login_configure_file}" ] && cmp -s "${cmd_device_login_configure_file}" "${cmd_device_login_configure_temp_file}"; then
-    log_ok "AWS profile ${AWS_DEV_PROFILE} (${cmd_device_login_configure_file})"
+    print_ok "AWS profile ${AWS_DEV_PROFILE} (${cmd_device_login_configure_file})"
     return 0
   fi
 
@@ -387,9 +397,9 @@ cmd_device_login_configure() {
 
   cat "${cmd_device_login_configure_temp_file}" > "${cmd_device_login_configure_file}"
 
-  log_added "AWS profile ${AWS_DEV_PROFILE} (${cmd_device_login_configure_file})"
+  print_added "AWS profile ${AWS_DEV_PROFILE} (${cmd_device_login_configure_file})"
   if [ -n "${cmd_device_login_configure_backup}" ]; then
-    printf "  Backup: %s\n" "${cmd_device_login_configure_backup}"
+    printf "%b│%b  Backup: %s\n" "${DIM}" "${NORMAL}" "${cmd_device_login_configure_backup}"
   fi
 }
 
@@ -402,13 +412,16 @@ cmd_device_login_verify() {
     usage_device_login 1
   fi
 
+  print_banner "Device Login" "${AWS_DEV_PROFILE} · ${DEVICE_LOGIN_DIR}"
+  print_section "Verify"
+
   cmd_device_login_verify_account_id=$(cd "${REPO_ROOT}" && read_pulumi_allowed_account_id dev)
   cmd_device_login_verify_arn=$(aws sts get-caller-identity --profile "${AWS_DEV_PROFILE}" --query Arn --output text) \
     || die "AWS device login verification failed for profile '${AWS_DEV_PROFILE}'"
 
   case "${cmd_device_login_verify_arn}" in
     "arn:aws:sts::${cmd_device_login_verify_account_id}:assumed-role/device-login/"*)
-      log_ok "AWS device login (${cmd_device_login_verify_arn})"
+      print_ok "AWS device login (${cmd_device_login_verify_arn})"
       ;;
     *)
       die "Profile '${AWS_DEV_PROFILE}' resolved to ${cmd_device_login_verify_arn}, not the device-login role in account ${cmd_device_login_verify_account_id} (run 'pnpm bootstrap device-login configure <device-name>')"
@@ -438,7 +451,10 @@ cmd_device_login() {
       cmd_device_login_ca_subcommand=$1
       shift
       case "${cmd_device_login_ca_subcommand}" in
-        init) cmd_device_login_ca_init "$@" ;;
+        init)
+          cmd_device_login_ca_init "$@"
+          print_footer "Device login CA ready"
+          ;;
         -h | --help | help) usage_device_login 0 ;;
         *)
           log_error "Unknown 'device-login ca' subcommand '${cmd_device_login_ca_subcommand}'"
@@ -446,9 +462,18 @@ cmd_device_login() {
           ;;
       esac
       ;;
-    issue) cmd_device_login_issue "$@" ;;
-    configure) cmd_device_login_configure "$@" ;;
-    verify) cmd_device_login_verify "$@" ;;
+    issue)
+      cmd_device_login_issue "$@"
+      print_footer "Device certificate ready"
+      ;;
+    configure)
+      cmd_device_login_configure "$@"
+      print_footer "AWS profile ready"
+      ;;
+    verify)
+      cmd_device_login_verify "$@"
+      print_footer "Device login verified"
+      ;;
     -h | --help | help) usage_device_login 0 ;;
     *)
       log_error "Unknown 'device-login' subcommand '${cmd_device_login_subcommand}'"
