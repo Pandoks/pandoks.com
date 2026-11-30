@@ -102,11 +102,9 @@ The working directory is the repository at the pull request's head, and {diff_pa
 diff. Read all of the diff and the code around each hunk, and follow the review instructions in your
 system instructions.
 
-Orchestrate the review with subagents. Split it into independent angles, such as correctness,
-security, repository rules, and tests, and invoke a `self` subagent for each in one invoke_subagent
-call so they run in parallel. Have each report its findings to you with evidence instead of
-commenting. Verify every finding, yourself or with a fresh subagent, drop any that don't hold, and
-wait for every subagent before you finish.
+Verify every finding and drop any that don't hold. You may invoke `self` subagents when the review
+is large enough to split into independent parts. Have each report its findings to you with evidence
+instead of commenting, and wait for every subagent before you finish.
 
 Report each finding that belongs to one line with create_inline_comment. Then finish with the
 review's top comment in markdown as `summary`: the verdict in a sentence or two, then any finding
@@ -171,7 +169,8 @@ body = "\n\n".join(
     [
         review_result["summary"],
         *off_diff_comments,
-        f"---\n{MODEL.removeprefix('api/')} {THINKING_LEVEL} managing {subagents} subagents",
+        f"---\n{MODEL.removeprefix('api/')} {THINKING_LEVEL}"
+        + (f" managing {subagents} subagents" if subagents else ""),
     ]
 )
 with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as step_summary:
