@@ -27,7 +27,8 @@
     <a href="#getting-started">Getting Started</a> ·
     <a href="#local-kubernetes">Local Kubernetes</a> ·
     <a href="#infrastructure">Infrastructure</a> ·
-    <a href="#bootstrap">Bootstrap</a>
+    <a href="#bootstrap">Bootstrap</a> ·
+    <a href="#device-login">Device Login</a>
   </p>
 </div>
 
@@ -58,7 +59,8 @@ an IAM Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or pr
 credentials.
 
 > [!NOTE]
-> AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh.
+> AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh. Always-on or agent machines
+> can use [`pnpm bootstrap device-login`](#device-login) instead of SSO.
 
 ## Local Kubernetes
 
@@ -125,8 +127,8 @@ AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Na
 ## Bootstrap
 
 **Admin-only** one-time setup for the production (`pandoks-production`) and non-production
-(`pandoks-dev`) AWS accounts (idempotent — rerun anytime; developers use `./scripts/setup.sh`
-instead):
+(`pandoks-dev`) AWS accounts (idempotent — rerun anytime; developers use `./scripts/setup.sh`,
+always-on hosts use [Device Login](#device-login)):
 
 ```sh
 pnpm bootstrap
@@ -179,3 +181,87 @@ pnpm bootstrap
 ---
 
 </details>
+
+## Device Login
+
+Per-device `pandoks-dev` credentials via
+[IAM Roles Anywhere](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html)
+for always-on or agent hosts (`dev` stack only in `infra/device-login.ts`, never `production`;
+nothing generated belongs in the repo). **Developers still use SSO** (`./scripts/setup.sh`,
+`pnpm sso`) — device login is per-machine, never per-person. Sessions last 1 hour and renew
+automatically. Requires `openssl`, plus
+[`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
+on `PATH` before `configure`.
+
+### Setup
+
+1. **Create the CA (owner, once):** writes a 10-year `ca.pem`/`ca.key` in `~/.aws/device-login/`
+   (mode `700`).
+
+   ```sh
+   pnpm bootstrap device-login ca init
+   ```
+
+2. **Configure and deploy `dev` (owner):** set `DeviceLoginCaCertificate` once, add each device CN
+   (`A-Za-z0-9._-`, not starting with `.`/`-`) at the next free index in `Pulumi.dev.yaml`, and
+   deploy (defaults to `AdministratorAccess`; uncomment `DeviceLoginPolicyArns` to override):
+
+   ```sh
+   pulumi config set --secret --raw --stack dev DeviceLoginCaCertificate < ~/.aws/device-login/ca.pem
+   pulumi config set --stack dev --path 'DeviceLoginDeviceNames[0]' --type string <device-name>
+   # pulumi config set --stack dev --path 'DeviceLoginPolicyArns[0]' arn:aws:iam::aws:policy/ReadOnlyAccess
+   pulumi up --stack dev
+   ```
+
+3. **Issue a 1-year certificate** on the device (with `ca.pem` and `ca.key` in
+   `~/.aws/device-login/`):
+
+   ```sh
+   pnpm bootstrap device-login issue <device-name>
+   ```
+
+   Move `ca.key` offline after issuing (`ca.pem` stays for reruns). **macOS** imports into the login
+   keychain (no device files on disk); someone at the screen must pick **Always Allow** on the first
+   Keychain prompt (even on SSH-only Macs), and `<device-name>` must not match another keychain
+   identity (including an old CA's) or `aws_signing_helper` fails with
+   `multiple matching identities`. **Linux** keeps `<device-name>.key` (mode `600`) and
+   `<device-name>.pem` in `~/.aws/device-login/`.
+
+4. **Configure and verify (on the device):** flagless `configure` reads
+   `pulumi stack output --stack dev`, which needs `pandoks-dev` and `pandoks-pulumi-state` — on a
+   fresh device, read the three `DeviceLogin*Arn` outputs on a signed-in machine and pass them:
+
+   ```sh
+   pnpm bootstrap device-login configure <device-name> \
+     --trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>
+   pnpm bootstrap device-login verify
+   ```
+
+   `configure` backs up `~/.aws/config` (`$AWS_CONFIG_FILE`) to `<config>.backup.<YYYYMMDDHHMMSS>`,
+   rewrites `[profile pandoks-dev]` (through symlinks) with `credential_process`, and strips `sso_*`
+   (restore the backup for SSO; bare `pnpm sso` fails without `sso_*`, use
+   `pnpm sso --profile pandoks-production` for prod). Run `./scripts/setup.sh` after `verify` if the
+   device will run Pulumi (adds `pandoks-pulumi-state`, leaves `pandoks-dev` alone, skips SSO).
+
+### Renew & Revoke
+
+- **Yearly renewal:** restore `ca.key` to `~/.aws/device-login/ca.key`, run
+  `pnpm bootstrap device-login issue <device-name>`, move `ca.key` offline again, and run
+  `pnpm bootstrap device-login verify`. Expired certs from the current CA are replaced
+  automatically; to renew early, delete the keychain identity (macOS) or `<device-name>.pem` (Linux)
+  first.
+- **Revoke one device:** remove its name from `DeviceLoginDeviceNames` in `Pulumi.dev.yaml` and run
+  `pulumi up --stack dev` (new sessions stop immediately; live sessions last up to 1 hour). Keep at
+  least one name, and never reuse a revoked name (no revocation list — re-adding it re-enables the
+  old cert until expiry).
+- **Revoke all (or the last) devices:** disable using the ID suffix of `DeviceLoginProfileArn` /
+  `DeviceLoginTrustAnchorArn` from `pulumi stack output --stack dev` (or
+  `aws rolesanywhere list-profiles` / `list-trust-anchors`):
+
+  ```sh
+  aws rolesanywhere disable-profile --profile-id <profile-id>
+  aws rolesanywhere disable-trust-anchor --trust-anchor-id <trust-anchor-id>
+  ```
+
+  The next `pulumi up --stack dev` re-enables them (`enabled: true` in `infra/device-login.ts`), so
+  a permanent cut-off requires a code change.

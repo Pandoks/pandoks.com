@@ -4,7 +4,7 @@
 set -eu
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "$0")" && pwd)"
-REPO_ROOT="${SCRIPT_DIR}/.."
+REPO_ROOT="${SCRIPT_DIR}/../.."
 readonly SCRIPT_DIR
 readonly REPO_ROOT
 
@@ -13,15 +13,17 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/prompt.sh"
 . "${REPO_ROOT}/scripts/lib/ui.sh"
 . "${REPO_ROOT}/scripts/lib/aws.sh"
+. "${SCRIPT_DIR}/device-login.sh"
 
 readonly KMS_PRODUCTION_ALIAS='pulumi-production'
 readonly KMS_NONPRODUCTION_ALIAS='pulumi-nonproduction'
 readonly SSM_READ_ONLY_NAME='/pulumi/r2-state-read-credentials'
 readonly GITHUB_OIDC_HOST='token.actions.githubusercontent.com'
 readonly CI_ROLE_NAME='PandoksGithubActions'
+readonly AWS_DEV_PROFILE='pandoks-dev'
 
 usage() {
-  printf "Usage: %s\n\nAdmin-only one-time bootstrap for both AWS member accounts:\n  - pandoks-production: R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n  - pandoks-dev: nonproduction KMS key, SSM R2 token\n  - local ~/.aws/config profile for Pulumi state\n" "$0"
+  printf "Usage: %s [device-login <subcommand>]\n\nAdmin-only one-time bootstrap for both AWS member accounts (no arguments):\n  - pandoks-production: R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n  - pandoks-dev: nonproduction KMS key, SSM R2 token\n  - local ~/.aws/config profile for Pulumi state\n\nSubcommands:\n  device-login    Set up IAM Roles Anywhere per-device AWS dev login\n                  Run '%s device-login --help' for subcommands.\n" "$0" "$0"
 }
 
 ensure_github_login() {
@@ -227,10 +229,10 @@ bootstrap_prod() {
 }
 
 bootstrap_dev() {
-  AWS_PROFILE='pandoks-dev'
+  AWS_PROFILE="${AWS_DEV_PROFILE}"
   export AWS_PROFILE
 
-  print_section "Non-production (pandoks-dev)"
+  print_section "Non-production (${AWS_DEV_PROFILE})"
   ensure_aws_sso_profile "${AWS_PROFILE}" dev
   ensure_aws_login
   verify_aws_account dev
@@ -241,6 +243,11 @@ bootstrap_dev() {
 main() {
   case "${1:-}" in
     '') ;;
+    device-login)
+      shift
+      cmd_device_login "$@"
+      return
+      ;;
     -h | --help)
       usage
       exit 0

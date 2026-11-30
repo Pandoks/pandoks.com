@@ -44,7 +44,7 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    process runs from this checkout; otherwise tell me. `pulumi preview` changes nothing, but
    `pulumi up` on `dev` with zero nodes deletes Tailscale devices tagged for `dev`. Run `pulumi up`,
    `refresh`, `destroy`, or `stack init` only when I ask. If AWS credentials are missing or expired,
-   ask me to run `pnpm sso`.
+   ask me to run `pnpm sso` (prod on device-login hosts: `pnpm sso --profile pandoks-production`).
 3. **Editing my checkout from an experiment.** Use absolute paths in experiment copies;
    `mise exec -C <dir>` runs inside `<dir>`, so never point it at my checkout. Leave my staged and
    unstaged changes alone.
@@ -92,7 +92,8 @@ checkout.
 
 - `./scripts/setup.sh` installs tools/deps, signs into `pandoks-dev` SSO, and adds the Pulumi state
   profile; `pnpm bootstrap` (mine to run) creates both accounts' KMS keys, SSM R2 tokens, the R2
-  state bucket, and the prod CI role.
+  state bucket, and the prod CI role (`pnpm bootstrap device-login` sets up IAM Roles Anywhere
+  per-device `pandoks-dev` login).
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
