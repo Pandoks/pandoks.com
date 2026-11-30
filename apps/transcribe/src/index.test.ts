@@ -199,8 +199,8 @@ describe('routing and auth', () => {
 
       for (const authorization of [
         undefined,
-        'Basic abc',
-        'Bearer wrong',
+        `Basic ${TEST_TOKEN}`,
+        `Bearer ${TEST_TOKEN}x`,
         `Bearer ${'x'.repeat(TEST_TOKEN.length)}`
       ]) {
         const headers: Record<string, string> = { 'content-type': contentType };
@@ -311,7 +311,7 @@ describe('corrections and replacements', () => {
               alternatives: [
                 {
                   transcript:
-                    'Pandocs met at café with Gosti and hammer   spoon, ignoring agostic, gosti2, sledgehammer spoon, caféine, and décafé.',
+                    'Pandocs met at café with Gosti and hammer   spoon, ignoring agostic, gosti2, 2gosti, _gosti, gosti_, sledgehammer spoon, caféine, and décafé.',
                   words: [{ word: 'décafé', start: 0.1, end: 1.25 }]
                 }
               ]
@@ -324,8 +324,8 @@ describe('corrections and replacements', () => {
     const firstTranscribe = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
     expect(firstTranscribe.status).toBe(200);
     expect(await firstTranscribe.json()).toEqual({
-      raw: 'Pandocs met at café with Gosti and hammer   spoon, ignoring agostic, gosti2, sledgehammer spoon, caféine, and décafé.',
-      text: 'Pandoks met at Cafe with Ghostty and Hammerspoon, ignoring agostic, gosti2, sledgehammer spoon, caféine, and décafé.',
+      raw: 'Pandocs met at café with Gosti and hammer   spoon, ignoring agostic, gosti2, 2gosti, _gosti, gosti_, sledgehammer spoon, caféine, and décafé.',
+      text: 'Pandoks met at Cafe with Ghostty and Hammerspoon, ignoring agostic, gosti2, 2gosti, _gosti, gosti_, sledgehammer spoon, caféine, and décafé.',
       duration: 1.25
     });
 
@@ -336,8 +336,8 @@ describe('corrections and replacements', () => {
     const secondTranscribe = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
     expect(secondTranscribe.status).toBe(200);
     expect(await secondTranscribe.json()).toEqual({
-      raw: 'Pandocs met at café with Gosti and hammer   spoon, ignoring agostic, gosti2, sledgehammer spoon, caféine, and décafé.',
-      text: 'Pandoks met at Cafe with Ghostty App and Hammerspoon, ignoring agostic, gosti2, sledgehammer spoon, caféine, and décafé.',
+      raw: 'Pandocs met at café with Gosti and hammer   spoon, ignoring agostic, gosti2, 2gosti, _gosti, gosti_, sledgehammer spoon, caféine, and décafé.',
+      text: 'Pandoks met at Cafe with Ghostty App and Hammerspoon, ignoring agostic, gosti2, 2gosti, _gosti, gosti_, sledgehammer spoon, caféine, and décafé.',
       duration: 1.25
     });
   });
@@ -580,11 +580,24 @@ describe('daily free allowance', () => {
   });
 
   it('does not count usage recorded on another day', async () => {
-    await store.put('usage:2000-01-01:prior', '', { metadata: { neurons: 10_000 } });
+    const now = new Date();
+    const otherDay = now.getUTCDate() <= 15 ? '20' : '05';
+    await store.put(`usage:${now.toISOString().slice(0, 8)}${otherDay}:prior`, '', {
+      metadata: { neurons: 20_000 }
+    });
     await aiStub.configure({ output: transcriptEndingAt(60) });
 
     const response = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
     expect(response.status).toBe(200);
+  });
+
+  it('returns 429 when recorded usage equals the allowance', async () => {
+    await store.put(`usage:${new Date().toISOString().slice(0, 10)}:prior`, '', {
+      metadata: { neurons: 10_000 }
+    });
+
+    expect((await postAudio(SAMPLE_AUDIO, 'audio/mp4')).status).toBe(429);
+    expect(await aiStub.getCalls()).toHaveLength(0);
   });
 
   it('counts concurrent transcriptions without losing updates', async () => {
