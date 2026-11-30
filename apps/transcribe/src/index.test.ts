@@ -633,20 +633,27 @@ describe('daily free allowance', () => {
     }
   );
 
-  it('maps model 3036 errors to 429 with Retry-After and leaves non-3036 errors as 500', async () => {
-    await aiStub.configure({
-      error:
-        "3036: You have used up your daily free allocation of 10,000 neurons. Please upgrade to Cloudflare's Workers Paid plan if you would like to continue usage."
-    });
+  it('maps daily-allocation 3036 and 4006 errors to 429 with Retry-After and leaves other errors as 500', async () => {
+    for (const error of [
+      "3036: You have used up your daily free allocation of 10,000 neurons. Please upgrade to Cloudflare's Workers Paid plan if you would like to continue usage.",
+      "4006: AiError: AiError: you have used up your daily free allocation of 10,000 neurons, please upgrade to Cloudflare's Workers Paid plan if you would like to continue usage."
+    ]) {
+      await aiStub.configure({ error });
 
-    const beforeMs = Date.now();
-    const response = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
-    const afterMs = Date.now();
-    await expectAllowanceExhausted(response, beforeMs, afterMs);
+      const beforeMs = Date.now();
+      const response = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
+      const afterMs = Date.now();
+      await expectAllowanceExhausted(response, beforeMs, afterMs);
+    }
 
-    await aiStub.configure({ error: '4009: upstream failed (3036: daily free allocation)' });
-    const nonLeadingCode = await postAudio(SAMPLE_AUDIO, 'audio/mp4');
-    expect(nonLeadingCode.status).toBe(500);
+    for (const error of [
+      '4009: upstream failed (3036: daily free allocation)',
+      '4009: upstream failed (4006: daily free allocation)',
+      '4006: AiError: AiError: Service temporarily at capacity'
+    ]) {
+      await aiStub.configure({ error });
+      expect((await postAudio(SAMPLE_AUDIO, 'audio/mp4')).status).toBe(500);
+    }
   });
 
   it('still serves /corrections and /health when the daily allowance is exhausted', async () => {

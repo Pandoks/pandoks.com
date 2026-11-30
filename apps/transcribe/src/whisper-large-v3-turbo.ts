@@ -18,7 +18,7 @@ export function createWhisperLargeV3Turbo(ai: Ai): SpeechModel {
           if (error.message.includes('Failed to decode audio file')) {
             throw new UnsupportedAudioError(error.message, { cause: error });
           }
-          if (error.message.startsWith('3036:')) {
+          if (/^(3036:|4006:.*daily free allocation)/.test(error.message)) {
             throw new AllowanceExhaustedError(error.message, { cause: error });
           }
         }
