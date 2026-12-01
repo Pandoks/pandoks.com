@@ -15,7 +15,21 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/device.sh"
 
 usage() {
-  printf "Usage: %s [--device [<device-name>] [--trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>]]\n\nSets up this machine for development: installs mise tools and pnpm\ndependencies, signs into AWS SSO, configures the Pulumi state profile,\nand verifies Pulumi state access.\n\nOptions:\n  --device [<device-name>]\n      Always-on hosts: instead of SSO, issue this device's 1-year certificate\n      (macOS login keychain or Linux files), configure AWS profile <device-name>\n      (prompts with saved mise.local.toml profile or '%s' when omitted),\n      and set it in mise.local.toml\n  --trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>\n      DeviceLogin*Arn outputs of the dev stack, for a device that cannot read them yet\n" "$0" "${DEVICE_LOGIN_DEFAULT_NAME}"
+  printf "%bUsage:%b %s [--device [<device-name>] [--trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>]]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
+  printf "Sets up this machine for development: installs mise tools and pnpm\n" >&2
+  printf "dependencies, signs into AWS SSO, configures the Pulumi state profile,\n" >&2
+  printf "and verifies Pulumi state access.\n\n" >&2
+
+  printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %b--device%b [<device-name>]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Always-on hosts: instead of SSO, issue this device's 1-year certificate\n" >&2
+  printf "      (macOS login keychain or Linux files), configure AWS profile <device-name>\n" >&2
+  printf "      (prompts with saved mise.local.toml profile or '%s' when omitted),\n" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
+  printf "      and set it in mise.local.toml\n\n" >&2
+  printf "  %b--trust-anchor-arn%b <arn> %b--profile-arn%b <arn> %b--role-arn%b <arn>\n" "${GREEN}" "${NORMAL}" "${GREEN}" "${NORMAL}" "${GREEN}" "${NORMAL}" >&2
+  printf "      DeviceLogin*Arn outputs of the dev stack, for a device that cannot read them yet\n\n" >&2
+
+  exit "${1:-0}"
 }
 
 ensure_mise_tools() {
@@ -124,7 +138,6 @@ main() {
         ;;
       -h | --help)
         usage
-        exit 0
         ;;
       *)
         die "Unknown argument: $1"

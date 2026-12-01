@@ -22,7 +22,16 @@ readonly GITHUB_OIDC_HOST='token.actions.githubusercontent.com'
 readonly CI_ROLE_NAME='PandoksGithubActions'
 
 usage() {
-  printf "Usage: %s\n\nAdmin-only one-time bootstrap for both AWS member accounts:\n  - pandoks-production: R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n  - pandoks-dev: nonproduction KMS key, SSM R2 token\n  - local ~/.aws/config profile for Pulumi state\n  - private CA for per-device AWS dev login (~/.aws/device-login/ca.pem)\n" "$0"
+  printf "%bUsage:%b %s\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
+  printf "Admin-only one-time bootstrap for both AWS member accounts.\n\n" >&2
+
+  printf "%bProvisions:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bpandoks-dev%b         Nonproduction KMS key, SSM R2 token\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %blocal%b               ~/.aws/config profile for Pulumi state\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bdevice-login%b        Private CA for per-device AWS dev login (~/.aws/device-login/ca.pem)\n\n" "${GREEN}" "${NORMAL}" >&2
+
+  exit "${1:-0}"
 }
 
 ensure_github_login() {
@@ -245,7 +254,6 @@ main() {
     '') ;;
     -h | --help)
       usage
-      exit 0
       ;;
     *)
       die "Unknown argument: $1"
