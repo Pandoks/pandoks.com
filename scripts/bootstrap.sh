@@ -28,8 +28,8 @@ usage() {
   printf "%bProvisions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
   printf "  %bpandoks-dev%b         Nonproduction KMS key, SSM R2 token\n" "${GREEN}" "${NORMAL}" >&2
-  printf "  %blocal%b               ~/.aws/config profile for Pulumi state\n" "${GREEN}" "${NORMAL}" >&2
-  printf "  %bdevice-login%b        Private CA for per-device AWS dev login (~/.aws/device-login/ca.pem)\n\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bpulumi-state%b        ~/.aws/config profile (pandoks-pulumi-state) to read R2 state creds from SSM\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bdevice-login%b        Private root CA (~/.aws/device-login/ca.pem) to register devices for perpetual AWS dev login\n\n" "${GREEN}" "${NORMAL}" >&2
 
   exit "${1:-0}"
 }
