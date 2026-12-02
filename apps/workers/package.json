@@ -1,5 +1,5 @@
 {
-  "name": "@pandoks.com/transcribe",
+  "name": "@pandoks.com/workers",
   "version": "1.0.0",
   "type": "module",
   "scripts": {

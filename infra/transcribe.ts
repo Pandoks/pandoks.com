@@ -13,7 +13,7 @@ const storeNamespace = new cloudflare.WorkersKvNamespace('TranscribeStore', {
 });
 
 const [bundle] = buildSync({
-  entryPoints: [join(import.meta.dirname, '../apps/transcribe/src/index.ts')],
+  entryPoints: [join(import.meta.dirname, '../apps/workers/src/transcribe/index.ts')],
   bundle: true,
   minify: true,
   format: 'esm',
