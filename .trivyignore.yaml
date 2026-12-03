@@ -12,3 +12,47 @@ misconfigurations:
     paths:
       - base/core/postgres.yaml
     statement: Patroni endpoint-DCS leader election requires endpoints write
+vulnerabilities:
+  # TODO: drop once pnpm moves past 12.16.1, which bundles tar 7.5.22; the fixed pnpm bundles tar 8, which breaks node-gyp: https://github.com/Pandoks/pandoks.com/pull/347
+  - &pnpm-bundled-tar
+    id: CVE-2026-140230
+    paths:
+      - opt/pnpm/dist/node_modules/tar/package.json
+    expired_at: 2026-12-31
+    statement: Bundled inside pnpm, fixed by the repo-wide pnpm bump
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140231
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140234
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140235
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140236
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140238
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140239
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140240
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140241
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140242
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140244
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140245
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140246
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140247
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140248
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140249
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140250
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140251
+  - <<: *pnpm-bundled-tar
+    id: CVE-2026-140252
