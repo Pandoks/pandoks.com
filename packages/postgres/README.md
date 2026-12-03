@@ -189,12 +189,8 @@ spec:
     db: myapp
     namespace: *namespace
     credentials.secret: postgres-myapp-creds
-    backup.bucket: ${BackupBucket}
     backup.path: /kubernetes/myapp/postgres
     backup.image: ${ImageRegistry}/pgbackrest:${ImageTag}
-    s3.region: auto
-    s3.host: ${S3Endpoint}
-    s3.tls: 'y'
     patroni.image: ${ImageRegistry}/patroni:${ImageTag}
     patroni.shards: 1
     patroni.replicasPerShard: 3
@@ -202,11 +198,7 @@ spec:
 
 Add the file to `apps/myapp/kube/kustomization.yaml` and `apps/myapp/kube` to
 [k3s/base/apps/kustomization.yaml](/k3s/base/apps/kustomization.yaml). See
-[apps/example/kube/postgres.yaml](/apps/example/kube/postgres.yaml) for a full example. For local
-k3d, override `backup.bucket`, `s3.region`, `s3.host`, and `s3.tls` for S3Mock in
-`apps/myapp/kube/dev-patch.yaml` and list it in
-[k3s/overlays/local/kustomization.yaml](/k3s/overlays/local/kustomization.yaml) (see
-[apps/example/kube/dev-patch.yaml](/apps/example/kube/dev-patch.yaml)).
+[apps/example/kube/postgres.yaml](/apps/example/kube/postgres.yaml) for a full example.
 
 To pin Patroni to the dedicated database nodes (label and taint `role=db`), patch the HelmChart in
 the cloud overlay, since local k3d has no such nodes. Put the patch in the app's

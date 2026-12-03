@@ -14,10 +14,6 @@ spec:
     db: main
     namespace: *namespace
     credentials.secret: postgres-main-creds
-    backup.bucket: ${BackupBucket}
     backup.path: /kubernetes/main/postgres
     backup.image: ${ImageRegistry}/pgbackrest:${ImageTag}
-    s3.region: auto
-    s3.host: ${S3Endpoint}
-    s3.tls: 'y'
     patroni.image: ${ImageRegistry}/patroni:${ImageTag}
