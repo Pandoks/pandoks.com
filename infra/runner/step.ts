@@ -47,7 +47,8 @@ function launchInstance({
           DeviceName: '/dev/sda1',
           Ebs: {
             'VolumeSize.$': '$.storageSizeGib',
-            DeleteOnTermination: true
+            DeleteOnTermination: true,
+            Encrypted: true
           }
         }
       ],
