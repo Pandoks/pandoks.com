@@ -64,4 +64,4 @@ export const runnerArtifactsBucket = createBucket({
   options: runnerBucketOptions
 });
 
-export const outputs = { BackupBucket: backupBucket.name };
+export const outputs = { BackupBucket: backupBucket.name, S3Endpoint: s3Endpoint };

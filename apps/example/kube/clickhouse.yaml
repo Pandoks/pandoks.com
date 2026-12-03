@@ -5,7 +5,7 @@ metadata:
   namespace: kube-system
 spec:
   chart: oci://${ImageRegistry}/charts/clickhouse
-  version: 0.1.2
+  version: 0.1.3
   targetNamespace: &namespace main
   createNamespace: true
   failurePolicy: abort
@@ -16,6 +16,8 @@ spec:
     credentials.secret: clickhouse-main-creds
     backup.bucket: ${BackupBucket}
     backup.path: kubernetes/main/clickhouse
+    s3.region: auto
+    s3.endpoint: https://${S3Endpoint}
     clickhouse.image: ${ImageRegistry}/clickhouse:${ImageTag}
     keeper.image: ${ImageRegistry}/clickhouse-keeper:${ImageTag}
     backup.image: ${ImageRegistry}/clickhouse-backup:${ImageTag}
