@@ -42,7 +42,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/electron
-          key: electron-${{ hashFiles('node_modules/electron/package.json') }}
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/electron/package.json') }}
 
       # NOTE: GitHub's release CDN sometimes fails a download (Response code 618, jwt:expired), so a cache miss gets three tries.
       - name: Download Electron
