@@ -55,15 +55,37 @@ jobs:
           repo="${OWNER,,}/${PACKAGE}"
           all=$(gh api --paginate --slurp "${api}" | jq 'add')
           token=$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r '.token')
-          accept='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json'
-          children=$(jq -r '.[] | select(.metadata.container.tags != []) | .name' <<<"${all}" \
-            | xargs -I{} curl -fsSL -H "Authorization: Bearer ${token}" -H "Accept: ${accept}" "https://ghcr.io/v2/${repo}/manifests/{}" \
-            | jq -rs '[.[].manifests[]?.digest] | unique[]')
+          accept='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json'
+          gone="${RUNNER_TEMP}/gone"
+
+          list_digests() {
+            while read -r digest; do
+              [ -n "${digest}" ] || continue
+              response=$(curl -sSL -w '\n%{http_code}' -H "Authorization: Bearer ${token}" -H "Accept: ${accept}" "https://ghcr.io/v2/${repo}/${1}/${digest}") || return 1
+              case "${response##*$'\n'}" in
+                200) jq -rn 'input | if .schemaVersion == 2 then .manifests[]?.digest else error("not a manifest") end' <<<"${response%$'\n'*}" || return 1 ;;
+                # NOTE: a registry without the OCI referrers API (ghcr.io today) answers every referrers lookup with 404.
+                404) [ "${1}" = referrers ] || echo "${digest}" >>"${gone}" ;;
+                *)
+                  echo "${1} lookup for ${digest} failed: ${response}" >&2
+                  return 1
+                  ;;
+              esac
+            done
+          }
+
           tagged=$(jq -r '.[] | select(.metadata.container.tags != []) | .name' <<<"${all}")
-          attestations=$(printf '%s\n%s\n' "${tagged}" "${children}" | sort -u \
-            | xargs -I{} curl -fsSL -H "Authorization: Bearer ${token}" -H "Accept: ${accept}" "https://ghcr.io/v2/${repo}/referrers/{}" \
-            | jq -rs '[.[].manifests[]?.digest] | unique[]')
+          children=$(list_digests manifests <<<"${tagged}" | sort -u)
+          attestations=$(printf '%s\n%s\n' "${tagged}" "${children}" | sort -u | list_digests referrers)
+
+          # NOTE: a tagged version without a manifest was deleted after the listing; if GitHub still lists it, its children only look orphaned.
+          if [ -s "${gone}" ] && ! gh api --paginate --slurp "${api}" | jq -e --rawfile gone "${gone}" 'add | map(.name) as $names | $gone | split("\n") | all(IN($names[]) | not)' >/dev/null; then
+            echo "GitHub still lists a tagged version that ghcr.io has no manifest for: $(tr '\n' ' ' <"${gone}")" >&2
+            exit 1
+          fi
+
           keep=$(printf '%s\n%s\n' "${children}" "${attestations}" | sort -u)
+          # NOTE: a push uploads an image's children before the index that tags them, so versions under a day old stay.
           jq -r --argjson refs "$(jq -Rn '[inputs | select(length > 0)]' <<<"${keep}")" \
-            '.[] | select(.metadata.container.tags == []) | select(.name as $d | $refs | index($d) | not) | .id' <<<"${all}" \
+            '.[] | select(.metadata.container.tags == [] and .updated_at < (now - 86400 | todate)) | select(.name as $d | $refs | index($d) | not) | .id' <<<"${all}" \
             | xargs -rI{} gh api --method DELETE "${api}/{}"
