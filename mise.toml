@@ -34,5 +34,8 @@ python.uv_venv_auto = "source" # auto-activate uv-created .venvs (uv.lock projec
 [env]
 # uv resolves interpreters from PATH (mise's python) instead of downloading its own
 UV_PYTHON_PREFERENCE = "system"
+# NOTE: CI workflows write pandoks-dev/pandoks-pulumi-state to AWS default paths; committed SSO pandoks-dev would clash
+AWS_CONFIG_FILE = "{% if env.GITHUB_ACTIONS %}{{ env.HOME }}/.aws/config{% else %}{{ config_root }}/.aws/config{% endif %}"
+AWS_SHARED_CREDENTIALS_FILE = "{% if env.GITHUB_ACTIONS %}{{ env.HOME }}/.aws/credentials{% else %}{{ env.HOME }}/.aws/device-login/credentials{% endif %}"
 # default local profile (non-production); CI writes its OIDC credentials to the same profile name
 AWS_PROFILE = "{% if env.AWS_PROFILE and env.AWS_PROFILE != 'pandoks-production' %}{{ env.AWS_PROFILE }}{% else %}pandoks-dev{% endif %}"

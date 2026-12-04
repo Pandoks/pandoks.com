@@ -17,8 +17,7 @@ readonly REPO_ROOT
 usage() {
   printf "%bUsage:%b %s [--device [<device-name>] [--trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>]]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
   printf "Sets up this machine for development: installs mise tools and pnpm\n" >&2
-  printf "dependencies, signs into AWS SSO, configures the Pulumi state profile,\n" >&2
-  printf "and verifies Pulumi state access.\n\n" >&2
+  printf "dependencies, signs into AWS SSO, and verifies Pulumi state access.\n\n" >&2
 
   printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %b--device%b [<device-name>]\n" "${GREEN}" "${NORMAL}" >&2
@@ -180,11 +179,9 @@ main() {
         die "AWS_PROFILE is '${AWS_PROFILE}'; unset it or switch to a dev/device profile to run setup"
         ;;
     esac
-    ensure_aws_sso_profile "${AWS_PROFILE}" dev
     ensure_aws_login
   fi
   verify_aws_account dev
-  ensure_pulumi_state_profile "${PULUMI_AWS_REGION}"
   verify_pulumi_state
 
   print_footer "Setup complete"

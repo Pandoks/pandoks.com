@@ -53,10 +53,10 @@ and _(cloud clusters only)_ [Tailscale](https://tailscale.com/download).
 ./scripts/setup.sh
 ```
 
-Installs `mise` tools and `pnpm` dependencies, configures/signs into `pandoks-dev` AWS SSO, sets up
-the Pulumi R2 state profile, and verifies access (idempotent — rerun anytime). Developers only need
-an IAM Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS
-credentials.
+Installs `mise` tools and `pnpm` dependencies, signs into `pandoks-dev` AWS SSO, and verifies Pulumi
+state access (idempotent — rerun anytime). Shared AWS profiles live in `.aws/config`, which `mise`
+points AWS tools at (run `aws`/`pulumi` via `mise`). Developers only need an IAM Identity Center
+login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS credentials.
 
 > [!NOTE]
 > AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh. Always-on or agent machines
@@ -144,7 +144,6 @@ pnpm bootstrap
   - KMS key `alias/pulumi-nonproduction`
   - SSM R2 token (`/pulumi/r2-state-credentials`)
 - **Local**
-  - `~/.aws/config` profile `pandoks-pulumi-state`
   - Private CA for per-device AWS dev login (`~/.aws/device-login/ca.pem`)
 
 <details>
@@ -167,8 +166,8 @@ pnpm bootstrap
    member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each).
 2. Enable **IAM Identity Center** in `us-west-1` and create the `AdministratorAccess` permission set
    (plus `ReadOnlyAccess` if needed).
-3. Put each member account's 12-digit ID in `aws:allowedAccountIds` in `Pulumi.production.yaml` and
-   `Pulumi.dev.yaml`, then run `pnpm bootstrap`.
+3. Put each member account's 12-digit ID in `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`)
+   and `.aws/config`, then run `pnpm bootstrap`.
 
 #### 2. Add a Developer (SSO user)
 
@@ -176,8 +175,8 @@ pnpm bootstrap
 2. Assign their user `AdministratorAccess` on **`pandoks-dev`** (no access on `pandoks-production`,
    or `ReadOnlyAccess` for logs; admins get `AdministratorAccess` on both).
 3. Add them to the GitHub repo (and Tailscale if they need cloud `dev` cluster access).
-4. On their laptop, they run `./scripts/setup.sh` — it writes the `pandoks-dev` AWS SSO profile
-   automatically and prompts only for the browser SSO sign-in.
+4. On their laptop, they run `./scripts/setup.sh` — the `pandoks-dev` SSO profile is committed in
+   `.aws/config`, so it prompts only for the browser SSO sign-in.
 
 ---
 
@@ -235,13 +234,12 @@ too). SSO devs have the same reach, but here it is an unattended 1-year cert; se
    Installs `mise` tools and `pnpm` deps and issues a 1-year cert (prompts for the CA passphrase;
    **macOS** imports into the login keychain — pick **Always Allow** at the screen on first prompt,
    even over SSH, stops with hashes if another CA issued that CN; **Linux** writes
-   `<device-name>.key`/`.pem`). Then backs up `$AWS_CONFIG_FILE` (`~/.aws/config`), configures
-   `[profile <device-name>]` (leaving `pandoks-dev` untouched) with `aws_signing_helper`, verifies
-   the `device-login` role on the dev account, writes `AWS_PROFILE = "<device-name>"` to gitignored
+   `<device-name>.key`/`.pem`). Then writes `[<device-name>]` with `aws_signing_helper` to
+   `~/.aws/device-login/credentials` (shared across checkouts/worktrees via `mise`), verifies the
+   `device-login` role on the dev account, and writes `AWS_PROFILE = "<device-name>"` to gitignored
    `mise.local.toml` (export `AWS_PROFILE=<device-name>` in your shell if you also use extra
-   worktrees), and configures `pandoks-pulumi-state`. Move `ca.key` offline afterward (`ca.pem` and
-   `ca.srl` stay). Idempotent — rerunning with a valid cert changes nothing, and plain
-   `./scripts/setup.sh` works afterward too.
+   worktrees). Move `ca.key` offline afterward (`ca.pem` and `ca.srl` stay). Idempotent — rerunning
+   with a valid cert changes nothing, and plain `./scripts/setup.sh` works afterward too.
 
 ### Renew & Revoke
 

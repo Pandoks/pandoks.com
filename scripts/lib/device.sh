@@ -322,25 +322,12 @@ ensure_device_login_profile() {
   fi
   ensure_device_login_profile_credential_process="aws_signing_helper credential-process ${ensure_device_login_profile_certificate_source} --trust-anchor-arn ${ensure_device_login_profile_trust_anchor_arn} --profile-arn ${ensure_device_login_profile_profile_arn} --role-arn ${ensure_device_login_profile_role_arn}"
 
-  ensure_device_login_profile_file="${AWS_CONFIG_FILE:-${HOME}/.aws/config}"
-  if [ "$(aws configure get region --profile "${ensure_device_login_profile_name}" 2> /dev/null)" = "${PULUMI_AWS_REGION}" ] \
-    && [ "$(aws configure get credential_process --profile "${ensure_device_login_profile_name}" 2> /dev/null)" = "${ensure_device_login_profile_credential_process}" ]; then
-    print_ok "AWS profile ${ensure_device_login_profile_name} (${ensure_device_login_profile_file})"
-    return 0
-  fi
-
-  ensure_device_login_profile_backup=''
-  if [ -f "${ensure_device_login_profile_file}" ]; then
-    ensure_device_login_profile_backup="${ensure_device_login_profile_file}.backup.$(date +%Y%m%d%H%M%S)"
-    cp -p "${ensure_device_login_profile_file}" "${ensure_device_login_profile_backup}"
-  fi
-
-  aws configure set region "${PULUMI_AWS_REGION}" --profile "${ensure_device_login_profile_name}"
-  aws configure set credential_process "${ensure_device_login_profile_credential_process}" --profile "${ensure_device_login_profile_name}"
-
-  print_added "AWS profile ${ensure_device_login_profile_name} (${ensure_device_login_profile_file})"
-  if [ -n "${ensure_device_login_profile_backup}" ]; then
-    printf "%b│%b  Backup: %s\n" "${DIM}" "${NORMAL}" "${ensure_device_login_profile_backup}"
+  ensure_device_login_profile_content=$(printf '[%s]\nregion = %s\ncredential_process = %s' "${ensure_device_login_profile_name}" "${PULUMI_AWS_REGION}" "${ensure_device_login_profile_credential_process}")
+  if [ -f "${AWS_SHARED_CREDENTIALS_FILE}" ] && [ "$(cat "${AWS_SHARED_CREDENTIALS_FILE}")" = "${ensure_device_login_profile_content}" ]; then
+    print_ok "AWS profile ${ensure_device_login_profile_name} (${AWS_SHARED_CREDENTIALS_FILE})"
+  else
+    printf '%s\n' "${ensure_device_login_profile_content}" > "${AWS_SHARED_CREDENTIALS_FILE}"
+    print_added "AWS profile ${ensure_device_login_profile_name} (${AWS_SHARED_CREDENTIALS_FILE})"
   fi
 }
 
