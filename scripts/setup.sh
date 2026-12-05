@@ -175,7 +175,7 @@ main() {
     export AWS_PROFILE
   else
     case "${AWS_PROFILE:-}" in
-      pandoks-production | pandoks-pulumi-state)
+      pandoks-pulumi-state)
         die "AWS_PROFILE is '${AWS_PROFILE}'; unset it or switch to a dev/device profile to run setup"
         ;;
     esac

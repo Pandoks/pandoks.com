@@ -55,8 +55,11 @@ and _(cloud clusters only)_ [Tailscale](https://tailscale.com/download).
 
 Installs `mise` tools and `pnpm` dependencies, signs into `pandoks-dev` AWS SSO, and verifies Pulumi
 state access (idempotent — rerun anytime). Shared AWS profiles live in `.aws/config`, which `mise`
-points AWS tools at (run `aws`/`pulumi` via `mise`). Developers only need an IAM Identity Center
-login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS credentials.
+points AWS tools at (run `aws`/`pulumi` via `mise`); for extra or different profiles (e.g.
+`ReadOnlyAccess` on production), point `AWS_CONFIG_FILE` in gitignored `mise.local.toml` at your own
+copy instead of editing the tracked file (it replaces `.aws/config` rather than merging). Developers
+only need an IAM Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS
+credentials.
 
 > [!NOTE]
 > AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh. Always-on or agent machines
@@ -235,8 +238,9 @@ too). SSO devs have the same reach, but here it is an unattended 1-year cert; se
    **macOS** imports into the login keychain — pick **Always Allow** at the screen on first prompt,
    even over SSH, stops with hashes if another CA issued that CN; **Linux** writes
    `<device-name>.key`/`.pem`). Then writes `[<device-name>]` with `aws_signing_helper` to
-   `~/.aws/device-login/credentials` (shared across checkouts/worktrees via `mise`), verifies the
-   `device-login` role on the dev account, and writes `AWS_PROFILE = "<device-name>"` to gitignored
+   `~/.aws/device-login/credentials` (shared across checkouts/worktrees via `mise`; one device
+   profile per host — running setup with a different name replaces it), verifies the `device-login`
+   role on the dev account, and writes `AWS_PROFILE = "<device-name>"` to gitignored
    `mise.local.toml` (export `AWS_PROFILE=<device-name>` in your shell if you also use extra
    worktrees). Move `ca.key` offline afterward (`ca.pem` and `ca.srl` stay). Idempotent — rerunning
    with a valid cert changes nothing, and plain `./scripts/setup.sh` works afterward too.
