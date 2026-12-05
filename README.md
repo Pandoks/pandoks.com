@@ -27,7 +27,8 @@
     <a href="#getting-started">Getting Started</a> ·
     <a href="#local-kubernetes">Local Kubernetes</a> ·
     <a href="#infrastructure">Infrastructure</a> ·
-    <a href="#bootstrap">Bootstrap</a>
+    <a href="#bootstrap">Bootstrap</a> ·
+    <a href="#device-login">Device Login</a>
   </p>
 </div>
 
@@ -52,13 +53,17 @@ and _(cloud clusters only)_ [Tailscale](https://tailscale.com/download).
 ./scripts/setup.sh
 ```
 
-Installs `mise` tools and `pnpm` dependencies, configures/signs into `pandoks-dev` AWS SSO, sets up
-the Pulumi R2 state profile, and verifies access (idempotent — rerun anytime). Developers only need
-an IAM Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS
+Installs `mise` tools and `pnpm` dependencies, signs into `pandoks-dev` AWS SSO, and verifies Pulumi
+state access (idempotent — rerun anytime). Shared AWS profiles live in `.aws/config`, which `mise`
+points AWS tools at (run `aws`/`pulumi` via `mise`); for extra or different profiles (e.g.
+`ReadOnlyAccess` on production), point `AWS_CONFIG_FILE` in gitignored `mise.local.toml` at your own
+copy instead of editing the tracked file (it replaces `.aws/config` rather than merging). Developers
+only need an IAM Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS
 credentials.
 
 > [!NOTE]
-> AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh.
+> AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh. Always-on or agent machines
+> can use [`./scripts/setup.sh --device`](#device-login) instead of SSO.
 
 ## Local Kubernetes
 
@@ -125,8 +130,8 @@ AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Na
 ## Bootstrap
 
 **Admin-only** one-time setup for the production (`pandoks-production`) and non-production
-(`pandoks-dev`) AWS accounts (idempotent — rerun anytime; developers use `./scripts/setup.sh`
-instead):
+(`pandoks-dev`) AWS accounts (idempotent — rerun anytime; developers use `./scripts/setup.sh`,
+always-on hosts use [`./scripts/setup.sh --device`](#device-login)):
 
 ```sh
 pnpm bootstrap
@@ -142,7 +147,7 @@ pnpm bootstrap
   - KMS key `alias/pulumi-nonproduction`
   - SSM R2 token (`/pulumi/r2-state-credentials`)
 - **Local**
-  - `~/.aws/config` profile `pandoks-pulumi-state`
+  - Private CA for per-device AWS dev login (`~/.aws/device-login/ca.pem`)
 
 <details>
 <summary><strong>AWS Organizations &amp; IAM Identity Center (SSO) setup</strong></summary>
@@ -164,8 +169,8 @@ pnpm bootstrap
    member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each).
 2. Enable **IAM Identity Center** in `us-west-1` and create the `AdministratorAccess` permission set
    (plus `ReadOnlyAccess` if needed).
-3. Put each member account's 12-digit ID in `aws:allowedAccountIds` in `Pulumi.production.yaml` and
-   `Pulumi.dev.yaml`, then run `pnpm bootstrap`.
+3. Put each member account's 12-digit ID in `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`)
+   and `.aws/config`, then run `pnpm bootstrap`.
 
 #### 2. Add a Developer (SSO user)
 
@@ -173,9 +178,93 @@ pnpm bootstrap
 2. Assign their user `AdministratorAccess` on **`pandoks-dev`** (no access on `pandoks-production`,
    or `ReadOnlyAccess` for logs; admins get `AdministratorAccess` on both).
 3. Add them to the GitHub repo (and Tailscale if they need cloud `dev` cluster access).
-4. On their laptop, they run `./scripts/setup.sh` — it writes the `pandoks-dev` AWS SSO profile
-   automatically and prompts only for the browser SSO sign-in.
+4. On their laptop, they run `./scripts/setup.sh` — the `pandoks-dev` SSO profile is committed in
+   `.aws/config`, so it prompts only for the browser SSO sign-in.
 
 ---
 
 </details>
+
+## Device Login
+
+Per-device AWS dev login via
+[IAM Roles Anywhere](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html)
+for always-on/agent hosts (`dev` stack only in `infra/device-login.ts`, never `production`; no
+key/cert files in the repo, `Pulumi.dev.yaml` ships via PR). **Developers still use SSO**
+(`./scripts/setup.sh`, `pnpm sso`) — per-machine only; 1-hour sessions auto-renew.
+
+**Prerequisites:** [mise](https://mise.jdx.dev/installing-mise.html) (setup installs `pnpm`, `aws`,
+`jq`, `pulumi`), `openssl`, and
+[`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
+on `PATH`.
+
+**Access & risk:** default `AdministratorAccess` in the dev AWS account can read
+`/pulumi/r2-state-credentials` (a read-write token for the R2 bucket holding `production`'s state
+too). SSO devs have the same reach, but here it is an unattended 1-year cert; set optional
+`DeviceLoginPolicyArns` (a list of policy ARNs) to replace the default with narrower access
+(`setup.sh` verifies Pulumi state, which requires `ssm:GetParameter` on
+`/pulumi/r2-state-credentials` and `kms:Decrypt` on `alias/pulumi-nonproduction`).
+
+### Setup
+
+1. **Owner, once — create the CA:** `pnpm bootstrap` automatically creates the 10-year
+   passphrase-encrypted (AES-256) `ca.pem`/`ca.key` in `~/.aws/device-login/` (dir `700`, files
+   `600`) alongside the rest of the admin bootstrap.
+
+2. **Owner — configure & deploy `dev`:** set `DeviceLoginCaCertificate`, ≥1 distinct `<device-name>`
+   (ASCII `A-Za-z0-9._-`, ≤64 chars, not `ca`, `default`, `pandoks-dev`, `pandoks-production`,
+   `pandoks-pulumi-state`, or leading `.`/`-`), and optional `DeviceLoginPolicyArns`; PR
+   `Pulumi.dev.yaml` and deploy:
+
+   ```sh
+   pulumi config set --raw --stack dev DeviceLoginCaCertificate < ~/.aws/device-login/ca.pem
+   pulumi config set --stack dev --path 'DeviceLoginDeviceNames[0]' --type string pandoks-host
+   # pulumi config set --stack dev --path 'DeviceLoginPolicyArns[0]' <policy-arn>
+   pulumi up --stack dev
+   ```
+
+3. **Each device — run setup:** copy `ca.pem` and `ca.key` into `~/.aws/device-login/` on the
+   device, then run setup — it prompts for `<device-name>` (use a distinct name per device; defaults
+   to the saved `mise.local.toml` profile or `pandoks-host`), or pass one inline
+   (`--device <device-name>`). On a fresh device that cannot read `dev` stack outputs yet, pass the
+   three `DeviceLogin*Arn` outputs from another host:
+
+   ```sh
+   ./scripts/setup.sh --device \
+     --trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>
+   ```
+
+   Installs `mise` tools and `pnpm` deps and issues a 1-year cert (prompts for the CA passphrase;
+   **macOS** imports into the login keychain — pick **Always Allow** at the screen on first prompt,
+   even over SSH, stops with hashes if another CA issued that CN; **Linux** writes
+   `<device-name>.key`/`.pem`). Then writes `[<device-name>]` with `aws_signing_helper` to
+   `~/.aws/device-login/credentials` (shared across checkouts/worktrees via `mise`; one device
+   profile per host — running setup with a different name replaces it), verifies the `device-login`
+   role on the dev account, and writes `AWS_PROFILE = "<device-name>"` to gitignored
+   `mise.local.toml` (export `AWS_PROFILE=<device-name>` in your shell if you also use extra
+   worktrees). Move `ca.key` offline afterward (`ca.pem` and `ca.srl` stay). Idempotent — rerunning
+   with a valid cert changes nothing, and plain `./scripts/setup.sh` works afterward too.
+
+### Renew & Revoke
+
+- **Yearly renewal:** valid certs are never reissued — to renew early, delete the keychain identity
+  (macOS) or `<device-name>.pem` (Linux) first; expired ones are replaced automatically. Copy
+  `ca.key` back, rerun `./scripts/setup.sh --device` (defaults to this host's saved profile in
+  `mise.local.toml`, or pass `--device <device-name>`), and move `ca.key` offline again.
+- **Revoke one (or stolen key):** remove its name from `DeviceLoginDeviceNames` in
+  `Pulumi.dev.yaml`, PR it, and run `pulumi up --stack dev` (new sessions stop at once, live ones
+  last up to 1 hour; keep ≥1 name, never reuse a revoked name).
+- **Leaked CA key:** with `ca.key` and its passphrase an attacker can sign any allowlisted name —
+  disable the profile or trust anchor, move old CA files away, rerun `pnpm bootstrap`, update
+  `DeviceLoginCaCertificate`, run `pulumi up --refresh --stack dev`, then delete each device's old
+  cert and rerun `./scripts/setup.sh --device <device-name>`.
+- **Revoke all (or the last) devices:** disable via the ID suffix of `DeviceLoginProfileArn` /
+  `DeviceLoginTrustAnchorArn` (`pulumi stack output --stack dev`):
+
+  ```sh
+  aws rolesanywhere disable-profile --profile-id <profile-id>
+  aws rolesanywhere disable-trust-anchor --trust-anchor-id <trust-anchor-id>
+  ```
+
+  Plain `pulumi up` diffs against state and leaves them disabled, while
+  `pulumi up --refresh --stack dev` re-enables them (`enabled: true` in `infra/device-login.ts`).
