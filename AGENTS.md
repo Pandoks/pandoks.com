@@ -205,8 +205,8 @@ Before calling infra, cluster, or tooling work done, check:
   false positives, and hardening requests the Code Review Rules exclude, with a written reason, and
   resolve threads you addressed. Once CI passes and nothing is left unhandled, stop at the first of
   these and tell me which bots didn't review:
-  - every review bot expected on this push reviewed it (Claude runs only on open and ready, not
-    follow-up pushes);
+  - every review bot expected on this push reviewed it (`chatgpt-codex-connector` and `pandoks-grok`
+    review every push, Codex by a +1 if clean; Claude only on open and ready, not follow-up pushes);
   - 30 minutes have passed since that push;
   - you have no timer, and no bot still missing shows activity on that push.
 
