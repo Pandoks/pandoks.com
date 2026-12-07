@@ -16,7 +16,7 @@ run_openssl() {
 ensure_openssl_mldsa() {
   command -v openssl > /dev/null 2>&1 || die "OpenSSL 3.5+ with ML-DSA-65 support is required"
   openssl list -signature-algorithms 2> /dev/null | grep -q 'ML-DSA-65' \
-    || die "OpenSSL 3.5+ with ML-DSA-65 support is required (found $(openssl version 2>&1); on macOS install Homebrew openssl and put it on PATH)"
+    || die "OpenSSL 3.5+ with ML-DSA-65 support is required (found $(openssl version 2>&1); on macOS install Homebrew openssl and put it ahead of /usr/bin on PATH)"
 }
 
 remove_device_login_temp_dir() {
@@ -47,6 +47,19 @@ validate_device_name() {
     || die "Invalid device name '${validate_device_name_value}': must be at most 64 characters (X.509 CN limit)"
 }
 
+prompt_default() {
+  prompt_default_label=$1
+  prompt_default_value=$2
+  if [ -t 0 ]; then
+    printf "%b│%b  %s [%s]: " "${DIM}" "${NORMAL}" "${prompt_default_label}" "${prompt_default_value}" >&2
+  fi
+  prompt_default_input=''
+  if ! IFS= read -r prompt_default_input && [ -z "${prompt_default_input}" ] && [ -t 0 ]; then
+    printf '\n' >&2
+  fi
+  printf '%s\n' "${prompt_default_input:-${prompt_default_value}}"
+}
+
 prompt_device_name() {
   prompt_device_name_default="${DEVICE_LOGIN_DEFAULT_NAME}"
   if [ -f "${REPO_ROOT}/mise.local.toml" ] \
@@ -56,16 +69,7 @@ prompt_device_name() {
       *) prompt_device_name_default="${prompt_device_name_saved}" ;;
     esac
   fi
-  if [ -t 0 ]; then
-    printf "%b│%b  Device / AWS profile name [%s]: " "${DIM}" "${NORMAL}" "${prompt_device_name_default}" >&2
-  fi
-  prompt_device_name_input=''
-  if IFS= read -r prompt_device_name_input || [ -n "${prompt_device_name_input}" ]; then
-    prompt_device_name_value=${prompt_device_name_input:-${prompt_device_name_default}}
-  else
-    [ -t 0 ] && printf '\n' >&2
-    prompt_device_name_value=${prompt_device_name_default}
-  fi
+  prompt_device_name_value=$(prompt_default "Device / AWS profile name" "${prompt_device_name_default}")
   validate_device_name "${prompt_device_name_value}"
   printf '%s\n' "${prompt_device_name_value}"
 }
@@ -108,7 +112,12 @@ basicConstraints = critical, CA:TRUE
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
 EOF
-    run_openssl genpkey -algorithm ML-DSA-65 -aes256 -out "${DEVICE_LOGIN_TEMP_DIR}/ca.key"
+    run_openssl genpkey -algorithm ML-DSA-65 -out "${DEVICE_LOGIN_TEMP_DIR}/ca.raw.key"
+    run_openssl pkcs8 -topk8 -v2 aes-256-cbc -scrypt -in "${DEVICE_LOGIN_TEMP_DIR}/ca.raw.key" -out "${DEVICE_LOGIN_TEMP_DIR}/ca.key"
+    rm -f "${DEVICE_LOGIN_TEMP_DIR}/ca.raw.key"
+    if openssl pkey -in "${DEVICE_LOGIN_TEMP_DIR}/ca.key" -passin pass: -noout > /dev/null 2>&1; then
+      die "CA key passphrase cannot be empty"
+    fi
     run_openssl req -new -x509 \
       -key "${DEVICE_LOGIN_TEMP_DIR}/ca.key" \
       -days 3650 \
@@ -127,7 +136,7 @@ EOF
 
 ensure_device_login_pulumi_config() {
   ensure_device_login_pulumi_config_kms_alias=$1
-  ensure_device_login_pulumi_config_ca_cert="${DEVICE_LOGIN_DIR}/ca.pem"
+  ensure_device_login_pulumi_config_ca_certificate="${DEVICE_LOGIN_DIR}/ca.pem"
   ensure_device_login_pulumi_config_updated=0
 
   if ! has_pulumi_dev_stack; then
@@ -137,15 +146,15 @@ ensure_device_login_pulumi_config() {
     return 0
   fi
 
-  ensure_device_login_pulumi_config_ca_expected=$(cat "${ensure_device_login_pulumi_config_ca_cert}")
+  ensure_device_login_pulumi_config_ca_expected=$(cat "${ensure_device_login_pulumi_config_ca_certificate}")
   ensure_device_login_pulumi_config_ca_current=$(pulumi config get --stack dev DeviceLoginCaCertificate 2> /dev/null) || ensure_device_login_pulumi_config_ca_current=''
 
   if [ "${ensure_device_login_pulumi_config_ca_current}" = "${ensure_device_login_pulumi_config_ca_expected}" ]; then
     print_ok "Pulumi dev DeviceLoginCaCertificate"
   elif [ -n "${ensure_device_login_pulumi_config_ca_current}" ]; then
-    die "DeviceLoginCaCertificate in Pulumi.dev.yaml does not match ${ensure_device_login_pulumi_config_ca_cert}; run 'pulumi config rm --stack dev DeviceLoginCaCertificate' first to replace it"
+    die "DeviceLoginCaCertificate in Pulumi.dev.yaml does not match ${ensure_device_login_pulumi_config_ca_certificate}; run 'pulumi config rm --stack dev DeviceLoginCaCertificate' first to replace it"
   else
-    pulumi config set --raw --stack dev DeviceLoginCaCertificate < "${ensure_device_login_pulumi_config_ca_cert}"
+    pulumi config set --raw --stack dev DeviceLoginCaCertificate < "${ensure_device_login_pulumi_config_ca_certificate}"
     ensure_device_login_pulumi_config_updated=1
     print_added "Pulumi dev DeviceLoginCaCertificate"
   fi
@@ -155,16 +164,7 @@ ensure_device_login_pulumi_config() {
     && ensure_device_login_pulumi_config_names_list=$(printf '%s\n' "${ensure_device_login_pulumi_config_names_json}" | jq -er 'select(type == "array" and length > 0) | join(", ")' 2> /dev/null); then
     print_ok "Pulumi dev DeviceLoginDeviceNames (${ensure_device_login_pulumi_config_names_list})"
   else
-    if [ -t 0 ]; then
-      printf "%b│%b  Allowed device names (comma-separated) [%s]: " "${DIM}" "${NORMAL}" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
-    fi
-    ensure_device_login_pulumi_config_input=''
-    if IFS= read -r ensure_device_login_pulumi_config_input || [ -n "${ensure_device_login_pulumi_config_input}" ]; then
-      ensure_device_login_pulumi_config_raw=${ensure_device_login_pulumi_config_input:-${DEVICE_LOGIN_DEFAULT_NAME}}
-    else
-      [ -t 0 ] && printf '\n' >&2
-      ensure_device_login_pulumi_config_raw=${DEVICE_LOGIN_DEFAULT_NAME}
-    fi
+    ensure_device_login_pulumi_config_raw=$(prompt_default "Allowed device names (comma-separated)" "${DEVICE_LOGIN_DEFAULT_NAME}")
 
     ensure_device_login_pulumi_config_validated=''
     ensure_device_login_pulumi_config_rest="${ensure_device_login_pulumi_config_raw},"
@@ -181,14 +181,8 @@ ensure_device_login_pulumi_config() {
       ensure_device_login_pulumi_config_validated="${ensure_device_login_pulumi_config_validated:+${ensure_device_login_pulumi_config_validated},}${ensure_device_login_pulumi_config_entry}"
     done
 
-    ensure_device_login_pulumi_config_index=0
-    ensure_device_login_pulumi_config_rest="${ensure_device_login_pulumi_config_validated},"
-    while [ -n "${ensure_device_login_pulumi_config_rest}" ]; do
-      ensure_device_login_pulumi_config_entry=${ensure_device_login_pulumi_config_rest%%,*}
-      ensure_device_login_pulumi_config_rest=${ensure_device_login_pulumi_config_rest#*,}
-      pulumi config set --stack dev --path "DeviceLoginDeviceNames[${ensure_device_login_pulumi_config_index}]" --type string "${ensure_device_login_pulumi_config_entry}"
-      ensure_device_login_pulumi_config_index=$((ensure_device_login_pulumi_config_index + 1))
-    done
+    ensure_device_login_pulumi_config_payload=$(jq -nc --arg names "${ensure_device_login_pulumi_config_validated}" '{"DeviceLoginDeviceNames":{"value":($names | split(",") | tojson),"objectValue":($names | split(",")),"secret":false}}')
+    pulumi config set-all --stack dev --json "${ensure_device_login_pulumi_config_payload}"
 
     ensure_device_login_pulumi_config_updated=1
     print_added "Pulumi dev DeviceLoginDeviceNames (${ensure_device_login_pulumi_config_validated})"
@@ -217,8 +211,7 @@ ensure_device_certificate() {
   if [ -f "${ensure_device_certificate_certificate}" ] \
     && [ -f "${ensure_device_certificate_key}" ] \
     && openssl verify -trusted "${ensure_device_certificate_ca_certificate}" "${ensure_device_certificate_certificate}" > /dev/null 2>&1 \
-    && [ "$(openssl x509 -noout -subject -nameopt RFC2253 -in "${ensure_device_certificate_certificate}" 2> /dev/null | sed -n 's/^subject=[[:space:]]*//p')" = "CN=${ensure_device_certificate_name}" ] \
-    && openssl x509 -checkend 0 -noout -in "${ensure_device_certificate_certificate}" > /dev/null 2>&1; then
+    && [ "$(openssl x509 -noout -subject -nameopt RFC2253 -in "${ensure_device_certificate_certificate}" 2> /dev/null | sed -n 's/^subject=[[:space:]]*//p')" = "CN=${ensure_device_certificate_name}" ]; then
     print_ok "Device certificate ${ensure_device_certificate_name} (${ensure_device_certificate_certificate})"
     return 0
   fi

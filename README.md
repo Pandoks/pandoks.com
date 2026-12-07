@@ -234,9 +234,9 @@ too). SSO devs have the same reach, but here it is an unattended 1-year cert; se
      --trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>
    ```
 
-   Installs `mise` tools and `pnpm` deps, issues a 1-year ML-DSA-65 cert and `600` private key
-   (`~/.aws/device-login/<device-name>.{pem,key}` on both macOS and Linux — prompts for the CA
-   passphrase), writes `[<device-name>]` with `aws_signing_helper` to
+   Installs `mise` tools and `pnpm` deps, issues a 1-year ML-DSA-65 cert and unencrypted `600`
+   private key (`~/.aws/device-login/<device-name>.{pem,key}` on both macOS and Linux — prompts for
+   the CA passphrase), writes `[<device-name>]` with `aws_signing_helper` to
    `~/.aws/device-login/credentials` (shared across checkouts/worktrees via `mise`; one device
    profile per host — running setup with a different name replaces it), verifies the `device-login`
    role on the dev account, and writes `AWS_PROFILE = "<device-name>"` to gitignored

@@ -21,10 +21,11 @@ usage() {
 
   printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %b--device%b [<device-name>]\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Always-on hosts: instead of SSO, issue a 1-year ML-DSA-65 certificate\n" >&2
-  printf "      (~/.aws/device-login/<device-name>.{pem,key}), write its profile to\n" >&2
-  printf "      ~/.aws/device-login/credentials (prompts with saved mise.local.toml\n" >&2
-  printf "      profile or '%s' when omitted), and set AWS_PROFILE in mise.local.toml\n\n" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
+  printf "      Always-on hosts: instead of SSO, prompt for <device-name> when omitted\n" >&2
+  printf "      (saved mise.local.toml profile or '%s'), issue a 1-year ML-DSA-65\n" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
+  printf "      certificate (~/.aws/device-login/<device-name>.{pem,key}), write its\n" >&2
+  printf "      profile to ~/.aws/device-login/credentials, and set AWS_PROFILE in\n" >&2
+  printf "      mise.local.toml\n\n" >&2
   printf "  %b--trust-anchor-arn%b <arn> %b--profile-arn%b <arn> %b--role-arn%b <arn>\n" "${GREEN}" "${NORMAL}" "${GREEN}" "${NORMAL}" "${GREEN}" "${NORMAL}" >&2
   printf "      DeviceLogin*Arn outputs of the dev stack, for a device that cannot read them yet\n\n" >&2
 
