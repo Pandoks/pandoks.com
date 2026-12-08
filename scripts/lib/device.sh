@@ -3,6 +3,7 @@
 readonly DEVICE_LOGIN_CA_CN='pandoks-device-login-ca'
 readonly DEVICE_LOGIN_DIR="${HOME}/.pandoks/device-login"
 readonly DEVICE_LOGIN_DEFAULT_NAME='pandoks-host'
+readonly SSM_DEVICE_LOGIN_CA_KEY_NAME='/device-login/ca-key'
 
 DEVICE_LOGIN_TEMP_DIR=''
 
@@ -75,26 +76,47 @@ has_pulumi_dev_stack() {
 }
 
 ensure_device_login_ca() {
-  ensure_device_login_ca_key="${DEVICE_LOGIN_DIR}/ca.key"
-  ensure_device_login_ca_certificate="${DEVICE_LOGIN_DIR}/ca.pem"
+  ensure_device_login_ca_prod_kms_alias=$1
+  ensure_device_login_ca_nonprod_kms_alias=$2
 
-  if [ -f "${ensure_device_login_ca_certificate}" ]; then
-    print_ok "Device login CA (${ensure_device_login_ca_certificate})"
+  if ! has_pulumi_dev_stack; then
+    printf "%b│%b  %bPulumi dev stack not initialized yet; run:%b\n" "${DIM}" "${NORMAL}" "${YELLOW}" "${NORMAL}"
+    printf "%b│%b  %bpulumi stack init dev --no-select --secrets-provider \"awskms://alias/%s?region=%s\"%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${ensure_device_login_ca_nonprod_kms_alias}" "${PULUMI_AWS_REGION}" "${NORMAL}"
+    printf "%b│%b  %bpnpm bootstrap%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${NORMAL}"
     return 0
   fi
 
-  [ ! -f "${ensure_device_login_ca_key}" ] \
-    || die "CA key already exists without ${ensure_device_login_ca_certificate}: ${ensure_device_login_ca_key}"
-  if has_pulumi_dev_stack && pulumi config get --stack dev DeviceLoginCaCertificate > /dev/null 2>&1; then
-    die "DeviceLoginCaCertificate is already set in Pulumi.dev.yaml, but ${ensure_device_login_ca_certificate} is missing; copy your existing ca.pem there, or run 'pulumi config rm --stack dev DeviceLoginCaCertificate' first to rotate the CA"
-  fi
-  ensure_openssl_mldsa
-  (: < /dev/tty) 2> /dev/null || die "'pnpm bootstrap' needs a terminal for the CA key passphrase"
+  # NOTE: describe instead of get-parameter --with-decryption, so checking never reads the CA key
+  ensure_device_login_ca_ssm_count=$(aws ssm describe-parameters \
+    --profile pandoks-production \
+    --region "${PULUMI_AWS_REGION}" \
+    --parameter-filters "Key=Name,Option=Equals,Values=${SSM_DEVICE_LOGIN_CA_KEY_NAME}" \
+    --query 'length(Parameters)' \
+    --output json)
 
-  ensure_device_login_dir
-  DEVICE_LOGIN_TEMP_DIR=$(umask 077 && mktemp -d "${DEVICE_LOGIN_DIR}/.tmp.XXXXXX")
+  ensure_device_login_ca_config_json=$(pulumi config --stack dev --json) \
+    || die "Could not read Pulumi dev config"
+  ensure_device_login_ca_has_certificate=0
+  if printf '%s\n' "${ensure_device_login_ca_config_json}" \
+    | jq -e --arg key "${PULUMI_PROJECT}:DeviceLoginCaCertificate" 'has($key) and ((.[$key].value // "") != "")' > /dev/null; then
+    ensure_device_login_ca_has_certificate=1
+  fi
+
+  if [ "${ensure_device_login_ca_ssm_count}" -gt 0 ] && [ "${ensure_device_login_ca_has_certificate}" -eq 1 ]; then
+    print_ok "SSM ${SSM_DEVICE_LOGIN_CA_KEY_NAME} (pandoks-production)"
+    print_ok "Pulumi dev DeviceLoginCaCertificate"
+    return 0
+  elif [ "${ensure_device_login_ca_ssm_count}" -gt 0 ]; then
+    die "SSM ${SSM_DEVICE_LOGIN_CA_KEY_NAME} exists in pandoks-production, but DeviceLoginCaCertificate is missing in Pulumi.dev.yaml; sync with main or delete the SSM parameter first to rotate the CA"
+  elif [ "${ensure_device_login_ca_has_certificate}" -eq 1 ]; then
+    die "DeviceLoginCaCertificate is already set in Pulumi.dev.yaml, but SSM ${SSM_DEVICE_LOGIN_CA_KEY_NAME} is missing in pandoks-production; run 'pulumi config rm --stack dev DeviceLoginCaCertificate' first to rotate the CA"
+  fi
+
+  ensure_openssl_mldsa
+  DEVICE_LOGIN_TEMP_DIR=$(umask 077 && mktemp -d)
 
   # NOTE: explicit -config avoids OpenSSL 4 failing when its default openssl.cnf is absent
+  # NOTE: seed-only ML-DSA-65 is 128 bytes so the CA key fits in standard 4 KB SSM parameters
   (
     umask 077
     cat > "${DEVICE_LOGIN_TEMP_DIR}/ca.cnf" << 'EOF'
@@ -106,12 +128,7 @@ basicConstraints = critical, CA:TRUE
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
 EOF
-    run_openssl genpkey -algorithm ML-DSA-65 -out "${DEVICE_LOGIN_TEMP_DIR}/ca.raw.key"
-    run_openssl pkcs8 -topk8 -v2 aes-256-cbc -scrypt -in "${DEVICE_LOGIN_TEMP_DIR}/ca.raw.key" -out "${DEVICE_LOGIN_TEMP_DIR}/ca.key"
-    rm -f "${DEVICE_LOGIN_TEMP_DIR}/ca.raw.key"
-    if openssl pkey -in "${DEVICE_LOGIN_TEMP_DIR}/ca.key" -passin pass: -noout > /dev/null 2>&1; then
-      die "CA key passphrase cannot be empty"
-    fi
+    run_openssl genpkey -algorithm ML-DSA-65 -provparam ml-dsa.output_formats=seed-only -out "${DEVICE_LOGIN_TEMP_DIR}/ca.key"
     run_openssl req -new -x509 \
       -key "${DEVICE_LOGIN_TEMP_DIR}/ca.key" \
       -days 3650 \
@@ -120,39 +137,21 @@ EOF
       -extensions v3_ca \
       -out "${DEVICE_LOGIN_TEMP_DIR}/ca.pem"
   )
-  mv "${DEVICE_LOGIN_TEMP_DIR}/ca.key" "${ensure_device_login_ca_key}"
-  mv "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" "${ensure_device_login_ca_certificate}"
+  aws ssm put-parameter \
+    --profile pandoks-production \
+    --region "${PULUMI_AWS_REGION}" \
+    --type SecureString \
+    --key-id "alias/${ensure_device_login_ca_prod_kms_alias}" \
+    --name "${SSM_DEVICE_LOGIN_CA_KEY_NAME}" \
+    --value "file://${DEVICE_LOGIN_TEMP_DIR}/ca.key" > /dev/null
+  pulumi config set --raw --stack dev DeviceLoginCaCertificate < "${DEVICE_LOGIN_TEMP_DIR}/ca.pem"
   remove_device_login_temp_dir
 
-  print_added "Device login CA (${ensure_device_login_ca_certificate})"
-  printf "%b│%b  CA key: %s (AES-256 encrypted; move offline after issuing device certificates)\n" "${DIM}" "${NORMAL}" "${ensure_device_login_ca_key}"
-}
-
-ensure_device_login_pulumi_config() {
-  ensure_device_login_pulumi_config_kms_alias=$1
-  ensure_device_login_pulumi_config_ca_certificate="${DEVICE_LOGIN_DIR}/ca.pem"
-
-  if ! has_pulumi_dev_stack; then
-    printf "%b│%b  %bPulumi dev stack not initialized yet; run:%b\n" "${DIM}" "${NORMAL}" "${YELLOW}" "${NORMAL}"
-    printf "%b│%b  %bpulumi stack init dev --no-select --secrets-provider \"awskms://alias/%s?region=%s\"%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${ensure_device_login_pulumi_config_kms_alias}" "${PULUMI_AWS_REGION}" "${NORMAL}"
-    printf "%b│%b  %bpnpm bootstrap%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${NORMAL}"
-    return 0
-  fi
-
-  ensure_device_login_pulumi_config_ca_expected=$(cat "${ensure_device_login_pulumi_config_ca_certificate}")
-  ensure_device_login_pulumi_config_ca_current=$(pulumi config get --stack dev DeviceLoginCaCertificate 2> /dev/null) || ensure_device_login_pulumi_config_ca_current=''
-
-  if [ "${ensure_device_login_pulumi_config_ca_current}" = "${ensure_device_login_pulumi_config_ca_expected}" ]; then
-    print_ok "Pulumi dev DeviceLoginCaCertificate"
-  elif [ -n "${ensure_device_login_pulumi_config_ca_current}" ]; then
-    die "DeviceLoginCaCertificate in Pulumi.dev.yaml does not match ${ensure_device_login_pulumi_config_ca_certificate}; run 'pulumi config rm --stack dev DeviceLoginCaCertificate' first to replace it"
-  else
-    pulumi config set --raw --stack dev DeviceLoginCaCertificate < "${ensure_device_login_pulumi_config_ca_certificate}"
-    print_added "Pulumi dev DeviceLoginCaCertificate"
-    printf "%b│%b\n" "${DIM}" "${NORMAL}"
-    printf "%b│%b  %bNext: commit/PR Pulumi.dev.yaml and deploy dev%b\n" "${DIM}" "${NORMAL}" "${BOLD}" "${NORMAL}"
-    printf "%b│%b  %bpulumi up --stack dev%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${NORMAL}"
-  fi
+  print_added "SSM ${SSM_DEVICE_LOGIN_CA_KEY_NAME} (pandoks-production)"
+  print_added "Pulumi dev DeviceLoginCaCertificate"
+  printf "%b│%b\n" "${DIM}" "${NORMAL}"
+  printf "%b│%b  %bNext: commit/PR Pulumi.dev.yaml and deploy dev%b\n" "${DIM}" "${NORMAL}" "${BOLD}" "${NORMAL}"
+  printf "%b│%b  %bpulumi up --stack dev%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${NORMAL}"
 }
 
 read_device_login_outputs() {
@@ -233,29 +232,44 @@ ensure_device_allowlisted() {
 ensure_device_certificate() {
   ensure_device_certificate_name=$1
 
-  ensure_device_certificate_ca_key="${DEVICE_LOGIN_DIR}/ca.key"
-  ensure_device_certificate_ca_certificate="${DEVICE_LOGIN_DIR}/ca.pem"
   ensure_device_certificate_certificate="${DEVICE_LOGIN_DIR}/${ensure_device_certificate_name}.pem"
   ensure_device_certificate_key="${DEVICE_LOGIN_DIR}/${ensure_device_certificate_name}.key"
 
-  [ -f "${ensure_device_certificate_ca_certificate}" ] \
-    || die "Missing CA certificate: ${ensure_device_certificate_ca_certificate} (copy it from the admin machine, where 'pnpm bootstrap' creates it)"
   ensure_openssl_mldsa
+  ensure_device_login_dir
+  DEVICE_LOGIN_TEMP_DIR=$(umask 077 && mktemp -d "${DEVICE_LOGIN_DIR}/.tmp.XXXXXX")
+
+  pulumi config get --stack dev DeviceLoginCaCertificate > "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" \
+    || die "Missing DeviceLoginCaCertificate in Pulumi.dev.yaml; run 'pnpm bootstrap' first"
 
   if [ -f "${ensure_device_certificate_certificate}" ] \
     && [ -f "${ensure_device_certificate_key}" ] \
-    && openssl verify -trusted "${ensure_device_certificate_ca_certificate}" "${ensure_device_certificate_certificate}" > /dev/null 2>&1 \
+    && openssl verify -trusted "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" "${ensure_device_certificate_certificate}" > /dev/null 2>&1 \
     && [ "$(openssl x509 -noout -subject -nameopt RFC2253 -in "${ensure_device_certificate_certificate}" 2> /dev/null | sed -n 's/^subject=[[:space:]]*//p')" = "CN=${ensure_device_certificate_name}" ]; then
+    remove_device_login_temp_dir
     print_ok "Device certificate ${ensure_device_certificate_name} (${ensure_device_certificate_certificate})"
     return 0
   fi
 
-  [ -f "${ensure_device_certificate_ca_key}" ] \
-    || die "Missing CA private key: ${ensure_device_certificate_ca_key} (copy your offline CA key back to issue or renew)"
-  (: < /dev/tty) 2> /dev/null || die "Issuing a device certificate needs a terminal for the CA key passphrase"
+  if ! aws sts get-caller-identity --profile pandoks-production > /dev/null 2>&1; then
+    if ! aws sts get-caller-identity --profile pandoks-dev > /dev/null 2>&1; then
+      run_device_login "AWS SSO" pnpm sso --profile pandoks-production
+    fi
+    aws sts get-caller-identity --profile pandoks-production > /dev/null 2>&1 \
+      || die "Issuing a device certificate requires admin SSO access on pandoks-production"
+  fi
+  verify_aws_account production pandoks-production
 
-  ensure_device_login_dir
-  DEVICE_LOGIN_TEMP_DIR=$(umask 077 && mktemp -d "${DEVICE_LOGIN_DIR}/.tmp.XXXXXX")
+  (
+    umask 077
+    aws ssm get-parameter \
+      --profile pandoks-production \
+      --region "${PULUMI_AWS_REGION}" \
+      --name "${SSM_DEVICE_LOGIN_CA_KEY_NAME}" \
+      --with-decryption \
+      --query Parameter.Value \
+      --output text > "${DEVICE_LOGIN_TEMP_DIR}/ca.key"
+  ) || die "Could not read ${SSM_DEVICE_LOGIN_CA_KEY_NAME} from pandoks-production SSM (run 'pnpm bootstrap' first)"
 
   (
     umask 077
@@ -278,10 +292,8 @@ EOF
       -out "${DEVICE_LOGIN_TEMP_DIR}/device.csr"
     run_openssl x509 -req \
       -in "${DEVICE_LOGIN_TEMP_DIR}/device.csr" \
-      -CA "${ensure_device_certificate_ca_certificate}" \
-      -CAkey "${ensure_device_certificate_ca_key}" \
-      -CAcreateserial \
-      -CAserial "${DEVICE_LOGIN_DIR}/ca.srl" \
+      -CA "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" \
+      -CAkey "${DEVICE_LOGIN_TEMP_DIR}/ca.key" \
       -days 365 \
       -extfile "${DEVICE_LOGIN_TEMP_DIR}/device.cnf" \
       -extensions v3_device \

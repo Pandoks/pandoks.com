@@ -26,10 +26,15 @@ ensure_aws_login() {
 
 verify_aws_account() {
   verify_aws_account_stack=$1
+  verify_aws_account_profile=${2:-}
   verify_aws_account_expected=$(read_pulumi_allowed_account_id "${verify_aws_account_stack}")
   [ -n "${verify_aws_account_expected}" ] || die "Could not read aws:allowedAccountIds from Pulumi.${verify_aws_account_stack}.yaml"
-  verify_aws_account_actual=$(aws sts get-caller-identity --query Account --output text)
+  if [ -n "${verify_aws_account_profile}" ]; then
+    verify_aws_account_actual=$(aws sts get-caller-identity --profile "${verify_aws_account_profile}" --query Account --output text)
+  else
+    verify_aws_account_actual=$(aws sts get-caller-identity --query Account --output text)
+  fi
   [ "${verify_aws_account_actual}" = "${verify_aws_account_expected}" ] \
-    || die "AWS profile '${AWS_PROFILE:-default}' is account ${verify_aws_account_actual}, expected ${verify_aws_account_expected} (${verify_aws_account_stack})"
+    || die "AWS profile '${verify_aws_account_profile:-${AWS_PROFILE:-default}}' is account ${verify_aws_account_actual}, expected ${verify_aws_account_expected} (${verify_aws_account_stack})"
   print_ok "AWS account ${verify_aws_account_actual} (${verify_aws_account_stack})"
 }

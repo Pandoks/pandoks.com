@@ -29,7 +29,7 @@ usage() {
   printf "%bProvisions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
   printf "  %bpandoks-dev%b         Nonproduction KMS key, SSM R2 token\n" "${GREEN}" "${NORMAL}" >&2
-  printf "  %bdevice-login%b        Post-quantum ML-DSA-65 root CA (~/.pandoks/device-login/ca.pem) and Pulumi dev config\n\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bdevice-login%b        ML-DSA-65 root CA key in pandoks-production SSM and DeviceLoginCaCertificate in Pulumi.dev.yaml\n\n" "${GREEN}" "${NORMAL}" >&2
 
   exit "${1:-0}"
 }
@@ -269,8 +269,7 @@ main() {
   bootstrap_dev
 
   print_section "Device Login"
-  ensure_device_login_ca
-  ensure_device_login_pulumi_config "${KMS_NONPRODUCTION_ALIAS}"
+  ensure_device_login_ca "${KMS_PRODUCTION_ALIAS}" "${KMS_NONPRODUCTION_ALIAS}"
 
   print_footer "Bootstrap complete"
 }
