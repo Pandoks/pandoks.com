@@ -7,6 +7,7 @@ readonly DEVICE_LOGIN_DEFAULT_NAME='pandoks-host'
 readonly SSM_DEVICE_LOGIN_CA_KEY_NAME='/device-login/ca-key'
 
 DEVICE_LOGIN_TEMP_DIR=''
+DEVICE_LOGIN_SSO_USED=0
 
 run_openssl() {
   if ! run_openssl_output=$(openssl "$@" 2>&1); then
@@ -28,9 +29,23 @@ remove_device_login_temp_dir() {
   fi
 }
 
-ensure_device_login_dir() {
-  mkdir -p "${DEVICE_LOGIN_DIR}"
-  chmod 700 "${DEVICE_LOGIN_DIR}"
+logout_device_login_sso() {
+  if [ "${DEVICE_LOGIN_SSO_USED}" -eq 1 ]; then
+    DEVICE_LOGIN_SSO_USED=0
+    if [ "${1:-}" = 'best-effort' ]; then
+      if ! env -u AWS_PROFILE aws sso logout > /dev/null 2>&1; then
+        log_warn "Could not sign out of AWS SSO; run 'aws sso logout'"
+      fi
+    else
+      env -u AWS_PROFILE aws sso logout
+      print_ok "AWS SSO logout"
+    fi
+  fi
+}
+
+read_saved_device_profile() {
+  [ -f "${DEVICE_LOGIN_PROFILE_FILE}" ] || return 1
+  sed -n '1s/^[[:space:]]*//;1s/[[:space:]]*$//p' "${DEVICE_LOGIN_PROFILE_FILE}"
 }
 
 validate_device_name() {
@@ -38,12 +53,12 @@ validate_device_name() {
   if ! (
     LC_ALL=C
     case "${validate_device_name_value}" in
-      '' | ca | default | pandoks-dev | pandoks-production | pandoks-pulumi-state | -* | .* | *[!A-Za-z0-9._-]*)
+      '' | default | pandoks-dev | pandoks-production | pandoks-pulumi-state | -* | .* | *[!A-Za-z0-9._-]*)
         exit 1
         ;;
     esac
   ) then
-    die "Invalid device name '${validate_device_name_value}': use ASCII letters, digits, '.', '_', or '-' (cannot be 'ca', 'default', 'pandoks-dev', 'pandoks-production', 'pandoks-pulumi-state', or start with '-' or '.')"
+    die "Invalid device name '${validate_device_name_value}': use ASCII letters, digits, '.', '_', or '-' (cannot be 'default', 'pandoks-dev', 'pandoks-production', 'pandoks-pulumi-state', or start with '-' or '.')"
   fi
   [ "${#validate_device_name_value}" -le 64 ] \
     || die "Invalid device name '${validate_device_name_value}': must be at most 64 characters (X.509 CN limit)"
@@ -51,10 +66,9 @@ validate_device_name() {
 
 prompt_device_name() {
   prompt_device_name_default="${DEVICE_LOGIN_DEFAULT_NAME}"
-  if [ -f "${DEVICE_LOGIN_PROFILE_FILE}" ]; then
-    prompt_device_name_saved=$(sed -n '1s/^[[:space:]]*//;1s/[[:space:]]*$//p' "${DEVICE_LOGIN_PROFILE_FILE}")
+  if prompt_device_name_saved=$(read_saved_device_profile); then
     case "${prompt_device_name_saved}" in
-      '' | ca | default | pandoks-dev | pandoks-production | pandoks-pulumi-state) ;;
+      '' | default | pandoks-dev | pandoks-production | pandoks-pulumi-state) ;;
       *) prompt_device_name_default="${prompt_device_name_saved}" ;;
     esac
   fi
@@ -70,17 +84,13 @@ prompt_device_name() {
   printf '%s\n' "${prompt_device_name_value}"
 }
 
-has_pulumi_dev_stack() {
-  has_pulumi_dev_stack_list=$(pulumi stack ls --json) \
-    || die "Could not list Pulumi stacks"
-  printf '%s\n' "${has_pulumi_dev_stack_list}" | jq -e 'any(.[]; .name == "dev")' > /dev/null
-}
-
 ensure_device_login_ca() {
   ensure_device_login_ca_prod_kms_alias=$1
   ensure_device_login_ca_nonprod_kms_alias=$2
 
-  if ! has_pulumi_dev_stack; then
+  ensure_device_login_ca_stacks=$(pulumi stack ls --json) \
+    || die "Could not list Pulumi stacks"
+  if ! printf '%s\n' "${ensure_device_login_ca_stacks}" | jq -e 'any(.[]; .name == "dev")' > /dev/null; then
     printf "%b│%b  %bPulumi dev stack not initialized yet; run:%b\n" "${DIM}" "${NORMAL}" "${YELLOW}" "${NORMAL}"
     printf "%b│%b  %bpulumi stack init dev --no-select --secrets-provider \"awskms://alias/%s?region=%s\"%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${ensure_device_login_ca_nonprod_kms_alias}" "${PULUMI_AWS_REGION}" "${NORMAL}"
     printf "%b│%b  %bpnpm bootstrap%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${NORMAL}"
@@ -108,7 +118,7 @@ ensure_device_login_ca() {
     print_ok "Pulumi dev DeviceLoginCaCertificate"
     return 0
   elif [ "${ensure_device_login_ca_ssm_count}" -gt 0 ]; then
-    die "SSM ${SSM_DEVICE_LOGIN_CA_KEY_NAME} exists in pandoks-production, but DeviceLoginCaCertificate is missing in Pulumi.dev.yaml; sync with main or delete the SSM parameter first to rotate the CA"
+    die "SSM ${SSM_DEVICE_LOGIN_CA_KEY_NAME} exists in pandoks-production, but DeviceLoginCaCertificate is missing in Pulumi.dev.yaml; sync with main or run 'aws ssm delete-parameter --profile pandoks-production --region ${PULUMI_AWS_REGION} --name ${SSM_DEVICE_LOGIN_CA_KEY_NAME}' first to rotate the CA"
   elif [ "${ensure_device_login_ca_has_certificate}" -eq 1 ]; then
     die "DeviceLoginCaCertificate is already set in Pulumi.dev.yaml, but SSM ${SSM_DEVICE_LOGIN_CA_KEY_NAME} is missing in pandoks-production; run 'pulumi config rm --stack dev DeviceLoginCaCertificate' first to rotate the CA"
   fi
@@ -138,6 +148,7 @@ EOF
       -extensions v3_ca \
       -out "${DEVICE_LOGIN_TEMP_DIR}/ca.pem"
   )
+  pulumi config set --raw --stack dev DeviceLoginCaCertificate < "${DEVICE_LOGIN_TEMP_DIR}/ca.pem"
   aws ssm put-parameter \
     --profile pandoks-production \
     --region "${PULUMI_AWS_REGION}" \
@@ -145,7 +156,6 @@ EOF
     --key-id "alias/${ensure_device_login_ca_prod_kms_alias}" \
     --name "${SSM_DEVICE_LOGIN_CA_KEY_NAME}" \
     --value "file://${DEVICE_LOGIN_TEMP_DIR}/ca.key" > /dev/null
-  pulumi config set --raw --stack dev DeviceLoginCaCertificate < "${DEVICE_LOGIN_TEMP_DIR}/ca.pem"
   remove_device_login_temp_dir
 
   print_added "SSM ${SSM_DEVICE_LOGIN_CA_KEY_NAME} (pandoks-production)"
@@ -159,8 +169,8 @@ read_device_login_outputs() {
   read_device_login_outputs_json=$(pulumi stack output --stack dev --json) \
     || die "Could not read Pulumi dev stack outputs; run 'pnpm bootstrap' and 'pulumi up --stack dev' first"
   if ! printf '%s\n' "${read_device_login_outputs_json}" \
-    | jq -e '(.DeviceLoginTrustAnchorArn // "") != "" and (.DeviceLoginProfileArn // "") != "" and (.DeviceLoginRoleArn // "") != ""' > /dev/null; then
-    die "Missing DeviceLogin* outputs on Pulumi dev stack; run 'pnpm bootstrap' and 'pulumi up --stack dev' first"
+    | jq -e '[.DeviceLoginTrustAnchorArn, .DeviceLoginProfileArn, .DeviceLoginRoleArn] | all(type == "string" and test("\\Aarn:aws:[A-Za-z0-9:/_.-]+\\z"))' > /dev/null; then
+    die "Missing or invalid DeviceLogin* ARN outputs on Pulumi dev stack; run 'pnpm bootstrap' and 'pulumi up --stack dev' first"
   fi
   printf '%s\n' "${read_device_login_outputs_json}"
 }
@@ -210,24 +220,24 @@ ensure_device_allowlisted() {
     ensure_device_allowlisted_config_updated=1
   fi
 
-  if [ "${ensure_device_allowlisted_config_updated}" -eq 0 ] \
-    && printf '%s\n' "${ensure_device_allowlisted_outputs}" \
+  if printf '%s\n' "${ensure_device_allowlisted_outputs}" \
     | jq -e --arg name "${ensure_device_allowlisted_name}" '(.DeviceLoginDeviceNames // []) | any(.[]; . == $name)' > /dev/null; then
-    print_ok "Pulumi dev DeviceLoginDeviceNames (${ensure_device_allowlisted_name})"
+    if [ "${ensure_device_allowlisted_config_updated}" -eq 1 ]; then
+      print_added "Pulumi dev DeviceLoginDeviceNames (${ensure_device_allowlisted_name})"
+      printf "%b│%b  Commit/PR Pulumi.dev.yaml to keep '%s' in DeviceLoginDeviceNames\n" "${DIM}" "${NORMAL}" "${ensure_device_allowlisted_name}"
+    else
+      print_ok "Pulumi dev DeviceLoginDeviceNames (${ensure_device_allowlisted_name})"
+    fi
     return 0
   fi
 
-  pulumi up --stack dev --yes \
+  pulumi up --stack dev \
     --target "urn:pulumi:dev::${PULUMI_PROJECT}::aws:iam/role:Role::DeviceLoginRole" \
     --target "urn:pulumi:dev::${PULUMI_PROJECT}::aws:rolesanywhere/profile:Profile::DeviceLoginProfile" \
     || die "Could not update dev device-login allowlist in AWS"
 
-  if [ "${ensure_device_allowlisted_config_updated}" -eq 1 ]; then
-    print_added "Pulumi dev DeviceLoginDeviceNames (${ensure_device_allowlisted_name})"
-    printf "%b│%b  Commit/PR Pulumi.dev.yaml to keep '%s' in DeviceLoginDeviceNames\n" "${DIM}" "${NORMAL}" "${ensure_device_allowlisted_name}"
-  else
-    print_added "Deployed dev DeviceLoginDeviceNames (${ensure_device_allowlisted_name})"
-  fi
+  print_added "Pulumi dev DeviceLoginDeviceNames (${ensure_device_allowlisted_name})"
+  printf "%b│%b  Commit/PR Pulumi.dev.yaml to keep '%s' in DeviceLoginDeviceNames\n" "${DIM}" "${NORMAL}" "${ensure_device_allowlisted_name}"
 }
 
 ensure_device_certificate() {
@@ -237,8 +247,9 @@ ensure_device_certificate() {
   ensure_device_certificate_key="${DEVICE_LOGIN_DIR}/${ensure_device_certificate_name}.key"
 
   ensure_openssl_mldsa
-  ensure_device_login_dir
-  DEVICE_LOGIN_TEMP_DIR=$(umask 077 && mktemp -d "${DEVICE_LOGIN_DIR}/.tmp.XXXXXX")
+  mkdir -p "${DEVICE_LOGIN_DIR}"
+  chmod 700 "${DEVICE_LOGIN_DIR}"
+  DEVICE_LOGIN_TEMP_DIR=$(mktemp -d "${DEVICE_LOGIN_DIR}/.tmp.XXXXXX")
 
   pulumi config get --stack dev DeviceLoginCaCertificate > "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" \
     || die "Missing DeviceLoginCaCertificate in Pulumi.dev.yaml; run 'pnpm bootstrap' first"
@@ -252,6 +263,7 @@ ensure_device_certificate() {
     return 0
   fi
 
+  DEVICE_LOGIN_SSO_USED=1
   if ! aws sts get-caller-identity --profile pandoks-production > /dev/null 2>&1; then
     if ! aws sts get-caller-identity --profile pandoks-dev > /dev/null 2>&1; then
       run_device_login "AWS SSO" pnpm sso --profile pandoks-production
@@ -261,20 +273,16 @@ ensure_device_certificate() {
   fi
   verify_aws_account production pandoks-production
 
-  (
-    umask 077
-    aws ssm get-parameter \
-      --profile pandoks-production \
-      --region "${PULUMI_AWS_REGION}" \
-      --name "${SSM_DEVICE_LOGIN_CA_KEY_NAME}" \
-      --with-decryption \
-      --query Parameter.Value \
-      --output text > "${DEVICE_LOGIN_TEMP_DIR}/ca.key"
-  ) || die "Could not read ${SSM_DEVICE_LOGIN_CA_KEY_NAME} from pandoks-production SSM (run 'pnpm bootstrap' first)"
+  ensure_device_certificate_ca_key=$(aws ssm get-parameter \
+    --profile pandoks-production \
+    --region "${PULUMI_AWS_REGION}" \
+    --name "${SSM_DEVICE_LOGIN_CA_KEY_NAME}" \
+    --with-decryption \
+    --query Parameter.Value \
+    --output text) \
+    || die "Could not read ${SSM_DEVICE_LOGIN_CA_KEY_NAME} from pandoks-production SSM (run 'pnpm bootstrap' first)"
 
-  (
-    umask 077
-    cat > "${DEVICE_LOGIN_TEMP_DIR}/device.cnf" << 'EOF'
+  cat > "${DEVICE_LOGIN_TEMP_DIR}/device.cnf" << 'EOF'
 [req]
 distinguished_name = dn
 [dn]
@@ -285,21 +293,21 @@ extendedKeyUsage = clientAuth
 subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid:always
 EOF
-    run_openssl genpkey -algorithm ML-DSA-65 -out "${DEVICE_LOGIN_TEMP_DIR}/device.key"
-    run_openssl req -new \
-      -key "${DEVICE_LOGIN_TEMP_DIR}/device.key" \
-      -subj "/CN=${ensure_device_certificate_name}" \
-      -config "${DEVICE_LOGIN_TEMP_DIR}/device.cnf" \
-      -out "${DEVICE_LOGIN_TEMP_DIR}/device.csr"
-    run_openssl x509 -req \
-      -in "${DEVICE_LOGIN_TEMP_DIR}/device.csr" \
-      -CA "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" \
-      -CAkey "${DEVICE_LOGIN_TEMP_DIR}/ca.key" \
-      -days 365 \
-      -extfile "${DEVICE_LOGIN_TEMP_DIR}/device.cnf" \
-      -extensions v3_device \
-      -out "${DEVICE_LOGIN_TEMP_DIR}/device.pem"
-  )
+  run_openssl genpkey -algorithm ML-DSA-65 -out "${DEVICE_LOGIN_TEMP_DIR}/device.key"
+  run_openssl req -new \
+    -key "${DEVICE_LOGIN_TEMP_DIR}/device.key" \
+    -subj "/CN=${ensure_device_certificate_name}" \
+    -config "${DEVICE_LOGIN_TEMP_DIR}/device.cnf" \
+    -out "${DEVICE_LOGIN_TEMP_DIR}/device.csr"
+  printf '%s\n' "${ensure_device_certificate_ca_key}" | run_openssl x509 -req \
+    -in "${DEVICE_LOGIN_TEMP_DIR}/device.csr" \
+    -CA "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" \
+    -CAkey /dev/stdin \
+    -days 365 \
+    -extfile "${DEVICE_LOGIN_TEMP_DIR}/device.cnf" \
+    -extensions v3_device \
+    -out "${DEVICE_LOGIN_TEMP_DIR}/device.pem"
+  ensure_device_certificate_ca_key=''
   mv "${DEVICE_LOGIN_TEMP_DIR}/device.key" "${ensure_device_certificate_key}"
   mv "${DEVICE_LOGIN_TEMP_DIR}/device.pem" "${ensure_device_certificate_certificate}"
   remove_device_login_temp_dir
@@ -350,14 +358,9 @@ verify_device_login() {
   fi
 
   verify_device_login_attempt=1
-  verify_device_login_arn=''
-  while [ "${verify_device_login_attempt}" -le "${verify_device_login_max_attempts}" ]; do
-    if verify_device_login_arn=$(aws sts get-caller-identity --profile "${verify_device_login_profile}" --query Arn --output text); then
-      break
-    fi
-    if [ "${verify_device_login_attempt}" -eq "${verify_device_login_max_attempts}" ]; then
-      die "AWS device login verification failed for profile '${verify_device_login_profile}'"
-    fi
+  until verify_device_login_arn=$(aws sts get-caller-identity --profile "${verify_device_login_profile}" --query Arn --output text); do
+    [ "${verify_device_login_attempt}" -lt "${verify_device_login_max_attempts}" ] \
+      || die "AWS device login verification failed for profile '${verify_device_login_profile}'"
     sleep 2
     verify_device_login_attempt=$((verify_device_login_attempt + 1))
   done

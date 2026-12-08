@@ -50,23 +50,7 @@ if (isDev) {
             }
           ]
         })
-      },
-      ...(hasDevices && revokedDeviceNames.length > 0
-        ? [
-            {
-              effect: 'Deny',
-              principals: [{ type: 'Service', identifiers: ['rolesanywhere.amazonaws.com'] }],
-              actions: ['sts:AssumeRole', 'sts:TagSession', 'sts:SetSourceIdentity'],
-              conditions: [
-                {
-                  test: 'StringEquals',
-                  variable: 'aws:PrincipalTag/x509Subject/CN',
-                  values: revokedDeviceNames
-                }
-              ]
-            }
-          ]
-        : [])
+      }
     ]
   });
 

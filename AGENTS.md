@@ -53,11 +53,12 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    `pnpm cluster k3d up` does, so save `kubectl config current-context` first and switch back.
    Target k3d with `kubectl --context k3d-local-cluster` and
    `printf 'y\n' | mise exec -- pnpm cluster deploy local --kubeconfig "$(mise exec -- k3d kubeconfig write local-cluster)"`.
-5. **Leaking secrets.** `--show-secrets` output, `pulumi config get` of a secret, SSM `/pulumi/`
-   values, and `pnpm cluster deploy --dry-run` output are real credentials: never print, commit, or
-   paste them, and inspect manifests with `kustomize build`. New secrets go in `infra/secrets.ts`; a
-   missing value fails every preview and deploy of its stack, so set yours with
-   `pulumi config set --secret --raw --stack <stack> <Name> < <file>` and ask me for production's.
+5. **Leaking secrets.** `--show-secrets` output, `pulumi config get` of a secret, SSM `/pulumi/` and
+   `/device-login/` values, and `pnpm cluster deploy --dry-run` output are real credentials: never
+   print, commit, or paste them, and inspect manifests with `kustomize build`. New secrets go in
+   `infra/secrets.ts`; a missing value fails every preview and deploy of its stack, so set yours
+   with `pulumi config set --secret --raw --stack <stack> <Name> < <file>` and ask me for
+   production's.
 
 ## How changes ship
 
@@ -93,9 +94,11 @@ checkout.
 
 - `./scripts/setup.sh` sets up tools/deps and AWS login (shared profiles live in `.aws/config` via
   `mise`'s `AWS_CONFIG_FILE`; `--device [<device-name>]`, default `pandoks-host`, also updates
-  `Pulumi.dev.yaml` and runs a targeted `pulumi up --stack dev` before writing
-  `~/.pandoks/device-login/{credentials,profile}`); `pnpm bootstrap` (mine to run) creates both
-  accounts' KMS keys, SSM R2 tokens, R2 bucket, prod CI role, and device-login CA/dev config.
+  `Pulumi.dev.yaml` and runs a targeted `pulumi up --stack dev` — hazard 2: runs the full dev
+  program and rewrites stack outputs — before writing
+  `~/.pandoks/device-login/{credentials,profile}` and signing out of SSO); `pnpm bootstrap` (mine to
+  run) creates both accounts' KMS keys, SSM R2 tokens, R2 bucket, prod CI role, and device-login CA
+  key in `pandoks-production` SSM / dev config.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.

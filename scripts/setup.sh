@@ -23,11 +23,12 @@ usage() {
   printf "  %b--device%b [<device-name>]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Always-on hosts (admin SSO required to issue/renew): signs into AWS SSO,\n" >&2
   printf "      prompts for <device-name> when omitted (saved ~/.pandoks/device-login/profile\n" >&2
-  printf "      or '%s'), fetches the CA key ephemerally from pandoks-production SSM,\n" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
-  printf "      issues a 1-year ML-DSA-65 certificate (~/.pandoks/device-login/<device-name>.{pem,key}),\n" >&2
-  printf "      updates Pulumi.dev.yaml and runs a targeted 'pulumi up --stack dev'\n" >&2
-  printf "      (executes the full dev Pulumi program), and writes\n" >&2
-  printf "      ~/.pandoks/device-login/{credentials,profile}\n\n" >&2
+  printf "      or '%s'), fetches the CA key from pandoks-production SSM and pipes it to\n" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
+  printf "      OpenSSL over stdin to issue a 1-year ML-DSA-65 certificate\n" >&2
+  printf "      (~/.pandoks/device-login/<device-name>.{pem,key}), updates Pulumi.dev.yaml and\n" >&2
+  printf "      runs a targeted 'pulumi up --stack dev' (executes the full dev Pulumi program\n" >&2
+  printf "      and rewrites stack outputs), writes ~/.pandoks/device-login/{credentials,profile},\n" >&2
+  printf "      and signs out of all AWS SSO sessions on this host when SSO was used\n\n" >&2
 
   exit "${1:-0}"
 }
@@ -86,6 +87,7 @@ verify_pulumi_state() {
 }
 
 cleanup_on_exit() {
+  logout_device_login_sso best-effort
   cleanup_device_login
   remove_device_login_temp_dir
   for cleanup_on_exit_file in "${ensure_mise_tools_log:-}" "${ensure_pnpm_dependencies_log:-}" "${verify_pulumi_state_log:-}"; do
@@ -148,11 +150,17 @@ main() {
     umask 077
     command -v aws_signing_helper > /dev/null 2>&1 \
       || die "aws_signing_helper v1.8.0+ is not on PATH: https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html"
-    if ! aws sts get-caller-identity > /dev/null 2>&1 && [ "${AWS_PROFILE:-pandoks-dev}" != 'pandoks-dev' ]; then
+    if [ "${AWS_PROFILE:-pandoks-dev}" = 'pandoks-dev' ]; then
+      DEVICE_LOGIN_SSO_USED=1
+      ensure_aws_login
+    elif aws sts get-caller-identity > /dev/null 2>&1; then
+      print_ok "AWS login"
+    else
+      DEVICE_LOGIN_SSO_USED=1
       AWS_PROFILE='pandoks-dev'
       export AWS_PROFILE
+      ensure_aws_login
     fi
-    ensure_aws_login
     verify_aws_account dev
     if [ -z "${main_device_name}" ]; then
       main_device_name=$(prompt_device_name)
@@ -164,10 +172,21 @@ main() {
     ensure_device_login_profile "${main_device_name}" "${main_device_outputs}"
     verify_device_login "${main_device_name}" "${main_device_outputs}"
     ensure_device_login_default_profile "${main_device_name}"
+    logout_device_login_sso
     AWS_PROFILE="${main_device_name}"
     export AWS_PROFILE
   else
-    ensure_aws_login
+    if [ "${AWS_PROFILE:-pandoks-dev}" = 'pandoks-dev' ]; then
+      ensure_aws_login
+    elif aws sts get-caller-identity > /dev/null 2>&1; then
+      print_ok "AWS login"
+    elif main_saved_device_profile=$(read_saved_device_profile) \
+      && [ -n "${main_saved_device_profile}" ] \
+      && [ "${AWS_PROFILE:-}" = "${main_saved_device_profile}" ]; then
+      die "Device login profile '${AWS_PROFILE}' failed; run './scripts/setup.sh --device ${AWS_PROFILE}' to renew or delete '${DEVICE_LOGIN_PROFILE_FILE}' to use SSO"
+    else
+      ensure_aws_login
+    fi
     verify_aws_account dev
   fi
   verify_pulumi_state
