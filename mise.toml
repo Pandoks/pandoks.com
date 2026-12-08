@@ -46,7 +46,7 @@ AWS_SHARED_CREDENTIALS_FILE = """
 {%- if env.GITHUB_ACTIONS -%}
   {{ env.HOME }}/.aws/credentials
 {%- else -%}
-  {{ env.HOME }}/.aws/device-login/credentials
+  {{ env.HOME }}/.pandoks/device-login/credentials
 {%- endif -%}
 """
 # default local profile (non-production); CI writes its OIDC credentials to the same profile name

@@ -147,8 +147,8 @@ pnpm bootstrap
   - KMS key `alias/pulumi-nonproduction`
   - SSM R2 token (`/pulumi/r2-state-credentials`)
 - **Local**
-  - Post-quantum ML-DSA-65 root CA (`~/.aws/device-login/ca.pem`) and `Pulumi.dev.yaml` device-login
-    config
+  - Post-quantum ML-DSA-65 root CA (`~/.pandoks/device-login/ca.pem`) and `Pulumi.dev.yaml`
+    device-login config
 
 <details>
 <summary><strong>AWS Organizations &amp; IAM Identity Center (SSO) setup</strong></summary>
@@ -210,7 +210,7 @@ too). SSO devs have the same reach, but here it is an unattended 1-year cert; se
 ### Setup
 
 1. **Admin, once — run bootstrap:** `pnpm bootstrap` creates the 10-year post-quantum ML-DSA-65
-   `ca.pem` and `scrypt` + AES-256 passphrase-encrypted `ca.key` in `~/.aws/device-login/` (dir
+   `ca.pem` and `scrypt` + AES-256 passphrase-encrypted `ca.key` in `~/.pandoks/device-login/` (dir
    `700`, files `600`) and saves `DeviceLoginCaCertificate` into `Pulumi.dev.yaml` (no devices are
    allowlisted yet).
 
@@ -222,8 +222,8 @@ too). SSO devs have the same reach, but here it is an unattended 1-year cert; se
    pulumi up --stack dev
    ```
 
-3. **Each target machine — run setup:** copy `ca.pem` and `ca.key` into `~/.aws/device-login/` on
-   the machine (skip if same machine), then run:
+3. **Each target machine — run setup:** copy `ca.pem` and `ca.key` into `~/.pandoks/device-login/`
+   on the machine (skip if same machine), then run:
 
    ```sh
    ./scripts/setup.sh --device
@@ -234,14 +234,14 @@ too). SSO devs have the same reach, but here it is an unattended 1-year cert; se
    saved `mise.local.toml` profile or `pandoks-host`, or pass `--device <device-name>`; ASCII
    `A-Za-z0-9._-`, ≤64 chars, not `ca`, `default`, `pandoks-dev`, `pandoks-production`,
    `pandoks-pulumi-state`, or leading `.`/`-`), issues a 1-year ML-DSA-65 cert and unencrypted `600`
-   private key (`~/.aws/device-login/<device-name>.{pem,key}` on both macOS and Linux — prompts for
-   the CA passphrase), appends `<device-name>` to `DeviceLoginDeviceNames` in `Pulumi.dev.yaml` and
-   runs a targeted `pulumi up --stack dev` on the device-login role and profile (note: targeted
+   private key (`~/.pandoks/device-login/<device-name>.{pem,key}` on both macOS and Linux — prompts
+   for the CA passphrase), appends `<device-name>` to `DeviceLoginDeviceNames` in `Pulumi.dev.yaml`
+   and runs a targeted `pulumi up --stack dev` on the device-login role and profile (note: targeted
    `pulumi up` still executes the full dev Pulumi program, including dev's zero-node Tailscale
    cleanup in `infra/vps/vps.ts`, and requires `Pulumi.dev.yaml` to be synced with `main`), writes
-   `[<device-name>]` with `aws_signing_helper` to `~/.aws/device-login/credentials` (shared across
-   checkouts/worktrees via `mise`; one device profile per host — running setup with a different name
-   replaces it), verifies the `device-login` role and Pulumi state, and writes
+   `[<device-name>]` with `aws_signing_helper` to `~/.pandoks/device-login/credentials` (shared
+   across checkouts/worktrees via `mise`; one device profile per host — running setup with a
+   different name replaces it), verifies the `device-login` role and Pulumi state, and writes
    `AWS_PROFILE = "<device-name>"` to gitignored `mise.local.toml` (export
    `AWS_PROFILE=<device-name>` in your shell if you also use extra worktrees). Commit/PR
    `Pulumi.dev.yaml` to keep the new device in `main`, and move `ca.key` offline afterward (`ca.pem`
@@ -251,7 +251,7 @@ too). SSO devs have the same reach, but here it is an unattended 1-year cert; se
 ### Renew & Revoke
 
 - **Yearly renewal:** valid certs are never reissued — to renew early, delete
-  `~/.aws/device-login/<device-name>.pem` first; expired ones are replaced automatically. Copy
+  `~/.pandoks/device-login/<device-name>.pem` first; expired ones are replaced automatically. Copy
   `ca.key` back, rerun `./scripts/setup.sh --device` (defaults to this host's saved profile in
   `mise.local.toml`, or pass `--device <device-name>`; prompts for SSO if the old cert already
   expired), and move `ca.key` offline again.

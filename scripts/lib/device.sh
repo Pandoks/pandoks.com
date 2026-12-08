@@ -1,7 +1,7 @@
 # shellcheck shell=sh
 
 readonly DEVICE_LOGIN_CA_CN='pandoks-device-login-ca'
-readonly DEVICE_LOGIN_DIR="${HOME}/.aws/device-login"
+readonly DEVICE_LOGIN_DIR="${HOME}/.pandoks/device-login"
 readonly DEVICE_LOGIN_DEFAULT_NAME='pandoks-host'
 
 DEVICE_LOGIN_TEMP_DIR=''

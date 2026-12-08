@@ -23,10 +23,10 @@ usage() {
   printf "  %b--device%b [<device-name>]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Always-on hosts: signs into AWS dev first, prompts for <device-name>\n" >&2
   printf "      when omitted (saved mise.local.toml profile or '%s'), issues a\n" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
-  printf "      1-year ML-DSA-65 certificate (~/.aws/device-login/<device-name>.{pem,key}),\n" >&2
+  printf "      1-year ML-DSA-65 certificate (~/.pandoks/device-login/<device-name>.{pem,key}),\n" >&2
   printf "      updates Pulumi.dev.yaml and runs a targeted 'pulumi up --stack dev'\n" >&2
   printf "      (executes the full dev Pulumi program), writes its profile to\n" >&2
-  printf "      ~/.aws/device-login/credentials, and sets AWS_PROFILE in mise.local.toml\n\n" >&2
+  printf "      ~/.pandoks/device-login/credentials, and sets AWS_PROFILE in mise.local.toml\n\n" >&2
 
   exit "${1:-0}"
 }

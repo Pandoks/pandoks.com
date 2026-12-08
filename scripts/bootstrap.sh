@@ -29,7 +29,7 @@ usage() {
   printf "%bProvisions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
   printf "  %bpandoks-dev%b         Nonproduction KMS key, SSM R2 token\n" "${GREEN}" "${NORMAL}" >&2
-  printf "  %bdevice-login%b        Post-quantum ML-DSA-65 root CA (~/.aws/device-login/ca.pem) and Pulumi dev config\n\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bdevice-login%b        Post-quantum ML-DSA-65 root CA (~/.pandoks/device-login/ca.pem) and Pulumi dev config\n\n" "${GREEN}" "${NORMAL}" >&2
 
   exit "${1:-0}"
 }
