@@ -210,57 +210,64 @@ too). SSO devs have the same reach, but here it is an unattended 1-year cert; se
 ### Setup
 
 1. **Admin, once — run bootstrap:** `pnpm bootstrap` creates the 10-year post-quantum ML-DSA-65
-   `ca.pem` and AES-256 passphrase-encrypted `ca.key` in `~/.aws/device-login/` (dir `700`, files
-   `600`), saves `DeviceLoginCaCertificate` into `Pulumi.dev.yaml`, and prompts for initial
-   `DeviceLoginDeviceNames` (default `pandoks-host`; ASCII `A-Za-z0-9._-`, ≤64 chars, not `ca`,
-   `default`, `pandoks-dev`, `pandoks-production`, `pandoks-pulumi-state`, or leading `.`/`-`).
+   `ca.pem` and `scrypt` + AES-256 passphrase-encrypted `ca.key` in `~/.aws/device-login/` (dir
+   `700`, files `600`) and saves `DeviceLoginCaCertificate` into `Pulumi.dev.yaml` (no devices are
+   allowlisted yet).
 
-2. **Admin — PR & deploy `dev`:** commit/PR `Pulumi.dev.yaml` (add future devices with
-   `pulumi config set --stack dev --path 'DeviceLoginDeviceNames[<n>]' --type string <device-name>`
-   and optional `DeviceLoginPolicyArns`), then deploy:
+2. **Admin, once — PR & deploy `dev`:** commit/PR `Pulumi.dev.yaml` (optionally set
+   `DeviceLoginPolicyArns`), then deploy `dev` (creates the Trust Anchor; the Roles Anywhere profile
+   stays disabled and the role denies all until a device is enrolled):
 
    ```sh
    pulumi up --stack dev
    ```
 
 3. **Each target machine — run setup:** copy `ca.pem` and `ca.key` into `~/.aws/device-login/` on
-   the machine (skip if same machine), then run setup — it prompts for `<device-name>` (use a
-   distinct name per device; defaults to the saved `mise.local.toml` profile or `pandoks-host`), or
-   pass one inline (`--device <device-name>`). On a fresh machine that cannot read `dev` stack
-   outputs yet, pass the three `DeviceLogin*Arn` outputs from another host:
+   the machine (skip if same machine), then run:
 
    ```sh
-   ./scripts/setup.sh --device \
-     --trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>
+   ./scripts/setup.sh --device
    ```
 
-   Installs `mise` tools and `pnpm` deps, issues a 1-year ML-DSA-65 cert and unencrypted `600`
+   Installs `mise` tools and `pnpm` deps, signs into AWS `dev` via SSO first (if not already
+   authenticated), prompts for `<device-name>` (use a distinct name per device — defaults to the
+   saved `mise.local.toml` profile or `pandoks-host`, or pass `--device <device-name>`; ASCII
+   `A-Za-z0-9._-`, ≤64 chars, not `ca`, `default`, `pandoks-dev`, `pandoks-production`,
+   `pandoks-pulumi-state`, or leading `.`/`-`), issues a 1-year ML-DSA-65 cert and unencrypted `600`
    private key (`~/.aws/device-login/<device-name>.{pem,key}` on both macOS and Linux — prompts for
-   the CA passphrase), writes `[<device-name>]` with `aws_signing_helper` to
-   `~/.aws/device-login/credentials` (shared across checkouts/worktrees via `mise`; one device
-   profile per host — running setup with a different name replaces it), verifies the `device-login`
-   role on the dev account, and writes `AWS_PROFILE = "<device-name>"` to gitignored
-   `mise.local.toml` (export `AWS_PROFILE=<device-name>` in your shell if you also use extra
-   worktrees). Move `ca.key` offline afterward (`ca.pem` and `ca.srl` stay). Idempotent — rerunning
-   with a valid cert changes nothing, and plain `./scripts/setup.sh` works afterward too.
+   the CA passphrase), appends `<device-name>` to `DeviceLoginDeviceNames` in `Pulumi.dev.yaml` and
+   runs a targeted `pulumi up --stack dev` on the device-login role and profile (note: targeted
+   `pulumi up` still executes the full dev Pulumi program, including dev's zero-node Tailscale
+   cleanup in `infra/vps/vps.ts`, and requires `Pulumi.dev.yaml` to be synced with `main`), writes
+   `[<device-name>]` with `aws_signing_helper` to `~/.aws/device-login/credentials` (shared across
+   checkouts/worktrees via `mise`; one device profile per host — running setup with a different name
+   replaces it), verifies the `device-login` role and Pulumi state, and writes
+   `AWS_PROFILE = "<device-name>"` to gitignored `mise.local.toml` (export
+   `AWS_PROFILE=<device-name>` in your shell if you also use extra worktrees). Commit/PR
+   `Pulumi.dev.yaml` to keep the new device in `main`, and move `ca.key` offline afterward (`ca.pem`
+   and `ca.srl` stay). Idempotent — rerunning with a valid cert changes nothing, and plain
+   `./scripts/setup.sh` works afterward too.
 
 ### Renew & Revoke
 
 - **Yearly renewal:** valid certs are never reissued — to renew early, delete
   `~/.aws/device-login/<device-name>.pem` first; expired ones are replaced automatically. Copy
   `ca.key` back, rerun `./scripts/setup.sh --device` (defaults to this host's saved profile in
-  `mise.local.toml`, or pass `--device <device-name>`), and move `ca.key` offline again.
-- **Revoke one (or stolen key):** remove its name from `DeviceLoginDeviceNames` in
-  `Pulumi.dev.yaml`, PR it, and run `pulumi up --stack dev` (new sessions stop at once, live ones
-  last up to 1 hour; keep ≥1 name, never reuse a revoked name).
+  `mise.local.toml`, or pass `--device <device-name>`; prompts for SSO if the old cert already
+  expired), and move `ca.key` offline again.
+- **Revoke one (or all / stolen key):** move its name from `DeviceLoginDeviceNames` to
+  `DeviceLoginRevokedDeviceNames` in `Pulumi.dev.yaml` (removing the last allowed name disables the
+  profile and sets the role trust policy to `Deny`; revoked names are explicitly denied by IAM and
+  refused by `setup.sh --device`), PR it, and run `pulumi up --stack dev` (new sessions stop at
+  once, live ones last up to 1 hour).
 - **Leaked CA key:** with `ca.key` and its passphrase an attacker can sign any allowlisted name —
   disable the profile or trust anchor, move old CA files away, run
   `pulumi config rm --stack dev DeviceLoginCaCertificate`, rerun `pnpm bootstrap`, PR
   `Pulumi.dev.yaml`, and run `pulumi up --refresh --stack dev`. Copy the new `ca.pem` and `ca.key`
   to each device, rerun `./scripts/setup.sh --device <device-name>` (auto-reissues against the new
   CA), and move `ca.key` offline again.
-- **Revoke all (or the last) devices:** disable via the ID suffix of `DeviceLoginProfileArn` /
-  `DeviceLoginTrustAnchorArn` (`pulumi stack output --stack dev`):
+- **Emergency disable (without waiting for Pulumi):** disable via the ID suffix of
+  `DeviceLoginProfileArn` / `DeviceLoginTrustAnchorArn` (`pulumi stack output --stack dev`):
 
   ```sh
   aws rolesanywhere disable-profile --profile-id <profile-id>
@@ -268,4 +275,4 @@ too). SSO devs have the same reach, but here it is an unattended 1-year cert; se
   ```
 
   Plain `pulumi up` diffs against state and leaves them disabled, while
-  `pulumi up --refresh --stack dev` re-enables them (`enabled: true` in `infra/device-login.ts`).
+  `pulumi up --refresh --stack dev` re-enables them (when `DeviceLoginDeviceNames` is non-empty).

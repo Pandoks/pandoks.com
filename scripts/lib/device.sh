@@ -47,19 +47,6 @@ validate_device_name() {
     || die "Invalid device name '${validate_device_name_value}': must be at most 64 characters (X.509 CN limit)"
 }
 
-prompt_default() {
-  prompt_default_label=$1
-  prompt_default_value=$2
-  if [ -t 0 ]; then
-    printf "%b│%b  %s [%s]: " "${DIM}" "${NORMAL}" "${prompt_default_label}" "${prompt_default_value}" >&2
-  fi
-  prompt_default_input=''
-  if ! IFS= read -r prompt_default_input && [ -z "${prompt_default_input}" ] && [ -t 0 ]; then
-    printf '\n' >&2
-  fi
-  printf '%s\n' "${prompt_default_input:-${prompt_default_value}}"
-}
-
 prompt_device_name() {
   prompt_device_name_default="${DEVICE_LOGIN_DEFAULT_NAME}"
   if [ -f "${REPO_ROOT}/mise.local.toml" ] \
@@ -69,7 +56,14 @@ prompt_device_name() {
       *) prompt_device_name_default="${prompt_device_name_saved}" ;;
     esac
   fi
-  prompt_device_name_value=$(prompt_default "Device / AWS profile name" "${prompt_device_name_default}")
+  if [ -t 0 ]; then
+    printf "%b│%b  Device / AWS profile name [%s]: " "${DIM}" "${NORMAL}" "${prompt_device_name_default}" >&2
+  fi
+  prompt_device_name_input=''
+  if ! IFS= read -r prompt_device_name_input && [ -z "${prompt_device_name_input}" ] && [ -t 0 ]; then
+    printf '\n' >&2
+  fi
+  prompt_device_name_value=${prompt_device_name_input:-${prompt_device_name_default}}
   validate_device_name "${prompt_device_name_value}"
   printf '%s\n' "${prompt_device_name_value}"
 }
@@ -137,7 +131,6 @@ EOF
 ensure_device_login_pulumi_config() {
   ensure_device_login_pulumi_config_kms_alias=$1
   ensure_device_login_pulumi_config_ca_certificate="${DEVICE_LOGIN_DIR}/ca.pem"
-  ensure_device_login_pulumi_config_updated=0
 
   if ! has_pulumi_dev_stack; then
     printf "%b│%b  %bPulumi dev stack not initialized yet; run:%b\n" "${DIM}" "${NORMAL}" "${YELLOW}" "${NORMAL}"
@@ -155,44 +148,85 @@ ensure_device_login_pulumi_config() {
     die "DeviceLoginCaCertificate in Pulumi.dev.yaml does not match ${ensure_device_login_pulumi_config_ca_certificate}; run 'pulumi config rm --stack dev DeviceLoginCaCertificate' first to replace it"
   else
     pulumi config set --raw --stack dev DeviceLoginCaCertificate < "${ensure_device_login_pulumi_config_ca_certificate}"
-    ensure_device_login_pulumi_config_updated=1
     print_added "Pulumi dev DeviceLoginCaCertificate"
-  fi
-
-  ensure_device_login_pulumi_config_names_json=$(pulumi config get --stack dev DeviceLoginDeviceNames 2> /dev/null) || ensure_device_login_pulumi_config_names_json=''
-  if [ -n "${ensure_device_login_pulumi_config_names_json}" ] \
-    && ensure_device_login_pulumi_config_names_list=$(printf '%s\n' "${ensure_device_login_pulumi_config_names_json}" | jq -er 'select(type == "array" and length > 0) | join(", ")' 2> /dev/null); then
-    print_ok "Pulumi dev DeviceLoginDeviceNames (${ensure_device_login_pulumi_config_names_list})"
-  else
-    ensure_device_login_pulumi_config_raw=$(prompt_default "Allowed device names (comma-separated)" "${DEVICE_LOGIN_DEFAULT_NAME}")
-
-    ensure_device_login_pulumi_config_validated=''
-    ensure_device_login_pulumi_config_rest="${ensure_device_login_pulumi_config_raw},"
-    while [ -n "${ensure_device_login_pulumi_config_rest}" ]; do
-      ensure_device_login_pulumi_config_entry=${ensure_device_login_pulumi_config_rest%%,*}
-      ensure_device_login_pulumi_config_rest=${ensure_device_login_pulumi_config_rest#*,}
-      ensure_device_login_pulumi_config_entry=$(printf '%s' "${ensure_device_login_pulumi_config_entry}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-      validate_device_name "${ensure_device_login_pulumi_config_entry}"
-      case ",${ensure_device_login_pulumi_config_validated}," in
-        *",${ensure_device_login_pulumi_config_entry},"*)
-          die "Duplicate device name '${ensure_device_login_pulumi_config_entry}'"
-          ;;
-      esac
-      ensure_device_login_pulumi_config_validated="${ensure_device_login_pulumi_config_validated:+${ensure_device_login_pulumi_config_validated},}${ensure_device_login_pulumi_config_entry}"
-    done
-
-    ensure_device_login_pulumi_config_payload=$(jq -nc --arg names "${ensure_device_login_pulumi_config_validated}" '{"DeviceLoginDeviceNames":{"value":($names | split(",") | tojson),"objectValue":($names | split(",")),"secret":false}}')
-    pulumi config set-all --stack dev --json "${ensure_device_login_pulumi_config_payload}"
-
-    ensure_device_login_pulumi_config_updated=1
-    print_added "Pulumi dev DeviceLoginDeviceNames (${ensure_device_login_pulumi_config_validated})"
-  fi
-
-  if [ "${ensure_device_login_pulumi_config_updated}" -eq 1 ]; then
     printf "%b│%b\n" "${DIM}" "${NORMAL}"
-    printf "%b│%b  %bNext: commit/PR Pulumi.dev.yaml, deploy dev, and run setup on each device%b\n" "${DIM}" "${NORMAL}" "${BOLD}" "${NORMAL}"
+    printf "%b│%b  %bNext: commit/PR Pulumi.dev.yaml and deploy dev%b\n" "${DIM}" "${NORMAL}" "${BOLD}" "${NORMAL}"
     printf "%b│%b  %bpulumi up --stack dev%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${NORMAL}"
-    printf "%b│%b  %b./scripts/setup.sh --device <device-name> --trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${NORMAL}"
+  fi
+}
+
+read_device_login_outputs() {
+  read_device_login_outputs_json=$(pulumi stack output --stack dev --json) \
+    || die "Could not read Pulumi dev stack outputs; run 'pnpm bootstrap' and 'pulumi up --stack dev' first"
+  if ! printf '%s\n' "${read_device_login_outputs_json}" \
+    | jq -e '(.DeviceLoginTrustAnchorArn // "") != "" and (.DeviceLoginProfileArn // "") != "" and (.DeviceLoginRoleArn // "") != ""' > /dev/null; then
+    die "Missing DeviceLogin* outputs on Pulumi dev stack; run 'pnpm bootstrap' and 'pulumi up --stack dev' first"
+  fi
+  printf '%s\n' "${read_device_login_outputs_json}"
+}
+
+read_device_login_allowlist() {
+  read_device_login_allowlist_name=$1
+  read_device_login_allowlist_outputs=$2
+
+  read_device_login_allowlist_config_json=$(pulumi config --stack dev --json) \
+    || die "Could not read Pulumi dev config"
+  read_device_login_allowlist_current_json=$(printf '%s\n' "${read_device_login_allowlist_config_json}" \
+    | jq -ce --arg key "${PULUMI_PROJECT}:DeviceLoginDeviceNames" 'if has($key) then .[$key].value | fromjson? | select(type == "array") else [] end') \
+    || die "Invalid DeviceLoginDeviceNames in Pulumi.dev.yaml (expected a JSON array)"
+  read_device_login_allowlist_revoked_json=$(printf '%s\n' "${read_device_login_allowlist_config_json}" \
+    | jq -ce --arg key "${PULUMI_PROJECT}:DeviceLoginRevokedDeviceNames" 'if has($key) then .[$key].value | fromjson? | select(type == "array") else [] end') \
+    || die "Invalid DeviceLoginRevokedDeviceNames in Pulumi.dev.yaml (expected a JSON array)"
+
+  printf '%s\n' "${read_device_login_allowlist_outputs}" \
+    | jq -e --argjson revoked "${read_device_login_allowlist_revoked_json}" \
+      '((.DeviceLoginRevokedDeviceNames // []) | sort) == ($revoked | sort)' > /dev/null \
+    || die "DeviceLoginRevokedDeviceNames in Pulumi.dev.yaml differs from deployed dev; sync with main first"
+
+  if printf '%s\n' "${read_device_login_allowlist_revoked_json}" \
+    | jq -e --arg name "${read_device_login_allowlist_name}" 'any(.[]; . == $name)' > /dev/null; then
+    die "Device name '${read_device_login_allowlist_name}' is revoked in DeviceLoginRevokedDeviceNames; choose a new device name"
+  fi
+
+  printf '%s\n' "${read_device_login_allowlist_outputs}" \
+    | jq -e --argjson config "${read_device_login_allowlist_current_json}" --arg name "${read_device_login_allowlist_name}" \
+      '((.DeviceLoginDeviceNames // []) - [$name] | sort) == ($config - [$name] | sort)' > /dev/null \
+    || die "DeviceLoginDeviceNames in Pulumi.dev.yaml differs from deployed dev; sync with main first"
+
+  printf '%s\n' "${read_device_login_allowlist_current_json}"
+}
+
+ensure_device_allowlisted() {
+  ensure_device_allowlisted_name=$1
+  ensure_device_allowlisted_outputs=$2
+  ensure_device_allowlisted_current_json=$3
+  ensure_device_allowlisted_config_updated=0
+
+  if ! printf '%s\n' "${ensure_device_allowlisted_current_json}" \
+    | jq -e --arg name "${ensure_device_allowlisted_name}" 'any(.[]; . == $name)' > /dev/null; then
+    ensure_device_allowlisted_payload=$(printf '%s\n' "${ensure_device_allowlisted_current_json}" \
+      | jq -c --arg name "${ensure_device_allowlisted_name}" '. + [$name] | {DeviceLoginDeviceNames: {value: tojson, objectValue: ., secret: false}}')
+    pulumi config set-all --stack dev --json "${ensure_device_allowlisted_payload}"
+    ensure_device_allowlisted_config_updated=1
+  fi
+
+  if [ "${ensure_device_allowlisted_config_updated}" -eq 0 ] \
+    && printf '%s\n' "${ensure_device_allowlisted_outputs}" \
+    | jq -e --arg name "${ensure_device_allowlisted_name}" '(.DeviceLoginDeviceNames // []) | any(.[]; . == $name)' > /dev/null; then
+    print_ok "Pulumi dev DeviceLoginDeviceNames (${ensure_device_allowlisted_name})"
+    return 0
+  fi
+
+  pulumi up --stack dev --yes \
+    --target "urn:pulumi:dev::${PULUMI_PROJECT}::aws:iam/role:Role::DeviceLoginRole" \
+    --target "urn:pulumi:dev::${PULUMI_PROJECT}::aws:rolesanywhere/profile:Profile::DeviceLoginProfile" \
+    || die "Could not update dev device-login allowlist in AWS"
+
+  if [ "${ensure_device_allowlisted_config_updated}" -eq 1 ]; then
+    print_added "Pulumi dev DeviceLoginDeviceNames (${ensure_device_allowlisted_name})"
+    printf "%b│%b  Commit/PR Pulumi.dev.yaml to keep '%s' in DeviceLoginDeviceNames\n" "${DIM}" "${NORMAL}" "${ensure_device_allowlisted_name}"
+  else
+    print_added "Deployed dev DeviceLoginDeviceNames (${ensure_device_allowlisted_name})"
   fi
 }
 
@@ -262,30 +296,11 @@ EOF
 
 ensure_device_login_profile() {
   ensure_device_login_profile_name=$1
-  ensure_device_login_profile_trust_anchor_arn=$2
-  ensure_device_login_profile_profile_arn=$3
-  ensure_device_login_profile_role_arn=$4
+  ensure_device_login_profile_outputs=$2
 
-  command -v aws_signing_helper > /dev/null 2>&1 \
-    || die "aws_signing_helper v1.8.0+ is not on PATH: https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html"
-
-  if [ -z "${ensure_device_login_profile_trust_anchor_arn}" ]; then
-    if aws configure list-profiles 2> /dev/null | grep -Fqx "${ensure_device_login_profile_name}"; then
-      ensure_device_login_profile_outputs=$(AWS_PROFILE="${ensure_device_login_profile_name}" pulumi stack output --stack dev --json) \
-        || die "Could not read Pulumi dev stack outputs; deploy the dev stack first or pass --trust-anchor-arn, --profile-arn, and --role-arn"
-    else
-      ensure_device_login_profile_outputs=$(pulumi stack output --stack dev --json) \
-        || die "Could not read Pulumi dev stack outputs; deploy the dev stack first or pass --trust-anchor-arn, --profile-arn, and --role-arn"
-    fi
-    ensure_device_login_profile_trust_anchor_arn=$(printf '%s\n' "${ensure_device_login_profile_outputs}" | jq -r '.DeviceLoginTrustAnchorArn // empty')
-    ensure_device_login_profile_profile_arn=$(printf '%s\n' "${ensure_device_login_profile_outputs}" | jq -r '.DeviceLoginProfileArn // empty')
-    ensure_device_login_profile_role_arn=$(printf '%s\n' "${ensure_device_login_profile_outputs}" | jq -r '.DeviceLoginRoleArn // empty')
-    if [ -z "${ensure_device_login_profile_trust_anchor_arn}" ] \
-      || [ -z "${ensure_device_login_profile_profile_arn}" ] \
-      || [ -z "${ensure_device_login_profile_role_arn}" ]; then
-      die "Missing DeviceLogin* outputs on Pulumi dev stack; deploy the dev stack first or pass --trust-anchor-arn, --profile-arn, and --role-arn"
-    fi
-  fi
+  ensure_device_login_profile_trust_anchor_arn=$(printf '%s\n' "${ensure_device_login_profile_outputs}" | jq -r '.DeviceLoginTrustAnchorArn')
+  ensure_device_login_profile_profile_arn=$(printf '%s\n' "${ensure_device_login_profile_outputs}" | jq -r '.DeviceLoginProfileArn')
+  ensure_device_login_profile_role_arn=$(printf '%s\n' "${ensure_device_login_profile_outputs}" | jq -r '.DeviceLoginRoleArn')
 
   ensure_device_login_profile_credential_process="aws_signing_helper credential-process --certificate \"${DEVICE_LOGIN_DIR}/${ensure_device_login_profile_name}.pem\" --private-key \"${DEVICE_LOGIN_DIR}/${ensure_device_login_profile_name}.key\" --trust-anchor-arn ${ensure_device_login_profile_trust_anchor_arn} --profile-arn ${ensure_device_login_profile_profile_arn} --role-arn ${ensure_device_login_profile_role_arn}"
 
@@ -315,10 +330,28 @@ ensure_mise_aws_profile() {
 
 verify_device_login() {
   verify_device_login_profile=$1
+  verify_device_login_outputs=$2
   verify_device_login_account_id=$(read_pulumi_allowed_account_id dev)
   [ -n "${verify_device_login_account_id}" ] || die "Could not read aws:allowedAccountIds from Pulumi.dev.yaml"
-  verify_device_login_arn=$(aws sts get-caller-identity --profile "${verify_device_login_profile}" --query Arn --output text) \
-    || die "AWS device login verification failed for profile '${verify_device_login_profile}'"
+
+  verify_device_login_max_attempts=1
+  if ! printf '%s\n' "${verify_device_login_outputs}" \
+    | jq -e --arg name "${verify_device_login_profile}" '(.DeviceLoginDeviceNames // []) | any(.[]; . == $name)' > /dev/null; then
+    verify_device_login_max_attempts=6
+  fi
+
+  verify_device_login_attempt=1
+  verify_device_login_arn=''
+  while [ "${verify_device_login_attempt}" -le "${verify_device_login_max_attempts}" ]; do
+    if verify_device_login_arn=$(aws sts get-caller-identity --profile "${verify_device_login_profile}" --query Arn --output text); then
+      break
+    fi
+    if [ "${verify_device_login_attempt}" -eq "${verify_device_login_max_attempts}" ]; then
+      die "AWS device login verification failed for profile '${verify_device_login_profile}'"
+    fi
+    sleep 2
+    verify_device_login_attempt=$((verify_device_login_attempt + 1))
+  done
 
   case "${verify_device_login_arn}" in
     "arn:aws:sts::${verify_device_login_account_id}:assumed-role/device-login/"*)

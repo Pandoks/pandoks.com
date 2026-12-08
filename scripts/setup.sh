@@ -15,19 +15,18 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/device.sh"
 
 usage() {
-  printf "%bUsage:%b %s [--device [<device-name>] [--trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>]]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
+  printf "%bUsage:%b %s [--device [<device-name>]]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
   printf "Sets up this machine for development: installs mise tools and pnpm\n" >&2
   printf "dependencies, signs into AWS SSO, and verifies Pulumi state access.\n\n" >&2
 
   printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %b--device%b [<device-name>]\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Always-on hosts: instead of SSO, prompt for <device-name> when omitted\n" >&2
-  printf "      (saved mise.local.toml profile or '%s'), issue a 1-year ML-DSA-65\n" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
-  printf "      certificate (~/.aws/device-login/<device-name>.{pem,key}), write its\n" >&2
-  printf "      profile to ~/.aws/device-login/credentials, and set AWS_PROFILE in\n" >&2
-  printf "      mise.local.toml\n\n" >&2
-  printf "  %b--trust-anchor-arn%b <arn> %b--profile-arn%b <arn> %b--role-arn%b <arn>\n" "${GREEN}" "${NORMAL}" "${GREEN}" "${NORMAL}" "${GREEN}" "${NORMAL}" >&2
-  printf "      DeviceLogin*Arn outputs of the dev stack, for a device that cannot read them yet\n\n" >&2
+  printf "      Always-on hosts: signs into AWS dev first, prompts for <device-name>\n" >&2
+  printf "      when omitted (saved mise.local.toml profile or '%s'), issues a\n" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
+  printf "      1-year ML-DSA-65 certificate (~/.aws/device-login/<device-name>.{pem,key}),\n" >&2
+  printf "      updates Pulumi.dev.yaml and runs a targeted 'pulumi up --stack dev'\n" >&2
+  printf "      (executes the full dev Pulumi program), writes its profile to\n" >&2
+  printf "      ~/.aws/device-login/credentials, and sets AWS_PROFILE in mise.local.toml\n\n" >&2
 
   exit "${1:-0}"
 }
@@ -98,9 +97,6 @@ cleanup_on_exit() {
 main() {
   main_device_login=0
   main_device_name=''
-  main_trust_anchor_arn=''
-  main_profile_arn=''
-  main_role_arn=''
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -121,21 +117,6 @@ main() {
           shift
         fi
         ;;
-      --trust-anchor-arn)
-        [ $# -ge 2 ] && [ -n "$2" ] || die "Missing value for --trust-anchor-arn"
-        main_trust_anchor_arn=$2
-        shift 2
-        ;;
-      --profile-arn)
-        [ $# -ge 2 ] && [ -n "$2" ] || die "Missing value for --profile-arn"
-        main_profile_arn=$2
-        shift 2
-        ;;
-      --role-arn)
-        [ $# -ge 2 ] && [ -n "$2" ] || die "Missing value for --role-arn"
-        main_role_arn=$2
-        shift 2
-        ;;
       -h | --help)
         usage
         ;;
@@ -144,12 +125,6 @@ main() {
         ;;
     esac
   done
-
-  if [ -n "${main_trust_anchor_arn}${main_profile_arn}${main_role_arn}" ]; then
-    [ "${main_device_login}" -eq 1 ] || die "--trust-anchor-arn, --profile-arn, and --role-arn need --device"
-    [ -n "${main_trust_anchor_arn}" ] && [ -n "${main_profile_arn}" ] && [ -n "${main_role_arn}" ] \
-      || die "Pass all three of --trust-anchor-arn, --profile-arn, and --role-arn, or none"
-  fi
 
   trap 'cleanup_on_exit' EXIT
   trap 'exit 130' HUP INT TERM
@@ -163,26 +138,37 @@ main() {
   ensure_pnpm_dependencies
 
   print_section "AWS & Pulumi"
+  case "${AWS_PROFILE:-}" in
+    pandoks-pulumi-state)
+      die "AWS_PROFILE is '${AWS_PROFILE}'; unset it or switch to a dev/device profile to run setup"
+      ;;
+  esac
   if [ "${main_device_login}" -eq 1 ]; then
     umask 077
+    command -v aws_signing_helper > /dev/null 2>&1 \
+      || die "aws_signing_helper v1.8.0+ is not on PATH: https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html"
+    if ! aws sts get-caller-identity > /dev/null 2>&1 && [ "${AWS_PROFILE:-pandoks-dev}" != 'pandoks-dev' ]; then
+      AWS_PROFILE='pandoks-dev'
+      export AWS_PROFILE
+    fi
+    ensure_aws_login
+    verify_aws_account dev
     if [ -z "${main_device_name}" ]; then
       main_device_name=$(prompt_device_name)
     fi
+    main_device_outputs=$(read_device_login_outputs)
+    main_device_names=$(read_device_login_allowlist "${main_device_name}" "${main_device_outputs}")
     ensure_device_certificate "${main_device_name}"
-    ensure_device_login_profile "${main_device_name}" "${main_trust_anchor_arn}" "${main_profile_arn}" "${main_role_arn}"
-    verify_device_login "${main_device_name}"
+    ensure_device_allowlisted "${main_device_name}" "${main_device_outputs}" "${main_device_names}"
+    ensure_device_login_profile "${main_device_name}" "${main_device_outputs}"
+    verify_device_login "${main_device_name}" "${main_device_outputs}"
     ensure_mise_aws_profile "${main_device_name}"
     AWS_PROFILE="${main_device_name}"
     export AWS_PROFILE
   else
-    case "${AWS_PROFILE:-}" in
-      pandoks-pulumi-state)
-        die "AWS_PROFILE is '${AWS_PROFILE}'; unset it or switch to a dev/device profile to run setup"
-        ;;
-    esac
     ensure_aws_login
+    verify_aws_account dev
   fi
-  verify_aws_account dev
   verify_pulumi_state
 
   print_footer "Setup complete"

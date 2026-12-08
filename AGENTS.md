@@ -92,10 +92,10 @@ are unpinned globals; run repo commands, `kubectl` included, as `mise exec -- <c
 checkout.
 
 - `./scripts/setup.sh` sets up tools/deps and AWS login (shared profiles live in `.aws/config` via
-  `mise`'s `AWS_CONFIG_FILE`; `--device [<device-name>]`, default `pandoks-host`, writes its profile
-  to `~/.aws/device-login/credentials` and `mise.local.toml`); `pnpm bootstrap` (mine to run)
-  creates both accounts' KMS keys, SSM R2 tokens, R2 bucket, prod CI role, and device-login CA/dev
-  config.
+  `mise`'s `AWS_CONFIG_FILE`; `--device [<device-name>]`, default `pandoks-host`, also updates
+  `Pulumi.dev.yaml` and runs a targeted `pulumi up --stack dev` before writing
+  `~/.aws/device-login/credentials` and `mise.local.toml`); `pnpm bootstrap` (mine to run) creates
+  both accounts' KMS keys, SSM R2 tokens, R2 bucket, prod CI role, and device-login CA/dev config.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
