@@ -2,6 +2,7 @@
 
 readonly DEVICE_LOGIN_CA_CN='pandoks-device-login-ca'
 readonly DEVICE_LOGIN_DIR="${HOME}/.pandoks/device-login"
+readonly DEVICE_LOGIN_PROFILE_FILE="${DEVICE_LOGIN_DIR}/profile"
 readonly DEVICE_LOGIN_DEFAULT_NAME='pandoks-host'
 readonly SSM_DEVICE_LOGIN_CA_KEY_NAME='/device-login/ca-key'
 
@@ -50,8 +51,8 @@ validate_device_name() {
 
 prompt_device_name() {
   prompt_device_name_default="${DEVICE_LOGIN_DEFAULT_NAME}"
-  if [ -f "${REPO_ROOT}/mise.local.toml" ] \
-    && prompt_device_name_saved=$(mise set --file "${REPO_ROOT}/mise.local.toml" AWS_PROFILE 2> /dev/null); then
+  if [ -f "${DEVICE_LOGIN_PROFILE_FILE}" ]; then
+    prompt_device_name_saved=$(sed -n '1s/^[[:space:]]*//;1s/[[:space:]]*$//p' "${DEVICE_LOGIN_PROFILE_FILE}")
     case "${prompt_device_name_saved}" in
       '' | ca | default | pandoks-dev | pandoks-production | pandoks-pulumi-state) ;;
       *) prompt_device_name_default="${prompt_device_name_saved}" ;;
@@ -325,18 +326,14 @@ ensure_device_login_profile() {
   fi
 }
 
-ensure_mise_aws_profile() {
-  ensure_mise_aws_profile_name=$1
-  ensure_mise_aws_profile_file="${REPO_ROOT}/mise.local.toml"
+ensure_device_login_default_profile() {
+  ensure_device_login_default_profile_name=$1
 
-  if [ -f "${ensure_mise_aws_profile_file}" ] \
-    && ensure_mise_aws_profile_current=$(mise set --file "${ensure_mise_aws_profile_file}" AWS_PROFILE 2> /dev/null) \
-    && [ "${ensure_mise_aws_profile_current}" = "${ensure_mise_aws_profile_name}" ]; then
-    print_ok "mise AWS_PROFILE=${ensure_mise_aws_profile_name} (mise.local.toml)"
+  if [ -f "${DEVICE_LOGIN_PROFILE_FILE}" ] && [ "$(cat "${DEVICE_LOGIN_PROFILE_FILE}")" = "${ensure_device_login_default_profile_name}" ]; then
+    print_ok "Default AWS profile ${ensure_device_login_default_profile_name} (${DEVICE_LOGIN_PROFILE_FILE})"
   else
-    mise set --file "${ensure_mise_aws_profile_file}" "AWS_PROFILE=${ensure_mise_aws_profile_name}" > /dev/null
-    mise trust --quiet "${ensure_mise_aws_profile_file}"
-    print_added "mise AWS_PROFILE=${ensure_mise_aws_profile_name} (mise.local.toml)"
+    printf '%s\n' "${ensure_device_login_default_profile_name}" > "${DEVICE_LOGIN_PROFILE_FILE}"
+    print_added "Default AWS profile ${ensure_device_login_default_profile_name} (${DEVICE_LOGIN_PROFILE_FILE})"
   fi
 }
 

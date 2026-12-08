@@ -231,20 +231,19 @@ too). SSO devs have the same reach, but here it is an unattended 1-year cert; se
    Installs `mise` tools and `pnpm` deps, signs into AWS SSO first (issuing or renewing a cert
    requires admin SSO on `pandoks-production` to read `/device-login/ca-key`, which stays in a `700`
    temp dir only during signing and is deleted immediately), prompts for `<device-name>` (use a
-   distinct name per device — defaults to the saved `mise.local.toml` profile or `pandoks-host`, or
-   pass `--device <device-name>`; ASCII `A-Za-z0-9._-`, ≤64 chars, not `ca`, `default`,
-   `pandoks-dev`, `pandoks-production`, `pandoks-pulumi-state`, or leading `.`/`-`), issues a 1-year
-   ML-DSA-65 cert and unencrypted `600` private key
+   distinct name per device — defaults to the saved `~/.pandoks/device-login/profile` or
+   `pandoks-host`, or pass `--device <device-name>`; ASCII `A-Za-z0-9._-`, ≤64 chars, not `ca`,
+   `default`, `pandoks-dev`, `pandoks-production`, `pandoks-pulumi-state`, or leading `.`/`-`),
+   issues a 1-year ML-DSA-65 cert and unencrypted `600` private key
    (`~/.pandoks/device-login/<device-name>.{pem,key}` on both macOS and Linux), appends
    `<device-name>` to `DeviceLoginDeviceNames` in `Pulumi.dev.yaml` and runs a targeted
    `pulumi up --stack dev` on the device-login role and profile (note: targeted `pulumi up` still
    executes the full dev Pulumi program, including dev's zero-node Tailscale cleanup in
    `infra/vps/vps.ts`, and requires `Pulumi.dev.yaml` to be synced with `main`), writes
-   `[<device-name>]` with `aws_signing_helper` to `~/.pandoks/device-login/credentials` (shared
-   across checkouts/worktrees via `mise`; one device profile per host — running setup with a
-   different name replaces it), verifies the `device-login` role and Pulumi state, and writes
-   `AWS_PROFILE = "<device-name>"` to gitignored `mise.local.toml` (export
-   `AWS_PROFILE=<device-name>` in your shell if you also use extra worktrees). Commit/PR
+   `[<device-name>]` with `aws_signing_helper` to `~/.pandoks/device-login/credentials` and saves
+   `<device-name>` to `~/.pandoks/device-login/profile` (read automatically by `mise.toml` across
+   every checkout and worktree on the host; one device profile per host — running setup with a
+   different name replaces it), and verifies the `device-login` role and Pulumi state. Commit/PR
    `Pulumi.dev.yaml` to keep the new device in `main`. Idempotent — rerunning with a valid cert
    changes nothing and never touches `pandoks-production`, and plain `./scripts/setup.sh` works
    afterward too.

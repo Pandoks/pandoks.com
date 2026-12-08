@@ -53,6 +53,13 @@ AWS_SHARED_CREDENTIALS_FILE = """
 AWS_PROFILE = """
 {%- if env.AWS_PROFILE and env.AWS_PROFILE != 'pandoks-production' -%}
   {{ env.AWS_PROFILE }}
+{%- elif not env.GITHUB_ACTIONS and (env.HOME ~ '/.pandoks/device-login/profile') is file -%}
+  {%- set device_profile = read_file(path=env.HOME ~ '/.pandoks/device-login/profile') | trim -%}
+  {%- if device_profile != '' -%}
+    {{ device_profile }}
+  {%- else -%}
+    pandoks-dev
+  {%- endif -%}
 {%- else -%}
   pandoks-dev
 {%- endif -%}

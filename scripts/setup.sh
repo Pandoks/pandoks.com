@@ -22,12 +22,12 @@ usage() {
   printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %b--device%b [<device-name>]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Always-on hosts (admin SSO required to issue/renew): signs into AWS SSO,\n" >&2
-  printf "      prompts for <device-name> when omitted (saved mise.local.toml profile or\n" >&2
-  printf "      '%s'), fetches the CA key ephemerally from pandoks-production SSM,\n" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
+  printf "      prompts for <device-name> when omitted (saved ~/.pandoks/device-login/profile\n" >&2
+  printf "      or '%s'), fetches the CA key ephemerally from pandoks-production SSM,\n" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
   printf "      issues a 1-year ML-DSA-65 certificate (~/.pandoks/device-login/<device-name>.{pem,key}),\n" >&2
   printf "      updates Pulumi.dev.yaml and runs a targeted 'pulumi up --stack dev'\n" >&2
-  printf "      (executes the full dev Pulumi program), writes its profile to\n" >&2
-  printf "      ~/.pandoks/device-login/credentials, and sets AWS_PROFILE in mise.local.toml\n\n" >&2
+  printf "      (executes the full dev Pulumi program), and writes\n" >&2
+  printf "      ~/.pandoks/device-login/{credentials,profile}\n\n" >&2
 
   exit "${1:-0}"
 }
@@ -163,7 +163,7 @@ main() {
     ensure_device_allowlisted "${main_device_name}" "${main_device_outputs}" "${main_device_names}"
     ensure_device_login_profile "${main_device_name}" "${main_device_outputs}"
     verify_device_login "${main_device_name}" "${main_device_outputs}"
-    ensure_mise_aws_profile "${main_device_name}"
+    ensure_device_login_default_profile "${main_device_name}"
     AWS_PROFILE="${main_device_name}"
     export AWS_PROFILE
   else
