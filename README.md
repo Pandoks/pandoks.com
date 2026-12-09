@@ -185,57 +185,48 @@ pnpm bootstrap
 
 ## Device Login
 
-Per-machine AWS `dev` login via
+Always-on AWS `dev` login via
 [IAM Roles Anywhere](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html)
-for always-on/agent hosts (`dev` only, never `production`; developers keep SSO). 1-hour sessions
-auto-renew using a 1-year `ML-DSA-65` cert in `~/.pandoks/device-login/`.
+(`dev` only; developers use SSO). Issues a 1-year `ML-DSA-65` cert in `~/.pandoks/device-login/`
+that mints 1-hour sessions on demand.
 
-**Prerequisites:** [mise](https://mise.jdx.dev/installing-mise.html), OpenSSL 3.5+ with `ML-DSA-65`
-(Homebrew `openssl` ahead of `/usr/bin` on macOS),
+**Prerequisites:** `mise`, OpenSSL 3.5+ (`ML-DSA-65`; Homebrew `openssl` first on `PATH` on macOS),
 [`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
-v1.8.0+, and admin SSO on `pandoks-production` (only when bootstrapping, enrolling, or renewing).
+v1.8.0+, admin SSO on `pandoks-production`.
 
 ```sh
-# 1. Admin, once: create CA (key in pandoks-production SSM, cert in Pulumi.dev.yaml), PR, deploy
+# 1. Admin, once: create CA, commit Pulumi.dev.yaml, deploy dev
 pnpm bootstrap
 pulumi up --stack dev
 
-# 2. On each host: enroll (signs cert, updates Pulumi.dev.yaml, configures profile, logs out of SSO)
-./scripts/setup.sh --device [<device-name>]
+# 2. Target host: enroll, then commit Pulumi.dev.yaml
+./scripts/setup.sh --device [<name>]
 ```
 
-After enrolling, commit/PR `Pulumi.dev.yaml` so `main` keeps the device in `DeviceLoginDeviceNames`
-(keep `infra/` synced with `main` before enrolling). `mise.toml` auto-selects
-`~/.pandoks/device-login/profile` across every checkout and worktree on that host.
-
-> [!NOTE]
-> Defaults to `AdministratorAccess` in `dev` (which can read `/pulumi/r2-state-credentials`, a
-> read-write R2 token for all Pulumi state). Set `DeviceLoginPolicyArns` in `Pulumi.dev.yaml` to
-> narrow it.
+`mise.toml` auto-loads `~/.pandoks/device-login/profile` across worktrees. Defaults to
+`AdministratorAccess` in `dev`; set `DeviceLoginPolicyArns` in `Pulumi.dev.yaml` to narrow it.
 
 <details>
-<summary><strong>Renew, revoke &amp; recovery</strong></summary>
+<summary><strong>Renew, revoke &amp; rotate</strong></summary>
 
 ---
 
-- **Renew:** Expired certs renew automatically on `./scripts/setup.sh --device`; to renew early,
-  delete `~/.pandoks/device-login/<name>.pem` first.
-- **Revoke a device:** Move its name from `DeviceLoginDeviceNames` to
-  `DeviceLoginRevokedDeviceNames` in `Pulumi.dev.yaml`, PR it, and run `pulumi up --stack dev` (new
-  sessions stop immediately; active ones expire within 1 hour).
-- **Emergency disable** (IDs from `pulumi stack output --stack dev`; re-enable with
+- **Renew:** Rerun `./scripts/setup.sh --device` (delete `~/.pandoks/device-login/<name>.pem` first
+  if not yet expired).
+- **Revoke:** Move `<name>` from `DeviceLoginDeviceNames` to `DeviceLoginRevokedDeviceNames` in
+  `Pulumi.dev.yaml`, PR, and run `pulumi up --stack dev`.
+- **Emergency disable** (IDs from `pulumi stack output --stack dev`; re-enable via
   `pulumi up --refresh --stack dev`):
 
   ```sh
-  aws rolesanywhere disable-profile --profile-id <profile-id>
-  aws rolesanywhere disable-trust-anchor --trust-anchor-id <trust-anchor-id>
+  aws rolesanywhere disable-profile --profile-id <id>
+  aws rolesanywhere disable-trust-anchor --trust-anchor-id <id>
   ```
 
-- **Rotate a leaked CA:** Disable the trust anchor, delete `/device-login/ca-key` in
-  `pandoks-production` SSM, run `pulumi config rm --stack dev DeviceLoginCaCertificate`, rerun
-  `pnpm bootstrap`, PR `Pulumi.dev.yaml`, run `pulumi up --refresh --stack dev`, then rerun
-  `./scripts/setup.sh --device` on each host (and rotate `/pulumi/r2-state-credentials` in
-  `pandoks-dev` if using default `AdministratorAccess`).
+- **Rotate leaked CA:** Disable anchor, delete SSM `/device-login/ca-key` (`pandoks-production`),
+  `pulumi config rm --stack dev DeviceLoginCaCertificate`, rerun `pnpm bootstrap`, PR,
+  `pulumi up --refresh --stack dev`, then rerun `./scripts/setup.sh --device` per host (and rotate
+  dev `/pulumi/r2-state-credentials` if using `AdministratorAccess`).
 
 ---
 
