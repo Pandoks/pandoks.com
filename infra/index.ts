@@ -1,5 +1,4 @@
 import './providers.ts';
-import { outputs as deviceLoginOutputs } from './device-login.ts';
 import { isCoreStack } from '@pandoks.com/infra/stack';
 import { outputs as secretOutputs } from './secrets.ts';
 import { outputs as dnsOutputs } from './dns.ts';
@@ -33,6 +32,5 @@ export default {
   ...apiOutputs,
   ...tailscaleOutputs,
   ...kubernetesOutputs,
-  ...deviceLoginOutputs,
   ...coreOutputs
 };
