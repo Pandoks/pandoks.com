@@ -15,20 +15,11 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/device.sh"
 
 usage() {
-  printf "%bUsage:%b %s [--device [<device-name>]]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
-  printf "Sets up this machine for development: installs mise tools and pnpm\n" >&2
-  printf "dependencies, signs into AWS SSO, and verifies Pulumi state access.\n\n" >&2
+  printf "%bUsage:%b %s [--device [<name>]]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
+  printf "Sets up mise tools, pnpm deps, AWS login, and Pulumi state.\n\n" >&2
 
   printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  %b--device%b [<device-name>]\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Always-on hosts (admin SSO required to issue/renew): signs into AWS SSO,\n" >&2
-  printf "      prompts for <device-name> when omitted (saved ~/.pandoks/device-login/profile\n" >&2
-  printf "      or '%s'), fetches the CA key from pandoks-production SSM and pipes it to\n" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
-  printf "      OpenSSL over stdin to issue a 1-year ML-DSA-65 certificate\n" >&2
-  printf "      (~/.pandoks/device-login/<device-name>.{pem,key}), updates Pulumi.dev.yaml and\n" >&2
-  printf "      runs a targeted 'pulumi up --stack dev' (executes the full dev Pulumi program\n" >&2
-  printf "      and rewrites stack outputs), writes ~/.pandoks/device-login/{credentials,profile},\n" >&2
-  printf "      and signs out of all AWS SSO sessions on this host when SSO was used\n\n" >&2
+  printf "  %b--device%b [<name>]  Enroll or renew always-on dev host (default: %s)\n\n" "${GREEN}" "${NORMAL}" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
 
   exit "${1:-0}"
 }

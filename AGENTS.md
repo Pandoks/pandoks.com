@@ -92,13 +92,11 @@ system-wide. Agent shells usually don't activate mise, so `pnpm` is missing and 
 are unpinned globals; run repo commands, `kubectl` included, as `mise exec -- <cmd>` from inside the
 checkout.
 
-- `./scripts/setup.sh` sets up tools/deps and AWS login (shared profiles live in `.aws/config` via
-  `mise`'s `AWS_CONFIG_FILE`; `--device [<device-name>]`, default `pandoks-host`, also updates
-  `Pulumi.dev.yaml` and runs a targeted `pulumi up --stack dev` — hazard 2: runs the full dev
-  program and rewrites stack outputs — before writing
-  `~/.pandoks/device-login/{credentials,profile}` and signing out of SSO); `pnpm bootstrap` (mine to
-  run) creates both accounts' KMS keys, SSM R2 tokens, R2 bucket, prod CI role, missing
-  `production`/`dev` stacks, and device-login CA key in `pandoks-production` SSM / dev config.
+- `./scripts/setup.sh` sets up tools/deps and AWS login (`.aws/config` via `mise`;
+  `--device [<name>]` enrolls/renews a dev host in `~/.pandoks/device-login/`, updates
+  `Pulumi.dev.yaml`, runs a targeted `pulumi up --stack dev`, and logs out of SSO); `pnpm bootstrap`
+  (mine to run) creates KMS keys, SSM R2 tokens, R2 bucket, prod CI role, missing `production`/`dev`
+  stacks, and the device-login CA.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.

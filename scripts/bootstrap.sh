@@ -29,7 +29,7 @@ usage() {
   printf "%bProvisions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 tokens, Pulumi production stack, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
   printf "  %bpandoks-dev%b         Nonproduction KMS key, SSM R2 token, Pulumi dev stack\n" "${GREEN}" "${NORMAL}" >&2
-  printf "  %bdevice-login%b        ML-DSA-65 root CA key in pandoks-production SSM and DeviceLoginCaCertificate in Pulumi.dev.yaml\n\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bdevice-login%b        Root CA key (prod SSM) and cert (Pulumi.dev.yaml)\n\n" "${GREEN}" "${NORMAL}" >&2
 
   exit "${1:-0}"
 }
