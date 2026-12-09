@@ -49,6 +49,8 @@
 [mise](https://mise.jdx.dev/installing-mise.html), [Docker](https://docs.docker.com/get-docker/),
 and _(cloud clusters only)_ [Tailscale](https://tailscale.com/download).
 
+For an already-bootstrapped org (new org: start at [Bootstrap](#bootstrap)):
+
 ```sh
 ./scripts/setup.sh
 ```
@@ -126,13 +128,23 @@ AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Na
 
 ## Bootstrap
 
-**Admin-only** one-time setup for the production (`pandoks-production`) and non-production
-(`pandoks-dev`) AWS accounts (idempotent — rerun anytime; developers use `./scripts/setup.sh`,
-always-on hosts use [`./scripts/setup.sh --device`](#device-login)):
+**Admin-only** (idempotent — rerun anytime; needs OpenSSL 3.5+; developers use `./scripts/setup.sh`,
+always-on hosts use [`./scripts/setup.sh --device`](#device-login)). New orgs: complete
+[Initial AWS Setup](#1-initial-aws-setup-once) first:
 
 ```sh
-pnpm bootstrap
+# Installs tools & deps; prompts for AWS SSO, GitHub, Cloudflare, and 3 R2 API tokens
+./scripts/bootstrap.sh
+
+# Set every infra/secrets.ts secret (--raw < <file> for multiline keys; missing fails deploy)
+pulumi config set --secret --stack dev <Name>
+AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
+
+# PR & merge .aws/config, Pulumi.yaml & Pulumi.{production,dev}.yaml (main deploys production), then deploy dev
+pulumi up --stack dev
 ```
+
+`./scripts/bootstrap.sh` provisions:
 
 - **`pandoks-production`** (production)
   - Cloudflare R2 state bucket (`pandoks-pulumi-state`)
@@ -168,11 +180,16 @@ pnpm bootstrap
 #### 1. Initial AWS Setup (once)
 
 1. Create an AWS **management account**, open **AWS Organizations → AWS accounts**, and create two
-   member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each).
-2. Enable **IAM Identity Center** in `us-west-1` and create the `AdministratorAccess` permission set
-   (plus `ReadOnlyAccess` if needed).
-3. Put each member account's 12-digit ID in `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`)
-   and `.aws/config`, then run `pnpm bootstrap`.
+   member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each). Also
+   required: a Cloudflare account with R2 and the `pandoks.com` zone, plus GitHub repo admin.
+2. Enable **IAM Identity Center** in `us-west-1`, create the `AdministratorAccess` permission set
+   (plus `ReadOnlyAccess` if needed), create your SSO user (**Users → Add user**), and assign it
+   `AdministratorAccess` on **both** accounts.
+3. Update `.aws/config` (`sso_start_url`, both account IDs), `Pulumi.yaml` (`backend.url` bucket &
+   Cloudflare account ID), and `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`). Delete the
+   previous org's `secretsprovider`, `encryptedkey`, and every key with a `secure:` value from both
+   stack files (otherwise stack init fails trying to decrypt the old key), then run
+   [Bootstrap](#bootstrap).
 
 #### 2. Add a Developer (SSO user)
 
@@ -200,7 +217,7 @@ v1.8.0+, admin SSO on `pandoks-production`.
 
 ```sh
 # 1. Admin, once: create CA, commit Pulumi.dev.yaml, deploy dev
-pnpm bootstrap
+./scripts/bootstrap.sh
 pulumi up --stack dev
 
 # 2. Target host: enroll, then commit Pulumi.dev.yaml
@@ -228,7 +245,7 @@ pulumi up --stack dev
   ```
 
 - **Rotate leaked CA:** Disable anchor, delete SSM `/device-login/ca-key` (`pandoks-production`),
-  `pulumi config rm --stack dev DeviceLoginCaCertificate`, rerun `pnpm bootstrap`, PR,
+  `pulumi config rm --stack dev DeviceLoginCaCertificate`, rerun `./scripts/bootstrap.sh`, PR,
   `pulumi up --refresh --stack dev`, then rerun `./scripts/setup.sh --device` per host (and rotate
   dev `/pulumi/r2-state-credentials` if using `AdministratorAccess`).
 
