@@ -7,7 +7,7 @@ readonly DEVICE_LOGIN_DEFAULT_NAME='pandoks-host'
 readonly SSM_DEVICE_LOGIN_CA_KEY_NAME='/device-login/ca-key'
 
 DEVICE_LOGIN_TEMP_DIR=''
-DEVICE_LOGIN_SSO_USED=0
+DEVICE_LOGIN_SSO_USED=false
 
 run_openssl() {
   if ! run_openssl_output=$(openssl "$@" 2>&1); then
@@ -30,8 +30,8 @@ remove_device_login_temp_dir() {
 }
 
 logout_device_login_sso() {
-  if [ "${DEVICE_LOGIN_SSO_USED}" -eq 1 ]; then
-    DEVICE_LOGIN_SSO_USED=0
+  if [ "${DEVICE_LOGIN_SSO_USED}" = true ]; then
+    DEVICE_LOGIN_SSO_USED=false
     if [ "${1:-}" = 'best-effort' ]; then
       if ! env -u AWS_PROFILE aws sso logout > /dev/null 2>&1; then
         log_warn "Could not sign out of AWS SSO; run 'aws sso logout'"
@@ -107,19 +107,19 @@ ensure_device_login_ca() {
 
   ensure_device_login_ca_config_json=$(pulumi config --stack dev --json) \
     || die "Could not read Pulumi dev config"
-  ensure_device_login_ca_has_certificate=0
+  ensure_device_login_ca_has_certificate=false
   if printf '%s\n' "${ensure_device_login_ca_config_json}" \
     | jq -e --arg key "${PULUMI_PROJECT}:DeviceLoginCaCertificate" 'has($key) and ((.[$key].value // "") != "")' > /dev/null; then
-    ensure_device_login_ca_has_certificate=1
+    ensure_device_login_ca_has_certificate=true
   fi
 
-  if [ "${ensure_device_login_ca_ssm_count}" -gt 0 ] && [ "${ensure_device_login_ca_has_certificate}" -eq 1 ]; then
+  if [ "${ensure_device_login_ca_ssm_count}" -gt 0 ] && [ "${ensure_device_login_ca_has_certificate}" = true ]; then
     print_ok "SSM ${SSM_DEVICE_LOGIN_CA_KEY_NAME} (pandoks-production)"
     print_ok "Pulumi dev DeviceLoginCaCertificate"
     return 0
   elif [ "${ensure_device_login_ca_ssm_count}" -gt 0 ]; then
     die "SSM ${SSM_DEVICE_LOGIN_CA_KEY_NAME} exists in pandoks-production, but DeviceLoginCaCertificate is missing in Pulumi.dev.yaml; sync with main or run 'aws ssm delete-parameter --profile pandoks-production --region ${PULUMI_AWS_REGION} --name ${SSM_DEVICE_LOGIN_CA_KEY_NAME}' first to rotate the CA"
-  elif [ "${ensure_device_login_ca_has_certificate}" -eq 1 ]; then
+  elif [ "${ensure_device_login_ca_has_certificate}" = true ]; then
     die "DeviceLoginCaCertificate is already set in Pulumi.dev.yaml, but SSM ${SSM_DEVICE_LOGIN_CA_KEY_NAME} is missing in pandoks-production; run 'pulumi config rm --stack dev DeviceLoginCaCertificate' first to rotate the CA"
   fi
 
@@ -210,19 +210,19 @@ ensure_device_allowlisted() {
   ensure_device_allowlisted_name=$1
   ensure_device_allowlisted_outputs=$2
   ensure_device_allowlisted_current_json=$3
-  ensure_device_allowlisted_config_updated=0
+  ensure_device_allowlisted_config_updated=false
 
   if ! printf '%s\n' "${ensure_device_allowlisted_current_json}" \
     | jq -e --arg name "${ensure_device_allowlisted_name}" 'any(.[]; . == $name)' > /dev/null; then
     ensure_device_allowlisted_payload=$(printf '%s\n' "${ensure_device_allowlisted_current_json}" \
       | jq -c --arg name "${ensure_device_allowlisted_name}" '. + [$name] | {DeviceLoginDeviceNames: {value: tojson, objectValue: ., secret: false}}')
     pulumi config set-all --stack dev --json "${ensure_device_allowlisted_payload}"
-    ensure_device_allowlisted_config_updated=1
+    ensure_device_allowlisted_config_updated=true
   fi
 
   if printf '%s\n' "${ensure_device_allowlisted_outputs}" \
     | jq -e --arg name "${ensure_device_allowlisted_name}" '(.DeviceLoginDeviceNames // []) | any(.[]; . == $name)' > /dev/null; then
-    if [ "${ensure_device_allowlisted_config_updated}" -eq 1 ]; then
+    if [ "${ensure_device_allowlisted_config_updated}" = true ]; then
       print_added "Pulumi dev DeviceLoginDeviceNames (${ensure_device_allowlisted_name})"
       printf "%b│%b  Commit/PR Pulumi.dev.yaml to keep '%s' in DeviceLoginDeviceNames\n" "${DIM}" "${NORMAL}" "${ensure_device_allowlisted_name}"
     else
@@ -263,7 +263,7 @@ ensure_device_certificate() {
     return 0
   fi
 
-  DEVICE_LOGIN_SSO_USED=1
+  DEVICE_LOGIN_SSO_USED=true
   if ! aws sts get-caller-identity --profile pandoks-production > /dev/null 2>&1; then
     if ! aws sts get-caller-identity --profile pandoks-dev > /dev/null 2>&1; then
       run_device_login "AWS SSO" pnpm sso --profile pandoks-production
