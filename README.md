@@ -150,8 +150,9 @@ pnpm bootstrap
   - SSM R2 token (`/pulumi/r2-state-credentials`)
   - Pulumi `dev` stack (initialized if missing)
 - **Repo**
-  - `DeviceLoginCaCertificate` in `Pulumi.dev.yaml` (and stack encryption metadata if `production`
-    or `dev` was initialized)
+  - `DeviceLoginCaCertificate` in `Pulumi.dev.yaml`
+  - `secretsprovider` and `encryptedkey` in `Pulumi.<stack>.yaml`, when `production` or `dev` is
+    initialized without them
 
 <details>
 <summary><strong>AWS Organizations &amp; IAM Identity Center (SSO) setup</strong></summary>
