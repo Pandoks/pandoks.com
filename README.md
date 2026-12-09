@@ -128,15 +128,15 @@ AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Na
 
 ## Bootstrap
 
-**Admin-only** new-org setup (idempotent; needs OpenSSL 3.5+; existing orgs use
-`./scripts/setup.sh`, always-on hosts use [`./scripts/setup.sh --device`](#device-login)). Complete
-**Initial AWS Setup** below first:
+**Admin-only** (idempotent — rerun anytime; needs OpenSSL 3.5+; developers use `./scripts/setup.sh`,
+always-on hosts use [`./scripts/setup.sh --device`](#device-login)). New orgs: complete
+[Initial AWS Setup](#1-initial-aws-setup-once) first:
 
 ```sh
-# Installs tools & deps; interactive (AWS SSO prod then dev, GitHub, Cloudflare, 3 R2 API tokens)
+# Installs tools & deps; prompts for AWS SSO, GitHub, Cloudflare, and 3 R2 API tokens
 ./scripts/bootstrap.sh
 
-# Set every secret in infra/secrets.ts on both stacks (missing any fails preview/deploy)
+# Set every infra/secrets.ts secret (--raw < <file> for multiline keys; missing fails deploy)
 pulumi config set --secret --stack dev <Name>
 AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
 
@@ -181,13 +181,14 @@ pulumi up --stack dev
 
 1. Create an AWS **management account**, open **AWS Organizations → AWS accounts**, and create two
    member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each). Also
-   required: a Cloudflare account with R2 and GitHub repo admin.
+   required: a Cloudflare account with R2 and the `pandoks.com` zone, plus GitHub repo admin.
 2. Enable **IAM Identity Center** in `us-west-1`, create the `AdministratorAccess` permission set
    (plus `ReadOnlyAccess` if needed), and assign your SSO user `AdministratorAccess` on **both**
    accounts.
-3. Update `.aws/config` (`sso_start_url`, `sso_region` if different, both account IDs),
-   `Pulumi.yaml` (`backend.url` bucket & Cloudflare account ID), and `Pulumi.{production,dev}.yaml`
-   (`aws:allowedAccountIds`), then run [Bootstrap](#bootstrap) above.
+3. Update `.aws/config` (`sso_start_url`, both account IDs), `Pulumi.yaml` (`backend.url` bucket &
+   Cloudflare account ID), and `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`). Delete the
+   previous org's `secretsprovider`, `encryptedkey`, and `secure:` values from both stack files
+   (otherwise stack init fails trying to decrypt the old key), then run [Bootstrap](#bootstrap).
 
 #### 2. Add a Developer (SSO user)
 
