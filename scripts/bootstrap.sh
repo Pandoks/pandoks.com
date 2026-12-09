@@ -27,8 +27,8 @@ usage() {
   printf "Admin-only one-time bootstrap for both AWS member accounts.\n\n" >&2
 
   printf "%bProvisions:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
-  printf "  %bpandoks-dev%b         Nonproduction KMS key, SSM R2 token\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 tokens, Pulumi production stack, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bpandoks-dev%b         Nonproduction KMS key, SSM R2 token, Pulumi dev stack\n" "${GREEN}" "${NORMAL}" >&2
   printf "  %bdevice-login%b        Root CA key (prod SSM) and cert (Pulumi.dev.yaml)\n\n" "${GREEN}" "${NORMAL}" >&2
 
   exit "${1:-0}"
@@ -134,6 +134,25 @@ store_token_parameter() {
   rm -f "${store_token_parameter_file}"
 }
 
+ensure_pulumi_stack() {
+  ensure_pulumi_stack_name=$1
+  ensure_pulumi_stack_kms_alias=$2
+  ensure_pulumi_stack_region=$3
+
+  ensure_pulumi_stack_list=$(pulumi stack ls --json) \
+    || die "Could not list Pulumi stacks"
+  if printf '%s\n' "${ensure_pulumi_stack_list}" \
+    | jq -e --arg name "${ensure_pulumi_stack_name}" 'any(.[]; .name == $name)' > /dev/null; then
+    print_ok "Pulumi stack ${ensure_pulumi_stack_name}"
+  else
+    pulumi stack init "${ensure_pulumi_stack_name}" \
+      --no-select \
+      --secrets-provider "awskms://alias/${ensure_pulumi_stack_kms_alias}?region=${ensure_pulumi_stack_region}" \
+      || die "Could not initialize Pulumi stack ${ensure_pulumi_stack_name}"
+    print_added "Pulumi stack ${ensure_pulumi_stack_name}"
+  fi
+}
+
 ensure_github_oidc_provider() {
   ensure_github_oidc_provider_count=$(aws iam list-open-id-connect-providers --query "length(OpenIDConnectProviderList[?ends_with(Arn, '${GITHUB_OIDC_HOST}')])" --output json)
   if [ "${ensure_github_oidc_provider_count}" -gt 0 ]; then
@@ -232,6 +251,7 @@ bootstrap_prod() {
   ensure_kms_alias "${KMS_PRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "Pulumi secrets for the production stack"
   ensure_r2_token_parameter "${SSM_READ_WRITE_NAME}" "${KMS_PRODUCTION_ALIAS}" "Pulumi (prod)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
   ensure_r2_token_parameter "${SSM_READ_ONLY_NAME}" "${KMS_PRODUCTION_ALIAS}" "Argo CD" "Object Read only" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
+  ensure_pulumi_stack production "${KMS_PRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}"
   ensure_github_oidc_provider
   ensure_github_role "${bootstrap_prod_aws_account_id}" "${bootstrap_prod_repo}"
 }
@@ -245,6 +265,7 @@ bootstrap_dev() {
   verify_aws_account dev
   ensure_kms_alias "${KMS_NONPRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "Pulumi secrets for non-production stacks"
   ensure_r2_token_parameter "${SSM_READ_WRITE_NAME}" "${KMS_NONPRODUCTION_ALIAS}" "Pulumi (dev)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
+  ensure_pulumi_stack dev "${KMS_NONPRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}"
 }
 
 main() {
@@ -269,7 +290,7 @@ main() {
   bootstrap_dev
 
   print_section "Device Login"
-  ensure_device_login_ca "${KMS_PRODUCTION_ALIAS}" "${KMS_NONPRODUCTION_ALIAS}"
+  ensure_device_login_ca "${KMS_PRODUCTION_ALIAS}"
 
   print_footer "Bootstrap complete"
 }

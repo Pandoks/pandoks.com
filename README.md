@@ -139,13 +139,17 @@ pnpm bootstrap
   - KMS key `alias/pulumi-production`
   - SSM R2 tokens (`/pulumi/r2-state-credentials`, `/pulumi/r2-state-read-credentials`) and
     device-login CA key (`/device-login/ca-key`, ML-DSA-65 seed)
+  - Pulumi `production` stack (initialized if missing)
   - GitHub OIDC provider, `PandoksGithubActions` CI role, and repo vars (`AWS_ROLE_ARN`,
     `AWS_REGION`)
 - **`pandoks-dev`** (non-production)
   - KMS key `alias/pulumi-nonproduction`
   - SSM R2 token (`/pulumi/r2-state-credentials`)
+  - Pulumi `dev` stack (initialized if missing)
 - **Repo**
   - `DeviceLoginCaCertificate` in `Pulumi.dev.yaml`
+  - `secretsprovider` and `encryptedkey` in `Pulumi.<stack>.yaml`, when `production` or `dev` is
+    initialized without them
 
 <details>
 <summary><strong>AWS Organizations &amp; IAM Identity Center (SSO) setup</strong></summary>
