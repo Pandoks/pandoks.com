@@ -13,15 +13,25 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/prompt.sh"
 . "${REPO_ROOT}/scripts/lib/ui.sh"
 . "${REPO_ROOT}/scripts/lib/aws.sh"
+. "${REPO_ROOT}/scripts/lib/device.sh"
 
 readonly KMS_PRODUCTION_ALIAS='pulumi-production'
 readonly KMS_NONPRODUCTION_ALIAS='pulumi-nonproduction'
+readonly SSM_READ_WRITE_NAME='/pulumi/r2-state-credentials'
 readonly SSM_READ_ONLY_NAME='/pulumi/r2-state-read-credentials'
 readonly GITHUB_OIDC_HOST='token.actions.githubusercontent.com'
 readonly CI_ROLE_NAME='PandoksGithubActions'
 
 usage() {
-  printf "Usage: %s\n\nAdmin-only one-time bootstrap for both AWS member accounts:\n  - pandoks-production: R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n  - pandoks-dev: nonproduction KMS key, SSM R2 token\n  - local ~/.aws/config profile for Pulumi state\n" "$0"
+  printf "%bUsage:%b %s\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
+  printf "Admin-only one-time bootstrap for both AWS member accounts.\n\n" >&2
+
+  printf "%bProvisions:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 tokens, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bpandoks-dev%b         Nonproduction KMS key, SSM R2 token\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bdevice-login%b        Root CA key (prod SSM) and cert (Pulumi.dev.yaml)\n\n" "${GREEN}" "${NORMAL}" >&2
+
+  exit "${1:-0}"
 }
 
 ensure_github_login() {
@@ -196,6 +206,7 @@ ensure_github_variable() {
 
 cleanup_on_exit() {
   cleanup_device_login
+  remove_device_login_temp_dir
   if [ -n "${store_token_parameter_file:-}" ]; then
     rm -f "${store_token_parameter_file}"
   fi
@@ -209,7 +220,6 @@ bootstrap_prod() {
   export AWS_PROFILE
 
   print_section "Production (pandoks-production)"
-  ensure_aws_sso_profile "${AWS_PROFILE}" production
   ensure_aws_login
   verify_aws_account production
   ensure_github_login
@@ -220,7 +230,7 @@ bootstrap_prod() {
   ensure_cloudflare_login "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
   ensure_r2_bucket "${PULUMI_BUCKET}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
   ensure_kms_alias "${KMS_PRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "Pulumi secrets for the production stack"
-  ensure_r2_token_parameter "${PULUMI_SSM_READ_WRITE_NAME}" "${KMS_PRODUCTION_ALIAS}" "Pulumi (prod)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
+  ensure_r2_token_parameter "${SSM_READ_WRITE_NAME}" "${KMS_PRODUCTION_ALIAS}" "Pulumi (prod)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
   ensure_r2_token_parameter "${SSM_READ_ONLY_NAME}" "${KMS_PRODUCTION_ALIAS}" "Argo CD" "Object Read only" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
   ensure_github_oidc_provider
   ensure_github_role "${bootstrap_prod_aws_account_id}" "${bootstrap_prod_repo}"
@@ -231,11 +241,10 @@ bootstrap_dev() {
   export AWS_PROFILE
 
   print_section "Non-production (pandoks-dev)"
-  ensure_aws_sso_profile "${AWS_PROFILE}" dev
   ensure_aws_login
   verify_aws_account dev
   ensure_kms_alias "${KMS_NONPRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "Pulumi secrets for non-production stacks"
-  ensure_r2_token_parameter "${PULUMI_SSM_READ_WRITE_NAME}" "${KMS_NONPRODUCTION_ALIAS}" "Pulumi (dev)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
+  ensure_r2_token_parameter "${SSM_READ_WRITE_NAME}" "${KMS_NONPRODUCTION_ALIAS}" "Pulumi (dev)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
 }
 
 main() {
@@ -243,7 +252,6 @@ main() {
     '') ;;
     -h | --help)
       usage
-      exit 0
       ;;
     *)
       die "Unknown argument: $1"
@@ -251,7 +259,7 @@ main() {
   esac
 
   trap 'cleanup_on_exit' EXIT
-  trap 'exit 130' INT TERM
+  trap 'exit 130' HUP INT TERM
   cd "${REPO_ROOT}"
 
   read_pulumi_config
@@ -260,8 +268,8 @@ main() {
   bootstrap_prod
   bootstrap_dev
 
-  print_section "Local Profile"
-  ensure_pulumi_state_profile "${PULUMI_AWS_REGION}"
+  print_section "Device Login"
+  ensure_device_login_ca "${KMS_PRODUCTION_ALIAS}" "${KMS_NONPRODUCTION_ALIAS}"
 
   print_footer "Bootstrap complete"
 }

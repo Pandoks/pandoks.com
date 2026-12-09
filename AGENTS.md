@@ -44,7 +44,8 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    process runs from this checkout; otherwise tell me. `pulumi preview` changes nothing, but
    `pulumi up` on `dev` with zero nodes deletes Tailscale devices tagged for `dev`. Run `pulumi up`,
    `refresh`, `destroy`, or `stack init` only when I ask. If AWS credentials are missing or expired,
-   ask me to run `pnpm sso`.
+   ask me to run `pnpm sso` (on device-login hosts: `./scripts/setup.sh --device [<device-name>]` to
+   renew the cert, or `pnpm sso --profile pandoks-production` for prod).
 3. **Editing my checkout from an experiment.** Use absolute paths in experiment copies;
    `mise exec -C <dir>` runs inside `<dir>`, so never point it at my checkout. Leave my staged and
    unstaged changes alone.
@@ -52,11 +53,12 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    `pnpm cluster k3d up` does, so save `kubectl config current-context` first and switch back.
    Target k3d with `kubectl --context k3d-local-cluster` and
    `printf 'y\n' | mise exec -- pnpm cluster deploy local --kubeconfig "$(mise exec -- k3d kubeconfig write local-cluster)"`.
-5. **Leaking secrets.** `--show-secrets` output, `pulumi config get` of a secret, SSM `/pulumi/`
-   values, and `pnpm cluster deploy --dry-run` output are real credentials: never print, commit, or
-   paste them, and inspect manifests with `kustomize build`. New secrets go in `infra/secrets.ts`; a
-   missing value fails every preview and deploy of its stack, so set yours with
-   `pulumi config set --secret --raw --stack <stack> <Name> < <file>` and ask me for production's.
+5. **Leaking secrets.** `--show-secrets` output, `pulumi config get` of a secret, SSM `/pulumi/` and
+   `/device-login/` values, and `pnpm cluster deploy --dry-run` output are real credentials: never
+   print, commit, or paste them, and inspect manifests with `kustomize build`. New secrets go in
+   `infra/secrets.ts`; a missing value fails every preview and deploy of its stack, so set yours
+   with `pulumi config set --secret --raw --stack <stack> <Name> < <file>` and ask me for
+   production's.
 
 ## How changes ship
 
@@ -90,9 +92,10 @@ system-wide. Agent shells usually don't activate mise, so `pnpm` is missing and 
 are unpinned globals; run repo commands, `kubectl` included, as `mise exec -- <cmd>` from inside the
 checkout.
 
-- `./scripts/setup.sh` installs tools/deps, signs into `pandoks-dev` SSO, and adds the Pulumi state
-  profile; `pnpm bootstrap` (mine to run) creates both accounts' KMS keys, SSM R2 tokens, the R2
-  state bucket, and the prod CI role.
+- `./scripts/setup.sh` sets up tools/deps and AWS login (`.aws/config` via `mise`;
+  `--device [<name>]` enrolls/renews a dev host in `~/.pandoks/device-login/`, updates
+  `Pulumi.dev.yaml`, runs a targeted `pulumi up --stack dev`, and logs out of SSO); `pnpm bootstrap`
+  (mine to run) creates KMS keys, SSM R2 tokens, R2 bucket, prod CI role, and the device-login CA.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
