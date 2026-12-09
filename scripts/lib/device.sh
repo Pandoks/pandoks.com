@@ -160,10 +160,10 @@ EOF
 
 read_device_login_outputs() {
   read_device_login_outputs_json=$(pulumi stack output --stack dev --json) \
-    || die "Could not read Pulumi dev stack outputs; run 'pnpm bootstrap' and 'pulumi up --stack dev' first"
+    || die "Could not read Pulumi dev stack outputs; run './scripts/bootstrap.sh' and 'pulumi up --stack dev' first"
   if ! printf '%s\n' "${read_device_login_outputs_json}" \
     | jq -e '[.DeviceLoginTrustAnchorArn, .DeviceLoginProfileArn, .DeviceLoginRoleArn] | all(type == "string" and test("\\Aarn:aws:[A-Za-z0-9:/_.-]+\\z"))' > /dev/null; then
-    die "Missing or invalid DeviceLogin* ARN outputs on Pulumi dev stack; run 'pnpm bootstrap' and 'pulumi up --stack dev' first"
+    die "Missing or invalid DeviceLogin* ARN outputs on Pulumi dev stack; run './scripts/bootstrap.sh' and 'pulumi up --stack dev' first"
   fi
   printf '%s\n' "${read_device_login_outputs_json}"
 }
@@ -245,7 +245,7 @@ ensure_device_certificate() {
   DEVICE_LOGIN_TEMP_DIR=$(mktemp -d "${DEVICE_LOGIN_DIR}/.tmp.XXXXXX")
 
   pulumi config get --stack dev DeviceLoginCaCertificate > "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" \
-    || die "Missing DeviceLoginCaCertificate in Pulumi.dev.yaml; run 'pnpm bootstrap' first"
+    || die "Missing DeviceLoginCaCertificate in Pulumi.dev.yaml; run './scripts/bootstrap.sh' first"
 
   if [ -f "${ensure_device_certificate_certificate}" ] \
     && [ -f "${ensure_device_certificate_key}" ] \
@@ -278,7 +278,7 @@ ensure_device_certificate() {
     --with-decryption \
     --query Parameter.Value \
     --output text) \
-    || die "Could not read ${SSM_DEVICE_LOGIN_CA_KEY_NAME} from pandoks-production SSM (run 'pnpm bootstrap' first)"
+    || die "Could not read ${SSM_DEVICE_LOGIN_CA_KEY_NAME} from pandoks-production SSM (run './scripts/bootstrap.sh' first)"
 
   cat > "${DEVICE_LOGIN_TEMP_DIR}/device.cnf" << 'EOF'
 [req]

@@ -94,9 +94,9 @@ checkout.
 
 - `./scripts/setup.sh` sets up tools/deps and AWS login (`.aws/config` via `mise`;
   `--device [<name>]` enrolls/renews a dev host in `~/.pandoks/device-login/`, updates
-  `Pulumi.dev.yaml`, runs a targeted `pulumi up --stack dev`, and logs out of SSO); `pnpm bootstrap`
-  (mine to run) creates KMS keys, SSM R2 tokens, R2 bucket, prod CI role, missing `production`/`dev`
-  stacks, and the device-login CA.
+  `Pulumi.dev.yaml`, runs a targeted `pulumi up --stack dev`, and logs out of SSO);
+  `./scripts/bootstrap.sh` (mine to run) creates KMS keys, SSM R2 tokens, R2 bucket, prod CI role,
+  missing `production`/`dev` stacks, and the device-login CA.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
@@ -222,7 +222,7 @@ that can't happen, or for compatibility code for old data or deploy order during
 
 - A new way to change production outside the `main` deploy, such as production commands added to
   scripts or workflows, weakened `protect` or `retain`, or stage checks that confuse production with
-  other stages. The existing `deploy-infra.yaml` dispatch, `pnpm bootstrap`, and
+  other stages. The existing `deploy-infra.yaml` dispatch, `./scripts/bootstrap.sh`, and
   `pnpm cluster deploy prod` recovery paths are intended; new callers of them aren't, except local
   `--dry-run` previews, tests that stub Pulumi and `kubectl`, and Argo Applications in the `prod`
   overlay that render `main`. Safe path: `isProduction` in `infra/` and the `prod` overlay in

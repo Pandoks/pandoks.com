@@ -128,15 +128,13 @@ AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Na
 
 ## Bootstrap
 
-**Admin-only** new-org setup (idempotent; existing orgs use `./scripts/setup.sh`, always-on hosts
-use [`./scripts/setup.sh --device`](#device-login)). Complete **Initial AWS Setup** below first:
+**Admin-only** new-org setup (idempotent; needs OpenSSL 3.5+; existing orgs use
+`./scripts/setup.sh`, always-on hosts use [`./scripts/setup.sh --device`](#device-login)). Complete
+**Initial AWS Setup** below first:
 
 ```sh
-# Tools (mise-activated shell or via `mise exec --`; needs OpenSSL 3.5+)
-mise trust && mise install && pnpm install
-
-# Interactive: AWS SSO (prod then dev), GitHub, Cloudflare, and 3 R2 API tokens
-pnpm bootstrap
+# Installs tools & deps; interactive (AWS SSO prod then dev, GitHub, Cloudflare, 3 R2 API tokens)
+./scripts/bootstrap.sh
 
 # Set every secret in infra/secrets.ts on both stacks (missing any fails preview/deploy)
 pulumi config set --secret --stack dev <Name>
@@ -146,7 +144,7 @@ AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Na
 pulumi up --stack dev
 ```
 
-`pnpm bootstrap` provisions:
+`./scripts/bootstrap.sh` provisions:
 
 - **`pandoks-production`** (production)
   - Cloudflare R2 state bucket (`pandoks-pulumi-state`)
@@ -217,7 +215,7 @@ v1.8.0+, admin SSO on `pandoks-production`.
 
 ```sh
 # 1. Admin, once: create CA, commit Pulumi.dev.yaml, deploy dev
-pnpm bootstrap
+./scripts/bootstrap.sh
 pulumi up --stack dev
 
 # 2. Target host: enroll, then commit Pulumi.dev.yaml
@@ -245,7 +243,7 @@ pulumi up --stack dev
   ```
 
 - **Rotate leaked CA:** Disable anchor, delete SSM `/device-login/ca-key` (`pandoks-production`),
-  `pulumi config rm --stack dev DeviceLoginCaCertificate`, rerun `pnpm bootstrap`, PR,
+  `pulumi config rm --stack dev DeviceLoginCaCertificate`, rerun `./scripts/bootstrap.sh`, PR,
   `pulumi up --refresh --stack dev`, then rerun `./scripts/setup.sh --device` per host (and rotate
   dev `/pulumi/r2-state-credentials` if using `AdministratorAccess`).
 

@@ -12,6 +12,7 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/log.sh"
 . "${REPO_ROOT}/scripts/lib/prompt.sh"
 . "${REPO_ROOT}/scripts/lib/ui.sh"
+. "${REPO_ROOT}/scripts/lib/tools.sh"
 . "${REPO_ROOT}/scripts/lib/aws.sh"
 . "${REPO_ROOT}/scripts/lib/device.sh"
 
@@ -24,7 +25,7 @@ readonly CI_ROLE_NAME='PandoksGithubActions'
 
 usage() {
   printf "%bUsage:%b %s\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
-  printf "Admin-only one-time bootstrap for both AWS member accounts.\n\n" >&2
+  printf "Admin-only one-time bootstrap: sets up mise tools, pnpm deps, and both AWS member accounts.\n\n" >&2
 
   printf "%bProvisions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 tokens, Pulumi production stack, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
@@ -226,9 +227,11 @@ ensure_github_variable() {
 cleanup_on_exit() {
   cleanup_device_login
   remove_device_login_temp_dir
-  if [ -n "${store_token_parameter_file:-}" ]; then
-    rm -f "${store_token_parameter_file}"
-  fi
+  for cleanup_on_exit_file in "${ensure_mise_tools_log:-}" "${ensure_pnpm_dependencies_log:-}" "${store_token_parameter_file:-}"; do
+    if [ -n "${cleanup_on_exit_file}" ]; then
+      rm -f "${cleanup_on_exit_file}"
+    fi
+  done
   if [ -t 0 ]; then
     stty echo
   fi
@@ -285,6 +288,10 @@ main() {
 
   read_pulumi_config
   print_banner "Pulumi Bootstrap" "${PULUMI_AWS_REGION} · ${PULUMI_BUCKET}"
+
+  print_section "Toolchain & Dependencies"
+  ensure_mise_tools
+  ensure_pnpm_dependencies
 
   bootstrap_prod
   bootstrap_dev
