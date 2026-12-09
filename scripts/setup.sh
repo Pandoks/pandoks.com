@@ -98,13 +98,13 @@ cleanup_on_exit() {
 }
 
 main() {
-  main_device_login=0
+  main_device_login=false
   main_device_name=''
 
   while [ $# -gt 0 ]; do
     case "$1" in
       --device)
-        main_device_login=1
+        main_device_login=true
         if [ $# -ge 2 ]; then
           case "$2" in
             -*)
@@ -146,17 +146,17 @@ main() {
       die "AWS_PROFILE is '${AWS_PROFILE}'; unset it or switch to a dev/device profile to run setup"
       ;;
   esac
-  if [ "${main_device_login}" -eq 1 ]; then
+  if [ "${main_device_login}" = true ]; then
     umask 077
     command -v aws_signing_helper > /dev/null 2>&1 \
       || die "aws_signing_helper v1.8.0+ is not on PATH: https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html"
     if [ "${AWS_PROFILE:-pandoks-dev}" = 'pandoks-dev' ]; then
-      DEVICE_LOGIN_SSO_USED=1
+      DEVICE_LOGIN_SSO_USED=true
       ensure_aws_login
     elif aws sts get-caller-identity > /dev/null 2>&1; then
       print_ok "AWS login"
     else
-      DEVICE_LOGIN_SSO_USED=1
+      DEVICE_LOGIN_SSO_USED=true
       AWS_PROFILE='pandoks-dev'
       export AWS_PROFILE
       ensure_aws_login
