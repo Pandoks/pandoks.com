@@ -140,7 +140,7 @@ always-on hosts use [`./scripts/setup.sh --device`](#device-login)). New orgs: c
 pulumi config set --secret --stack dev <Name>
 AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
 
-# PR & merge config + Pulumi.{production,dev}.yaml (main deploys production), then deploy dev
+# PR & merge .aws/config, Pulumi.yaml & Pulumi.{production,dev}.yaml (main deploys production), then deploy dev
 pulumi up --stack dev
 ```
 
@@ -183,12 +183,13 @@ pulumi up --stack dev
    member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each). Also
    required: a Cloudflare account with R2 and the `pandoks.com` zone, plus GitHub repo admin.
 2. Enable **IAM Identity Center** in `us-west-1`, create the `AdministratorAccess` permission set
-   (plus `ReadOnlyAccess` if needed), and assign your SSO user `AdministratorAccess` on **both**
-   accounts.
+   (plus `ReadOnlyAccess` if needed), create your SSO user (**Users → Add user**), and assign it
+   `AdministratorAccess` on **both** accounts.
 3. Update `.aws/config` (`sso_start_url`, both account IDs), `Pulumi.yaml` (`backend.url` bucket &
    Cloudflare account ID), and `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`). Delete the
-   previous org's `secretsprovider`, `encryptedkey`, and `secure:` values from both stack files
-   (otherwise stack init fails trying to decrypt the old key), then run [Bootstrap](#bootstrap).
+   previous org's `secretsprovider`, `encryptedkey`, and every key with a `secure:` value from both
+   stack files (otherwise stack init fails trying to decrypt the old key), then run
+   [Bootstrap](#bootstrap).
 
 #### 2. Add a Developer (SSO user)
 
