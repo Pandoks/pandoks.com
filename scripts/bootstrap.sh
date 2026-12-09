@@ -47,11 +47,11 @@ ensure_github_login() {
 ensure_cloudflare_login() {
   ensure_cloudflare_login_account_id=$1
 
-  if ensure_cloudflare_login_whoami=$(wrangler whoami --json 2> /dev/null); then
+  if ensure_cloudflare_login_whoami=$(pnpm exec wrangler whoami --json 2> /dev/null); then
     print_ok "Cloudflare login"
   else
-    run_device_login "Cloudflare" wrangler login --device --browser=false
-    ensure_cloudflare_login_whoami=$(wrangler whoami --json)
+    run_device_login "Cloudflare" pnpm exec wrangler login --device --browser=false
+    ensure_cloudflare_login_whoami=$(pnpm exec wrangler whoami --json)
     print_added "Cloudflare login"
   fi
 
@@ -66,11 +66,11 @@ ensure_r2_bucket() {
 
   # NOTE: wrangler asks which account to use when several are logged in, so every call names one
   # TODO: lists only 20 buckets: https://github.com/cloudflare/workers-sdk/issues/15103
-  ensure_r2_bucket_list=$(CLOUDFLARE_ACCOUNT_ID="${ensure_r2_bucket_account_id}" wrangler r2 bucket list)
+  ensure_r2_bucket_list=$(CLOUDFLARE_ACCOUNT_ID="${ensure_r2_bucket_account_id}" pnpm exec wrangler r2 bucket list)
   if printf '%s\n' "${ensure_r2_bucket_list}" | grep "^name: *${ensure_r2_bucket_name}\$" > /dev/null; then
     print_ok "R2 bucket ${ensure_r2_bucket_name}"
   else
-    CLOUDFLARE_ACCOUNT_ID="${ensure_r2_bucket_account_id}" wrangler r2 bucket create "${ensure_r2_bucket_name}"
+    CLOUDFLARE_ACCOUNT_ID="${ensure_r2_bucket_account_id}" pnpm exec wrangler r2 bucket create "${ensure_r2_bucket_name}"
     print_added "R2 bucket ${ensure_r2_bucket_name}"
   fi
 }
