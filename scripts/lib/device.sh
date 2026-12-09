@@ -86,16 +86,6 @@ prompt_device_name() {
 
 ensure_device_login_ca() {
   ensure_device_login_ca_prod_kms_alias=$1
-  ensure_device_login_ca_nonprod_kms_alias=$2
-
-  ensure_device_login_ca_stacks=$(pulumi stack ls --json) \
-    || die "Could not list Pulumi stacks"
-  if ! printf '%s\n' "${ensure_device_login_ca_stacks}" | jq -e 'any(.[]; .name == "dev")' > /dev/null; then
-    printf "%b│%b  %bPulumi dev stack not initialized yet; run:%b\n" "${DIM}" "${NORMAL}" "${YELLOW}" "${NORMAL}"
-    printf "%b│%b  %bpulumi stack init dev --no-select --secrets-provider \"awskms://alias/%s?region=%s\"%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${ensure_device_login_ca_nonprod_kms_alias}" "${PULUMI_AWS_REGION}" "${NORMAL}"
-    printf "%b│%b  %bpnpm bootstrap%b\n" "${DIM}" "${NORMAL}" "${CYAN}" "${NORMAL}"
-    return 0
-  fi
 
   # NOTE: describe instead of get-parameter --with-decryption, so checking never reads the CA key
   ensure_device_login_ca_ssm_count=$(aws ssm describe-parameters \

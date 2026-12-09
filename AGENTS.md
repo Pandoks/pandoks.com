@@ -97,8 +97,8 @@ checkout.
   `Pulumi.dev.yaml` and runs a targeted `pulumi up --stack dev` — hazard 2: runs the full dev
   program and rewrites stack outputs — before writing
   `~/.pandoks/device-login/{credentials,profile}` and signing out of SSO); `pnpm bootstrap` (mine to
-  run) creates both accounts' KMS keys, SSM R2 tokens, R2 bucket, prod CI role, and device-login CA
-  key in `pandoks-production` SSM / dev config.
+  run) creates both accounts' KMS keys, SSM R2 tokens, R2 bucket, prod CI role, missing
+  `production`/`dev` stacks, and device-login CA key in `pandoks-production` SSM / dev config.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
