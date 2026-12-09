@@ -48,14 +48,12 @@ AWS_SHARED_CREDENTIALS_FILE = """
   {{ env.HOME }}/.pandoks/device-login/credentials
 {%- endif -%}
 """
-# default local profile (non-production); CI deploys production via OIDC
+# default to non-production; CI jobs opt into pandoks-production via env
 AWS_PROFILE = """
 {%- set_global profile = '' -%}
-{%- if env.GITHUB_ACTIONS -%}
-  {%- set_global profile = 'pandoks-production' -%}
-{%- elif env.AWS_PROFILE and env.AWS_PROFILE != 'pandoks-production' -%}
+{%- if env.AWS_PROFILE and (env.GITHUB_ACTIONS or env.AWS_PROFILE != 'pandoks-production') -%}
   {%- set_global profile = env.AWS_PROFILE -%}
-{%- elif (env.HOME ~ '/.pandoks/device-login/profile') is file -%}
+{%- elif not env.GITHUB_ACTIONS and (env.HOME ~ '/.pandoks/device-login/profile') is file -%}
   {%- set_global profile = read_file(path=env.HOME ~ '/.pandoks/device-login/profile') | trim -%}
 {%- endif -%}
 {{- profile or 'pandoks-dev' -}}
