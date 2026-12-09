@@ -1,0 +1,37 @@
+import { AllowanceExhaustedError, UnsupportedAudioError, type SpeechModel } from './speech-model';
+
+export function nova3(ai: Ai): SpeechModel {
+  return {
+    neuronsPerAudioMinute: 472.73,
+    async transcribe(audio, keyterms) {
+      const maxKeyterms = 50;
+      const keyterm = keyterms.slice(-maxKeyterms).join(', ');
+
+      let output: Ai_Cf_Deepgram_Nova_3_Output;
+      try {
+        output = await ai.run('@cf/deepgram/nova-3', {
+          audio,
+          smart_format: true,
+          ...(keyterm ? { keyterm } : {})
+        });
+      } catch (error) {
+        if (error instanceof Error) {
+          if (error.message.includes('corrupt or unsupported data')) {
+            throw new UnsupportedAudioError(error.message, { cause: error });
+          }
+          if (/^(3036:|4006:.*daily free allocation)/.test(error.message)) {
+            throw new AllowanceExhaustedError(error.message, { cause: error });
+          }
+        }
+        throw error;
+      }
+
+      const alternative = output.results?.channels?.[0]?.alternatives?.[0];
+      const transcript = alternative?.transcript ?? '';
+      // NOTE: Workers AI Nova-3 omits a top-level duration field.
+      const durationSeconds = alternative?.words?.at(-1)?.end ?? 0;
+
+      return { transcript, durationSeconds };
+    }
+  };
+}

@@ -73,3 +73,5 @@ config:
     secure: v1:5+lbxfegwXR8eTc+:x9ZKtOswO/P51JmhxYzQ3j780rDT+tIf0orRMfwG0AaVoxujdg8bscfZ4M7W+JPStxftapgUhXjUDgk1uc4fyCro
   pandoks.com:MichellePhoneNumber:
     secure: v1:LYMfTH8XpmbhnLsJ:kgb44UhL42TNtuRM9kikkCQQkZ98b/pED+2n1w==
+  pandoks.com:TranscribeAuthToken:
+    secure: v1:Hj6TlGJDF0cOihWU:7Pe+0Gf7exifpP1F1XrzqFZHyfKuvSqzH7R5ui6JWBgq5xunCZ2Dto8viHf4138RP5AMvNXq2L7c95Nu8PSFfbIU/ul5Qr8D7ctm3gE1n+M=

@@ -73,3 +73,5 @@ config:
     secure: v1:8DbYHaZlX0YbM9oK:yY1P1xLrAcBpLbI9JalF4+aww9nPm/A7KrWB9f0bqQxOimale5RQAcbCeZbYWmZ/wQ4=
   pandoks.com:TwilioPhoneNumber:
     secure: v1:Xt9iwEfusAdcua/2:HPckK1zpBLB4IN/JWDVwaTBvmRmTqEvdkj4WRw==
+  pandoks.com:TranscribeAuthToken:
+    secure: v1:zkvbESKmbgmlxfmR:RoQmENE/Tza+MbqTgQs8w91XDukA79e/A/phoxtTXDm5SpeBdnaTqGde5IDsQV/qvuG6l51TtgDvFu8hpXmkMwMxDcQbNhEuGYrXhJ8rFcw=
