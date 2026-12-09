@@ -49,6 +49,8 @@
 [mise](https://mise.jdx.dev/installing-mise.html), [Docker](https://docs.docker.com/get-docker/),
 and _(cloud clusters only)_ [Tailscale](https://tailscale.com/download).
 
+For an already-bootstrapped org (new org: start at [Bootstrap](#bootstrap)):
+
 ```sh
 ./scripts/setup.sh
 ```
@@ -126,13 +128,25 @@ AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Na
 
 ## Bootstrap
 
-**Admin-only** one-time setup for the production (`pandoks-production`) and non-production
-(`pandoks-dev`) AWS accounts (idempotent — rerun anytime; developers use `./scripts/setup.sh`,
-always-on hosts use [`./scripts/setup.sh --device`](#device-login)):
+**Admin-only** new-org setup (idempotent; existing orgs use `./scripts/setup.sh`, always-on hosts
+use [`./scripts/setup.sh --device`](#device-login)). Complete **Initial AWS Setup** below first:
 
 ```sh
+# Tools (mise-activated shell or via `mise exec --`; needs OpenSSL 3.5+)
+mise trust && mise install && pnpm install
+
+# Interactive: AWS SSO (prod then dev), GitHub, Cloudflare, and 3 R2 API tokens
 pnpm bootstrap
+
+# Set every secret in infra/secrets.ts on both stacks (missing any fails preview/deploy)
+pulumi config set --secret --stack dev <Name>
+AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
+
+# PR & merge config + Pulumi.{production,dev}.yaml (main deploys production), then deploy dev
+pulumi up --stack dev
 ```
+
+`pnpm bootstrap` provisions:
 
 - **`pandoks-production`** (production)
   - Cloudflare R2 state bucket (`pandoks-pulumi-state`)
@@ -168,11 +182,14 @@ pnpm bootstrap
 #### 1. Initial AWS Setup (once)
 
 1. Create an AWS **management account**, open **AWS Organizations → AWS accounts**, and create two
-   member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each).
-2. Enable **IAM Identity Center** in `us-west-1` and create the `AdministratorAccess` permission set
-   (plus `ReadOnlyAccess` if needed).
-3. Put each member account's 12-digit ID in `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`)
-   and `.aws/config`, then run `pnpm bootstrap`.
+   member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each). Also
+   required: a Cloudflare account with R2 and GitHub repo admin.
+2. Enable **IAM Identity Center** in `us-west-1`, create the `AdministratorAccess` permission set
+   (plus `ReadOnlyAccess` if needed), and assign your SSO user `AdministratorAccess` on **both**
+   accounts.
+3. Update `.aws/config` (`sso_start_url`, `sso_region` if different, both account IDs),
+   `Pulumi.yaml` (`backend.url` bucket & Cloudflare account ID), and `Pulumi.{production,dev}.yaml`
+   (`aws:allowedAccountIds`), then run [Bootstrap](#bootstrap) above.
 
 #### 2. Add a Developer (SSO user)
 
