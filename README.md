@@ -188,7 +188,8 @@ pulumi up --stack dev
 3. Update `.aws/config` (`sso_start_url`, both account IDs), `Pulumi.yaml` (`backend.url` bucket &
    Cloudflare account ID), and `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`). Delete the
    previous org's `secretsprovider`, `encryptedkey`, and every key with a `secure:` value from both
-   stack files (otherwise stack init fails trying to decrypt the old key), then run
+   stack files, plus `DeviceLoginCaCertificate` from `Pulumi.dev.yaml` (otherwise stack init fails
+   trying to decrypt the old key and bootstrap rejects the old CA), then run
    [Bootstrap](#bootstrap).
 
 #### 2. Add a Developer (SSO user)
