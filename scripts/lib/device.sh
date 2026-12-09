@@ -117,7 +117,7 @@ ensure_device_login_ca() {
   DEVICE_LOGIN_TEMP_DIR=$(umask 077 && mktemp -d)
 
   # NOTE: explicit -config avoids OpenSSL 4 failing when its default openssl.cnf is absent
-  # NOTE: seed-only ML-DSA-65 is 128 bytes so the CA key fits in standard 4 KB SSM parameters
+  #       seed-only ML-DSA-65 is 128 bytes so the CA key fits in standard 4 KB SSM parameters
   (
     umask 077
     cat > "${DEVICE_LOGIN_TEMP_DIR}/ca.cnf" << 'EOF'
@@ -129,7 +129,10 @@ basicConstraints = critical, CA:TRUE
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
 EOF
-    run_openssl genpkey -algorithm ML-DSA-65 -provparam ml-dsa.output_formats=seed-only -out "${DEVICE_LOGIN_TEMP_DIR}/ca.key"
+    run_openssl genpkey \
+      -algorithm ML-DSA-65 \
+      -provparam ml-dsa.output_formats=seed-only \
+      -out "${DEVICE_LOGIN_TEMP_DIR}/ca.key"
     run_openssl req -new -x509 \
       -key "${DEVICE_LOGIN_TEMP_DIR}/ca.key" \
       -days 3650 \
@@ -246,11 +249,16 @@ ensure_device_certificate() {
 
   if [ -f "${ensure_device_certificate_certificate}" ] \
     && [ -f "${ensure_device_certificate_key}" ] \
-    && openssl verify -trusted "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" "${ensure_device_certificate_certificate}" > /dev/null 2>&1 \
-    && [ "$(openssl x509 -noout -subject -nameopt RFC2253 -in "${ensure_device_certificate_certificate}" 2> /dev/null | sed -n 's/^subject=[[:space:]]*//p')" = "CN=${ensure_device_certificate_name}" ]; then
-    remove_device_login_temp_dir
-    print_ok "Device certificate ${ensure_device_certificate_name} (${ensure_device_certificate_certificate})"
-    return 0
+    && openssl verify -trusted "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" "${ensure_device_certificate_certificate}" > /dev/null 2>&1; then
+    ensure_device_certificate_subject=$(
+      openssl x509 -noout -subject -nameopt RFC2253 -in "${ensure_device_certificate_certificate}" 2> /dev/null \
+        | sed -n 's/^subject=[[:space:]]*//p'
+    )
+    if [ "${ensure_device_certificate_subject}" = "CN=${ensure_device_certificate_name}" ]; then
+      remove_device_login_temp_dir
+      print_ok "Device certificate ${ensure_device_certificate_name} (${ensure_device_certificate_certificate})"
+      return 0
+    fi
   fi
 
   DEVICE_LOGIN_SSO_USED=true
@@ -309,14 +317,39 @@ ensure_device_login_profile() {
   ensure_device_login_profile_name=$1
   ensure_device_login_profile_outputs=$2
 
-  ensure_device_login_profile_trust_anchor_arn=$(printf '%s\n' "${ensure_device_login_profile_outputs}" | jq -r '.DeviceLoginTrustAnchorArn')
-  ensure_device_login_profile_profile_arn=$(printf '%s\n' "${ensure_device_login_profile_outputs}" | jq -r '.DeviceLoginProfileArn')
-  ensure_device_login_profile_role_arn=$(printf '%s\n' "${ensure_device_login_profile_outputs}" | jq -r '.DeviceLoginRoleArn')
+  ensure_device_login_profile_trust_anchor_arn=$(
+    printf '%s\n' "${ensure_device_login_profile_outputs}" \
+      | jq -r '.DeviceLoginTrustAnchorArn'
+  )
+  ensure_device_login_profile_profile_arn=$(
+    printf '%s\n' "${ensure_device_login_profile_outputs}" \
+      | jq -r '.DeviceLoginProfileArn'
+  )
+  ensure_device_login_profile_role_arn=$(
+    printf '%s\n' "${ensure_device_login_profile_outputs}" \
+      | jq -r '.DeviceLoginRoleArn'
+  )
 
-  ensure_device_login_profile_credential_process="aws_signing_helper credential-process --certificate \"${DEVICE_LOGIN_DIR}/${ensure_device_login_profile_name}.pem\" --private-key \"${DEVICE_LOGIN_DIR}/${ensure_device_login_profile_name}.key\" --trust-anchor-arn ${ensure_device_login_profile_trust_anchor_arn} --profile-arn ${ensure_device_login_profile_profile_arn} --role-arn ${ensure_device_login_profile_role_arn}"
+  ensure_device_login_profile_credential_process=$(
+    printf '%s' \
+      "aws_signing_helper credential-process" \
+      " --certificate \"${DEVICE_LOGIN_DIR}/${ensure_device_login_profile_name}.pem\"" \
+      " --private-key \"${DEVICE_LOGIN_DIR}/${ensure_device_login_profile_name}.key\"" \
+      " --trust-anchor-arn ${ensure_device_login_profile_trust_anchor_arn}" \
+      " --profile-arn ${ensure_device_login_profile_profile_arn}" \
+      " --role-arn ${ensure_device_login_profile_role_arn}"
+  )
 
-  ensure_device_login_profile_content=$(printf '[%s]\nregion = %s\ncredential_process = %s' "${ensure_device_login_profile_name}" "${PULUMI_AWS_REGION}" "${ensure_device_login_profile_credential_process}")
-  if [ -f "${AWS_SHARED_CREDENTIALS_FILE}" ] && [ "$(cat "${AWS_SHARED_CREDENTIALS_FILE}")" = "${ensure_device_login_profile_content}" ]; then
+  ensure_device_login_profile_content=$(
+    cat << EOF
+[${ensure_device_login_profile_name}]
+region = ${PULUMI_AWS_REGION}
+credential_process = ${ensure_device_login_profile_credential_process}
+EOF
+  )
+
+  if [ -f "${AWS_SHARED_CREDENTIALS_FILE}" ] \
+    && [ "$(cat "${AWS_SHARED_CREDENTIALS_FILE}")" = "${ensure_device_login_profile_content}" ]; then
     print_ok "AWS profile ${ensure_device_login_profile_name} (${AWS_SHARED_CREDENTIALS_FILE})"
   else
     printf '%s\n' "${ensure_device_login_profile_content}" > "${AWS_SHARED_CREDENTIALS_FILE}"
@@ -327,7 +360,8 @@ ensure_device_login_profile() {
 ensure_device_login_default_profile() {
   ensure_device_login_default_profile_name=$1
 
-  if [ -f "${DEVICE_LOGIN_PROFILE_FILE}" ] && [ "$(cat "${DEVICE_LOGIN_PROFILE_FILE}")" = "${ensure_device_login_default_profile_name}" ]; then
+  if [ -f "${DEVICE_LOGIN_PROFILE_FILE}" ] \
+    && [ "$(cat "${DEVICE_LOGIN_PROFILE_FILE}")" = "${ensure_device_login_default_profile_name}" ]; then
     print_ok "Default AWS profile ${ensure_device_login_default_profile_name} (${DEVICE_LOGIN_PROFILE_FILE})"
   else
     printf '%s\n' "${ensure_device_login_default_profile_name}" > "${DEVICE_LOGIN_PROFILE_FILE}"
