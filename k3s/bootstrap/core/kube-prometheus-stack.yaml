@@ -48,6 +48,11 @@ spec:
     kubeProxy:
       enabled: false
 
+    kubelet:
+      serviceMonitor:
+        tlsConfig:
+          insecureSkipVerify: false
+
     prometheus:
       prometheusSpec:
         serviceMonitorSelectorNilUsesHelmValues: false

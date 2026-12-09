@@ -63,7 +63,7 @@ write_files:
           iif "lo" accept comment "Loopback"
           iifname "tailscale0" accept comment "Tailscale interface"
           iifname "cni0" accept comment "K3s CNI bridge"
-          iifname "flannel.1" accept comment "K3s Flannel"
+          iifname "flannel-wg" accept comment "K3s Flannel"
           iifname "enp7s0" ip saddr ${PRIVATE_IP_RANGE} accept comment "Private network"
 
           udp dport 41641 accept comment "Tailscale"
@@ -103,7 +103,9 @@ runcmd:
           --node-ip="${NODE_IP}" \
           --advertise-address="${NODE_IP}" \
           --tls-san="${NODE_IP}" \
+          --flannel-backend=wireguard-native \
           --flannel-iface=enp7s0 \
+          --secrets-encryption \
           --etcd-expose-metrics \
           --etcd-s3 \
           --etcd-s3-endpoint="${S3_HOST}" \
@@ -171,7 +173,9 @@ runcmd:
           --node-ip="${NODE_IP}" \
           --advertise-address="${NODE_IP}" \
           --tls-san="${NODE_IP}" \
+          --flannel-backend=wireguard-native \
           --flannel-iface=enp7s0 \
+          --secrets-encryption \
           --etcd-expose-metrics \
           --etcd-s3 \
           --etcd-s3-endpoint="${S3_HOST}" \

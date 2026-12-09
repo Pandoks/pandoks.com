@@ -30,6 +30,10 @@ prometheus:
   asynchronous_metrics: true
   errors: true
 
+openSSL:
+  client:
+    extendedVerification: true
+
 # Unique identifier of this pod in the cluster
 macros:
   shard: ${SHARD_ID}
