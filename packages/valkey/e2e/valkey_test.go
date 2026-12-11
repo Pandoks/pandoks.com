@@ -531,20 +531,25 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 	})
 
 	Context("scaling masters without replicas", Ordered, func() {
-		var namespace string
+		var namespace, removedNodeID string
 
 		BeforeAll(func() {
 			namespace = installValkeyWithKeys(4, 0)
 		})
 
 		It("scales down to 3 masters with the pre-upgrade hook and keeps every key", func() {
+			nodeID, err := valkeyCli(namespace, "valkey-vk-3", "", "cluster", "myid")
+			Expect(err).NotTo(HaveOccurred())
+			removedNodeID = nodeID
 			upgradeValkey(namespace, map[string]string{"cluster.masters": "3"})
 			expectScaledCluster(namespace, 3, 0)
 		})
 
-		It("adds a master and rebalances slots onto it, keeping every key", func() {
+		It("adds a master under a new node ID and rebalances slots onto it, keeping every key", func() {
 			upgradeValkey(namespace, map[string]string{"cluster.masters": "4"})
 			expectScaledCluster(namespace, 4, 0)
+			// NOTE: peers ignore a removed node's ID for 60s, so a pod scaled back in rejoins under a new one
+			Expect(valkeyCli(namespace, "valkey-vk-3", "", "cluster", "myid")).NotTo(Equal(removedNodeID))
 		})
 	})
 
@@ -637,11 +642,9 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 			Eventually(expectReplicasSynced).WithArguments(namespace).Should(Succeed())
 		})
 
-		// TODO: pending until restarted nodes find their peers' new pod IPs: with every pod recreated at once, each node
-		// keeps gossiping to the old IPs in its nodes.conf, so cluster_state stays fail and writes get CLUSTERDOWN
-		PIt("serves writes again after every pod is deleted at once", func() {
+		It("serves writes again after every pod is deleted at once", func() {
 			e2e.MustRun("", "kubectl", "-n", namespace, "delete", "pods", "-l", "app=valkey-vk")
-			Eventually(expectHealthyCluster).WithArguments(namespace, 3, 1).WithTimeout(5 * time.Minute).Should(Succeed())
+			waitForHealthyCluster(namespace, 3, 1)
 			writeKeys(namespace)
 			expectKeysReadable(Default, namespace, "valkey-vk-0")
 			Eventually(expectReplicasSynced).WithArguments(namespace).Should(Succeed())
@@ -779,6 +782,24 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 			// NOTE: a replica logs in to its master only on connecting, so drop the link to use primaryauth
 			Expect(valkeyCliAs(namespace, masterPodName, "admin", newAdminPassword, "", "client", "kill", "type", "replica")).To(Equal("1\n"))
 			Eventually(replicaClientID).Should(And(Not(BeEmpty()), Not(Equal(originalReplicaClientID))))
+		})
+
+		It("logs no failed admin logins once the rotated password reaches the pods", func() {
+			for _, podName := range podNames(namespace) {
+				Eventually(e2e.Run).WithArguments("", "kubectl", "-n", namespace, "exec", podName, "-c", "valkey", "--", "cat", "/etc/valkey-admin/applied").
+					WithTimeout(3 * time.Minute).Should(Equal(newAdminPassword))
+				Expect(valkeyCliAs(namespace, podName, "admin", newAdminPassword, "", "acl", "log", "reset")).To(Equal("OK\n"), podName)
+			}
+			// NOTE: background admin checks in the pod poll every 5s, so 12s covers at least two rounds
+			Consistently(func(g Gomega) {
+				for _, podName := range podNames(namespace) {
+					aclLogJSON, err := valkeyCliAs(namespace, podName, "admin", newAdminPassword, "", "-3", "--json", "acl", "log")
+					g.Expect(err).NotTo(HaveOccurred(), podName)
+					var aclLogEntries []struct{ Reason, Username string }
+					g.Expect(json.Unmarshal([]byte(aclLogJSON), &aclLogEntries)).To(Succeed(), podName)
+					g.Expect(aclLogEntries).NotTo(ContainElement(struct{ Reason, Username string }{"auth", "admin"}), podName)
+				}
+			}).WithTimeout(12 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
 		})
 	})
 

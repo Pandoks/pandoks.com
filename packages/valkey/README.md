@@ -182,6 +182,12 @@ primary, so a primary whose replica is still resyncing then restarts empty. Use 
 shard's data must survive a restart with no such failover: the default `replicasPerMaster: 0`, fewer
 than 3 masters, or a crash or OOM kill.
 
+Nodes reach each other only at the IPs in their `nodes.conf`, so when every pod restarts at once on
+new IPs, like after a node outage or `kubectl delete pods`, no node reaches another. Every 5
+seconds, each pod's entrypoint looks up the hostname of each peer it sees failing and, if the IP
+changed and that node answers `CLUSTER MYID` with the same node ID, runs `CLUSTER MEET` on it, so
+the cluster re-forms on its own.
+
 For more information about the configuration options, visit
 [valkey.io/topics/configuration](https://valkey.io/topics/valkey.conf/).
 

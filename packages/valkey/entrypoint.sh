@@ -82,4 +82,32 @@ rdb-del-sync-files yes
 EOF
 fi
 
+# NOTE: the cluster bus dials only IPs from nodes.conf; check CLUSTER MYID first so a reused IP can't merge another cluster
+(
+  # NOTE: until the server is up and the peers resolve, a failed lookup or command just waits for the next round
+  set +e
+  export VALKEYCLI_AUTH="${primary_admin_password}"
+  while sleep 5; do
+    if [ -s /etc/valkey-admin/applied ]; then
+      VALKEYCLI_AUTH=$(cat /etc/valkey-admin/applied)
+    fi
+    valkey-cli --user admin cluster nodes 2> /dev/null \
+      | while read -r peer_id peer_address peer_flags _; do
+        case ",${peer_flags}," in
+          *,fail,* | *,fail\?,*) ;;
+          *) continue ;;
+        esac
+        # NOTE: the address is ip:port@bus-port,hostname
+        peer_hostname="${peer_address#*,}"
+        peer_ip=$(getent hosts "${peer_hostname}" | awk '{ print $1; exit }')
+        if [ -z "${peer_ip}" ] || [ "${peer_ip}" = "${peer_address%:*}" ] \
+          || [ "$(valkey-cli --user admin -h "${peer_ip}" cluster myid 2> /dev/null)" != "${peer_id}" ]; then
+          continue
+        fi
+        echo "Meeting ${peer_hostname} at its new IP ${peer_ip}"
+        valkey-cli --user admin cluster meet "${peer_ip}" 6379 16379
+      done
+  done
+) &
+
 exec "$@"
