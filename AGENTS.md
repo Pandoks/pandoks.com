@@ -45,7 +45,8 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    `pulumi up` on `dev` with zero nodes deletes Tailscale devices tagged for `dev`. Run `pulumi up`,
    `refresh`, `destroy`, or `stack init` only when I ask. If AWS credentials are missing or expired,
    ask me to run `pnpm sso` (on device-login hosts: `./scripts/setup.sh --device [<device-name>]` to
-   renew the cert, or `pnpm sso --profile pandoks-production` for prod).
+   renew the cert, or `pnpm sso --profile pandoks-production` for prod); for Google (`dev` stack),
+   `gcloud auth application-default login`.
 3. **Editing my checkout from an experiment.** Use absolute paths in experiment copies;
    `mise exec -C <dir>` runs inside `<dir>`, so never point it at my checkout. Leave my staged and
    unstaged changes alone.
@@ -72,14 +73,15 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
 - Merging to `main` runs `deploy-infra.yaml`: `pulumi up --refresh --run-program --stack production`
   for `Pulumi.yaml`, `Pulumi.production.yaml`, `.github/actions/setup-mise/`, `mise.toml`, root
   `package.json`/`pnpm-lock.yaml`/`pnpm-workspace.yaml`/`tsconfig.json`, `infra/`,
-  `packages/infra/`, `apps/` (except `example`), and `packages/svelte/`, plus an Argo hard refresh
-  and wait for Synced and Healthy when Pulumi deploys or `k3s/`, `apps/*/kube/`, or
+  `packages/infra/`, `apps/` (except `example` and `push`), and `packages/svelte/`, plus an Argo
+  hard refresh and wait for Synced and Healthy when Pulumi deploys or `k3s/`, `apps/*/kube/`, or
   `scripts/cluster/` change. Pages builds `apps/web` when a change matches `pathIncludes` in
   `infra/website.ts`. Argo auto-syncs everything `k3s/overlays/prod` renders but never prunes:
   deleted resources stay until pruned.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.
-  `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
-  get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
+  `production` and `dev` are shared stages (cluster, runners, backups, GitHub env, Firebase/GCP);
+  personal stacks get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision
+  per-stack app infra.
 - Labeled PR previews are planned (#115), not built. Keep two cloud clusters, prod and dev: no
   staging tier, promotion step, or per-PR cluster.
 - PRs get no infra diff: `pulumi preview` decrypts every secret, so never run it with production
@@ -95,15 +97,15 @@ checkout.
 - `./scripts/setup.sh` sets up tools/deps and AWS login (`.aws/config` via `mise`;
   `--device [<name>]` enrolls/renews a dev host in `~/.pandoks/device-login/`, updates
   `Pulumi.dev.yaml`, runs a targeted `pulumi up --stack dev`, and logs out of SSO);
-  `./scripts/bootstrap.sh` (mine to run) creates KMS keys, SSM R2 tokens, R2 bucket, prod CI role,
-  missing `production`/`dev` stacks, and the device-login CA.
+  `./scripts/bootstrap.sh` (mine to run) creates KMS keys, SSM R2 tokens, R2 bucket, prod AWS/GCP CI
+  OIDC roles, missing `production`/`dev` stacks, and the device-login CA.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
 - Tests: `pnpm --filter "...<package>" test:unit` for `web`, `svelte`, `desktop`, and `mobile`;
-  `pnpm --filter <package> test` for `prettier` and `valkey`;
-  `go tool ginkgo -p ./packages/<pkg>/e2e` for a package's e2e suite on local k3d
-  (`packages/e2e/README.md`).
+  `pnpm --filter <package> test` for `prettier`, `valkey`, and `push` (`push` needs Postgres; see
+  `apps/push/README.md`); `go tool ginkgo -p ./packages/<pkg>/e2e` for a package's e2e suite on
+  local k3d (`packages/e2e/README.md`).
 - Scoped: `pnpm exec prettier --check <files>`, `pnpm exec eslint [--fix] <files>`, `shellcheck`,
   `shfmt -d`, `hadolint`, `actionlint`, `pnpm --filter "...[origin/main]" --if-present check`. That
   filter and the shell and Docker format and lint commands see only tracked files, so check new

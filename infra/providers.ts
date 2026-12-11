@@ -1,11 +1,15 @@
 import * as pulumi from '@pulumi/pulumi';
 import * as cloudflare from '@pulumi/cloudflare';
+import * as gcp from '@pulumi/gcp';
 import * as github from '@pulumi/github';
 import * as hcloud from '@pulumi/hcloud';
 import * as ovh from '@ovhcloud/pulumi-ovh';
 import * as tailscale from '@pulumi/tailscale';
-import { isProduction } from '@pandoks.com/infra/stack';
+import { isCoreStack, isProduction } from '@pandoks.com/infra/stack';
 import { secrets } from './secrets.ts';
+
+// NOTE: created by hand, since a service account can't create projects without a GCP organization
+export const GCP_PROJECT = isProduction ? 'pandoks-prod' : 'pandoks-dev';
 
 // NOTE: explicit providers so no ambient token is used; disabled defaults fail anything missed
 const providers: Record<string, pulumi.ProviderResource> = {
@@ -21,7 +25,17 @@ const providers: Record<string, pulumi.ProviderResource> = {
   tailscale: new tailscale.Provider('Tailscale', {
     oauthClientId: secrets.tailscale.OauthClientId,
     oauthClientSecret: secrets.tailscale.OauthClientSecret
-  })
+  }),
+  // NOTE: core stacks only so personal stacks don't need GCP ADC; userProjectOverride sets quota project for Firebase APIs
+  ...(isCoreStack
+    ? {
+        gcp: new gcp.Provider('Gcp', {
+          project: GCP_PROJECT,
+          billingProject: GCP_PROJECT,
+          userProjectOverride: true
+        })
+      }
+    : {})
 };
 
 pulumi.runtime.registerResourceTransform(({ type, props, opts }) => ({

@@ -11,4 +11,4 @@ config:
   aws:region:
     value: us-west-1
   pulumi:disable-default-providers:
-    value: [cloudflare, github, hcloud, ovh, tailscale]
+    value: [cloudflare, gcp, github, hcloud, ovh, tailscale]

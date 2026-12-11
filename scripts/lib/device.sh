@@ -227,7 +227,7 @@ ensure_device_allowlisted() {
   pulumi up --stack dev \
     --target "urn:pulumi:dev::${PULUMI_PROJECT}::aws:iam/role:Role::DeviceLoginRole" \
     --target "urn:pulumi:dev::${PULUMI_PROJECT}::aws:rolesanywhere/profile:Profile::DeviceLoginProfile" \
-    || die "Could not update dev device-login allowlist in AWS"
+    || die "Could not update dev device-login allowlist in AWS (if Google credentials are missing, run 'gcloud auth application-default login')"
 
   print_added "Pulumi dev DeviceLoginDeviceNames (${ensure_device_allowlisted_name})"
   printf "%b│%b  Commit/PR Pulumi.dev.yaml to keep '%s' in DeviceLoginDeviceNames\n" "${DIM}" "${NORMAL}" "${ensure_device_allowlisted_name}"

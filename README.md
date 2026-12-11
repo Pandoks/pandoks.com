@@ -34,14 +34,14 @@
 
 ---
 
-| Directory    | Contents                                                                                                       |
-| ------------ | -------------------------------------------------------------------------------------------------------------- |
-| `apps/`      | Deployable apps (`web`, `functions`, `example`)                                                                |
-| `packages/`  | Shared libraries, Helm charts & images (`svelte`, `postgres`, `clickhouse`, `valkey`, `argocd`, `e2e`)         |
-| `templates/` | Starter apps (`desktop`, `mobile`, never deployed)                                                             |
-| `infra/`     | [Pulumi](https://www.pulumi.com/docs/) cloud infrastructure (AWS, Cloudflare, Hetzner, OVH, Tailscale, GitHub) |
-| `k3s/`       | Kustomize overlays & ArgoCD config ([k3s/README.md](./k3s/README.md))                                          |
-| `scripts/`   | Setup, bootstrap, lint/format & cluster CLI ([scripts/cluster/README.md](./scripts/cluster/README.md))         |
+| Directory    | Contents                                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `apps/`      | Deployable apps (`web`, `functions`, `push`, `example`)                                                             |
+| `packages/`  | Shared libraries, Helm charts & images (`svelte`, `postgres`, `clickhouse`, `valkey`, `argocd`, `e2e`)              |
+| `templates/` | Starter apps (`desktop`, `mobile`, never deployed)                                                                  |
+| `infra/`     | [Pulumi](https://www.pulumi.com/docs/) cloud infrastructure (AWS, Cloudflare, GCP, Hetzner, OVH, Tailscale, GitHub) |
+| `k3s/`       | Kustomize overlays & ArgoCD config ([k3s/README.md](./k3s/README.md))                                               |
+| `scripts/`   | Setup, bootstrap, lint/format & cluster CLI ([scripts/cluster/README.md](./scripts/cluster/README.md))              |
 
 ## Getting Started
 
@@ -63,6 +63,14 @@ Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or productio
 > [!NOTE]
 > AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh. Always-on or agent machines
 > can use [`./scripts/setup.sh --device`](#device-login) instead of SSO.
+
+Deploying the shared `dev` stack also needs Google credentials for `pandoks-dev` (see
+[apps/push/README.md](./apps/push/README.md#setup)):
+
+```sh
+gcloud auth application-default login
+gcloud auth application-default set-quota-project pandoks-dev
+```
 
 ## Local Kubernetes
 
@@ -158,6 +166,9 @@ pulumi up --stack dev
   - KMS key `alias/pulumi-nonproduction`
   - SSM R2 token (`/pulumi/r2-state-credentials`)
   - Pulumi `dev` stack (initialized if missing)
+- **`pandoks-prod`** (Google Cloud)
+  - GitHub OIDC Workload Identity pool/provider (`environment:production`), `github-actions` service
+    account, and repo vars (`GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`)
 - **Repo**
   - `DeviceLoginCaCertificate` in `Pulumi.dev.yaml`
   - `secretsprovider` and `encryptedkey` in `Pulumi.<stack>.yaml`, when `production` or `dev` is
@@ -214,7 +225,8 @@ that mints 1-hour sessions on demand.
 
 **Prerequisites:** `mise`, OpenSSL 3.5+ (`ML-DSA-65`; Homebrew `openssl` first on `PATH` on macOS),
 [`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
-v1.8.0+, admin SSO on `pandoks-production`.
+v1.8.0+, admin SSO on `pandoks-production`, and Google Application Default Credentials
+(`gcloud auth application-default login`) for `pulumi up --stack dev`.
 
 ```sh
 # 1. Admin, once: create CA, commit Pulumi.dev.yaml, deploy dev
