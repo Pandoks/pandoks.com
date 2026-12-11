@@ -11,13 +11,19 @@ struct WatchApp: App {
         VStack(spacing: 12) {
           Text(phoneSession.valueFromPhone ?? "Nothing from phone")
             .multilineTextAlignment(.center)
+            .accessibilityIdentifier("phone-value")
           if let sendError = phoneSession.sendError {
-            Text(sendError).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
+            Text(sendError)
+              .font(.footnote)
+              .foregroundStyle(.red)
+              .multilineTextAlignment(.center)
+              .accessibilityIdentifier("watch-error")
           }
           Button("Send to phone") {
             phoneSession.send(Date.now.formatted(date: .omitted, time: .standard))
           }
           .disabled(!phoneSession.isActivated)
+          .accessibilityIdentifier("send-to-phone-button")
         }
         .frame(maxWidth: .infinity)
         .padding()
@@ -48,19 +54,26 @@ final class PhoneSession: NSObject, WCSessionDelegate {
   }
 
   func session(
-    _ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState,
+    _ session: WCSession,
+    activationDidCompleteWith activationState: WCSessionActivationState,
     error: Error?
   ) {
-    DispatchQueue.main.async { self.isActivated = activationState == .activated }
-    show(session.receivedApplicationContext)
+    let activated = error == nil && activationState == .activated
+    let value = activated ? session.receivedApplicationContext["value"] as? String : nil
+    let errorMessage = error?.localizedDescription
+    DispatchQueue.main.async {
+      self.isActivated = activated
+      if let errorMessage {
+        self.sendError = errorMessage
+      } else if activated {
+        self.sendError = nil
+      }
+      if let value { self.valueFromPhone = value }
+    }
   }
 
   func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-    show(applicationContext)
-  }
-
-  private func show(_ context: [String: Any]) {
-    guard let value = context["value"] as? String else { return }
+    guard let value = applicationContext["value"] as? String else { return }
     DispatchQueue.main.async { self.valueFromPhone = value }
   }
 }

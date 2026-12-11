@@ -1,7 +1,7 @@
 import { Watch } from '@pandoks.com/react-native-watch';
 import { useEvent } from 'expo';
 import { useTheme } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -58,14 +58,22 @@ function WatchRows({ watch }: { watch: NonNullable<typeof Watch> }) {
     watch.receivedApplicationContext
   );
   const [sendError, setSendError] = useState<string | null>(null);
+  const [isSending, setIsSending] = useState(false);
+  const sendingRef = useRef(false);
 
   async function sendToWatch() {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setIsSending(true);
     try {
       await watch.updateApplicationContext({ value: new Date().toLocaleTimeString() });
       setSendError(null);
     } catch (error) {
       // NOTE: rejects on iOS without a paired watch app, and on Android without the Wearable API
-      setSendError(String(error));
+      setSendError(error instanceof Error ? error.message : String(error));
+    } finally {
+      sendingRef.current = false;
+      setIsSending(false);
     }
   }
 
@@ -73,21 +81,30 @@ function WatchRows({ watch }: { watch: NonNullable<typeof Watch> }) {
     <>
       <View style={[styles.row, { borderColor: colors.border }]}>
         <Text style={[styles.label, { color: colors.text }]}>Watch</Text>
-        <Text style={[styles.value, { color: colors.text }]}>
-          {sendError ?? (isReachable ? 'Reachable' : 'Not reachable')}
+        <Text testID="watch-status" style={[styles.value, { color: colors.text }]}>
+          {isReachable ? 'Reachable' : 'Not reachable'}
         </Text>
       </View>
+      {sendError && (
+        <View style={[styles.row, { borderColor: colors.border }]}>
+          <Text testID="watch-error" style={[styles.error, { color: colors.notification }]}>
+            {sendError}
+          </Text>
+        </View>
+      )}
       <Pressable
+        testID="watch-send-button"
         role="button"
+        disabled={isSending}
         style={({ pressed }) => [
           styles.row,
-          { borderColor: colors.border, opacity: pressed ? 0.5 : 1 }
+          { borderColor: colors.border, opacity: pressed || isSending ? 0.5 : 1 }
         ]}
-        onPress={sendToWatch}
+        onPress={() => void sendToWatch()}
       >
         <Text style={[styles.label, { color: colors.primary }]}>Send to watch</Text>
-        <Text style={[styles.value, { color: colors.text }]}>
-          {contextFromWatch.value ?? 'Nothing from watch'}
+        <Text testID="watch-value" style={[styles.value, { color: colors.text }]}>
+          {contextFromWatch.value != null ? String(contextFromWatch.value) : 'Nothing from watch'}
         </Text>
       </Pressable>
     </>
@@ -106,5 +123,6 @@ const styles = StyleSheet.create({
   },
   firstRow: { borderTopWidth: 0 },
   label: { fontSize: 17 },
-  value: { fontSize: 17, opacity: 0.6, fontVariant: ['tabular-nums'] }
+  value: { fontSize: 17, opacity: 0.6, fontVariant: ['tabular-nums'] },
+  error: { fontSize: 15 }
 });

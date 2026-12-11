@@ -2,7 +2,7 @@ import ExpoModulesCore
 import WatchConnectivity
 
 public class WatchModule: Module {
-  private lazy var sessionDelegate = WatchSessionDelegate(module: self)
+  private var sessionDelegate: WatchSessionDelegate?
 
   public func definition() -> ModuleDefinition {
     Name("Watch")
@@ -16,63 +16,86 @@ public class WatchModule: Module {
     Property("receivedApplicationContext") { WCSession.default.receivedApplicationContext }
 
     OnCreate {
-      if WCSession.isSupported() {
-        WCSession.default.delegate = self.sessionDelegate
-        WCSession.default.activate()
-      }
+      guard WCSession.isSupported() else { return }
+      let delegate = WatchSessionDelegate(module: self)
+      self.sessionDelegate = delegate
+      WCSession.default.delegate = delegate
+      WCSession.default.activate()
+    }
+
+    OnDestroy {
+      guard let delegate = self.sessionDelegate else { return }
+      if WCSession.default.delegate === delegate { WCSession.default.delegate = nil }
+      delegate.invalidate()
+      self.sessionDelegate = nil
     }
 
     AsyncFunction("updateApplicationContext") { (context: [String: Any]) in
-      try await self.sessionDelegate.waitForActivation()
+      guard let delegate = self.sessionDelegate else { throw CancellationError() }
+      try await delegate.waitForActivation()
       try WCSession.default.updateApplicationContext(context)
     }
   }
 }
 
-class WatchSessionDelegate: NSObject, WCSessionDelegate {
-  weak var module: WatchModule?
+private final class WatchSessionDelegate: NSObject, WCSessionDelegate {
+  private weak var module: WatchModule?
   private let activationLock = NSLock()
   private var activationError: Error?
   private var activationWaiters: [CheckedContinuation<Void, Error>] = []
+  private var isInvalidated = false
 
   init(module: WatchModule) {
     self.module = module
   }
 
+  deinit {
+    invalidate()
+  }
+
+  func invalidate() {
+    let waiters = activationLock.withLock {
+      isInvalidated = true
+      defer { activationWaiters.removeAll() }
+      return activationWaiters
+    }
+    waiters.forEach { $0.resume(throwing: CancellationError()) }
+  }
+
   // NOTE: sends fail until the session activates, at launch and while switching watches
   func waitForActivation() async throws {
-    try await withCheckedThrowingContinuation { continuation in
-      activationLock.withLock {
-        if WCSession.default.activationState == .activated {
-          continuation.resume()
-        } else if let activationError {
-          continuation.resume(throwing: activationError)
-        } else {
-          activationWaiters.append(continuation)
-        }
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      let outcome: Result<Void, Error>? = activationLock.withLock {
+        if isInvalidated { return .failure(CancellationError()) }
+        if WCSession.default.activationState == .activated { return .success(()) }
+        if let activationError { return .failure(activationError) }
+        activationWaiters.append(continuation)
+        return nil
       }
+      if let outcome { continuation.resume(with: outcome) }
     }
   }
 
   // NOTE: both read empty before activation, and activating doesn't count as a change
   func session(
-    _ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState,
+    _ session: WCSession,
+    activationDidCompleteWith activationState: WCSessionActivationState,
     error: Error?
   ) {
     // NOTE: completes as .inactive when switching watches, and sessionDidDeactivate reactivates
-    let activated = activationLock.withLock {
+    let (activated, waiters) = activationLock.withLock {
+      () -> (Bool, [CheckedContinuation<Void, Error>]) in
       activationError = error
-      if let error {
-        activationWaiters.forEach { $0.resume(throwing: error) }
-        activationWaiters.removeAll()
-        return false
-      }
-      guard activationState == .activated else { return false }
-      activationWaiters.forEach { $0.resume() }
-      activationWaiters.removeAll()
-      return true
+      guard !isInvalidated, error != nil || activationState == .activated else { return (false, []) }
+      defer { activationWaiters.removeAll() }
+      return (error == nil, activationWaiters)
+    }
+    if let error {
+      waiters.forEach { $0.resume(throwing: error) }
+      return
     }
     guard activated else { return }
+    waiters.forEach { $0.resume() }
     module?.sendEvent("onReachabilityChange", ["isReachable": session.isReachable])
     module?.sendEvent("onApplicationContext", session.receivedApplicationContext)
   }

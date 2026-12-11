@@ -252,6 +252,13 @@
       "dependencyDashboardApproval": true
     },
     {
+      "description": "@expo/plist@0.0.18 calls parseFromString without the mimeType xmldom 0.9 requires; approve once @bacons/xcode moves off it.",
+      "matchDepNames": ["@expo/plist@0.0.18>@xmldom/xmldom"],
+      "matchUpdateTypes": ["minor", "major"],
+      "groupName": null,
+      "dependencyDashboardApproval": true
+    },
+    {
       "description": "React Native's Android build supports JDK 17.",
       "matchDepNames": ["java"],
       "matchUpdateTypes": ["major"],

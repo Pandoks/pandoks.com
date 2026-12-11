@@ -8,6 +8,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextAlign
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
@@ -57,14 +60,21 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener {
                   Modifier.fillMaxWidth().transformedHeight(this, transformationSpec),
                   transformation = SurfaceTransformation(transformationSpec)
                 ) {
-                  Text(valueFromPhone ?: "Nothing from phone", textAlign = TextAlign.Center)
+                  Text(
+                    valueFromPhone ?: "Nothing from phone",
+                    Modifier.semantics { testTagsAsResourceId = true }.testTag("phone-value"),
+                    textAlign = TextAlign.Center
+                  )
                 }
               }
               sendError?.let { error ->
                 item {
                   Text(
                     error,
-                    Modifier.fillMaxWidth().transformedHeight(this, transformationSpec),
+                    Modifier.fillMaxWidth()
+                      .transformedHeight(this, transformationSpec)
+                      .semantics { testTagsAsResourceId = true }
+                      .testTag("watch-error"),
                     color = MaterialTheme.colorScheme.error,
                     textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodySmall
@@ -74,7 +84,10 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener {
               item {
                 Button(
                   onClick = { send(LocalTime.now().format(DateTimeFormatter.ofLocalizedTime(FormatStyle.MEDIUM))) },
-                  Modifier.fillMaxWidth().transformedHeight(this, transformationSpec),
+                  Modifier.fillMaxWidth()
+                    .transformedHeight(this, transformationSpec)
+                    .semantics { testTagsAsResourceId = true }
+                    .testTag("send-to-phone-button"),
                   transformation = SurfaceTransformation(transformationSpec)
                 ) {
                   Text("Send to phone")
@@ -93,8 +106,11 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener {
     hasReceivedChange = false
     val dataClient = Wearable.getDataClient(this)
     dataClient.addListener(this).onSuccessTask { dataClient.dataItems }.addOnSuccessListener { dataItems ->
-      if (!hasReceivedChange) dataItems.forEach(::show)
-      dataItems.release()
+      try {
+        if (!hasReceivedChange) dataItems.forEach(::show)
+      } finally {
+        dataItems.release()
+      }
     }
   }
 
@@ -114,7 +130,7 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener {
 
   private fun show(dataItem: DataItem) {
     if (dataItem.uri.path == PHONE_CONTEXT_PATH) {
-      valueFromPhone = DataMapItem.fromDataItem(dataItem).dataMap.getString("value")
+      DataMapItem.fromDataItem(dataItem).dataMap.getString("value")?.let { valueFromPhone = it }
     }
   }
 
@@ -124,6 +140,6 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener {
     request.dataMap.putLong(SENT_AT_KEY, System.currentTimeMillis())
     Wearable.getDataClient(this).putDataItem(request.asPutDataRequest().setUrgent())
       .addOnSuccessListener { sendError = null }
-      .addOnFailureListener { exception -> sendError = exception.localizedMessage }
+      .addOnFailureListener { exception -> sendError = exception.localizedMessage ?: exception.toString() }
   }
 }

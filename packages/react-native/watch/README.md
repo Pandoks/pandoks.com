@@ -12,11 +12,11 @@ The watch side lives in the app, like `templates/mobile/targets/watch` (watchOS)
 - `updateApplicationContext(context)`: replaces the state the watch reads, even if it launches
   later. On iOS it waits for the session to activate, then rejects if activation fails or no watch
   with the app is paired; on Android it rejects when the Wearable API is unavailable and otherwise
-  queues until a watch connects.
+  queues until a watch connects. Await each call before starting the next so updates stay in order.
 - `isReachable` and the `onReachabilityChange` event: on iOS, whether the watch app is running and
   connected; on Android, whether a connected watch has the Wear OS app installed.
-- `receivedApplicationContext` and the `onApplicationContext` event: the latest state the watch sent
-  with `updateApplicationContext`, delivered even if the phone app wasn't running.
+- `receivedApplicationContext` and the `onApplicationContext` event: the latest state the watch
+  sent, delivered even if the phone app wasn't running.
 
 Read events with `useEvent(Watch, 'onApplicationContext', Watch.receivedApplicationContext)` from
 `expo`.
