@@ -19,7 +19,6 @@ readonly REPO_ROOT
 readonly KMS_PRODUCTION_ALIAS='pulumi-production'
 readonly KMS_NONPRODUCTION_ALIAS='pulumi-nonproduction'
 readonly SSM_READ_WRITE_NAME='/pulumi/r2-state-credentials'
-readonly SSM_READ_ONLY_NAME='/pulumi/r2-state-read-credentials'
 readonly GITHUB_OIDC_HOST='token.actions.githubusercontent.com'
 readonly CI_ROLE_NAME='PandoksGithubActions'
 
@@ -28,7 +27,7 @@ usage() {
   printf "Admin-only one-time bootstrap: sets up mise tools, pnpm deps, and both AWS member accounts.\n\n" >&2
 
   printf "%bProvisions:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 tokens, Pulumi production stack, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 token, Pulumi production stack, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
   printf "  %bpandoks-dev%b         Nonproduction KMS key, SSM R2 token, Pulumi dev stack\n" "${GREEN}" "${NORMAL}" >&2
   printf "  %bdevice-login%b        Root CA key (prod SSM) and cert (Pulumi.dev.yaml)\n\n" "${GREEN}" "${NORMAL}" >&2
 
@@ -253,7 +252,6 @@ bootstrap_prod() {
   ensure_r2_bucket "${PULUMI_BUCKET}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
   ensure_kms_alias "${KMS_PRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "Pulumi secrets for the production stack"
   ensure_r2_token_parameter "${SSM_READ_WRITE_NAME}" "${KMS_PRODUCTION_ALIAS}" "Pulumi (prod)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
-  ensure_r2_token_parameter "${SSM_READ_ONLY_NAME}" "${KMS_PRODUCTION_ALIAS}" "Argo CD" "Object Read only" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
   ensure_pulumi_stack production "${KMS_PRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}"
   ensure_github_oidc_provider
   ensure_github_role "${bootstrap_prod_aws_account_id}" "${bootstrap_prod_repo}"

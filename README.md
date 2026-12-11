@@ -66,8 +66,8 @@ Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or productio
 
 ## Local Kubernetes
 
-Run a local K3s mirror in Docker with [k3d](https://k3d.io/) (`local` reads shared outputs from the
-`dev` stack):
+Run a local K3s mirror in Docker with [k3d](https://k3d.io/). It needs no AWS login or Pulumi stack:
+its secrets are placeholders in `k3s/overlays/local/cluster-secrets.yaml`.
 
 ```sh
 pnpm local:init      # Start deps, create k3d cluster, build/push images, bootstrap & deploy
@@ -102,8 +102,8 @@ More docs: [scripts/cluster/README.md](./scripts/cluster/README.md) ·
 
 - **`production`** (`pandoks-production`, committed) — full prod infra, deployed only by GitHub
   Actions on `main`.
-- **`dev`** (`pandoks-dev`, committed) — shared by personal stacks, PR previews, and local clusters
-  (dev K3s cluster, EC2 runner AMIs, R2 backups, `dev` GitHub environment).
+- **`dev`** (`pandoks-dev`, committed) — shared by personal stacks and PR previews (dev K3s cluster,
+  EC2 runner AMIs, R2 backups, `dev` GitHub environment).
 - **Personal stacks `<name>`** (`pandoks-dev`, gitignored) — isolated per-dev app resources
   (`<name>-*`, `api.<name>.pandoks.com`) on top of `dev`'s shared infra.
 
@@ -126,6 +126,9 @@ AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Na
 > Personal stack files stay gitignored — `pulumi config refresh --stack <name>` restores them from
 > state. `production` and `dev` secrets ship via PR.
 
+The cluster's secrets are copied to `/kubernetes/<prod|dev>/<Name>`, and External Secrets Operator
+syncs them in ([k3s/README.md](./k3s/README.md#secrets)).
+
 ## Bootstrap
 
 **Admin-only** (idempotent — rerun anytime; needs OpenSSL 3.5+; developers use `./scripts/setup.sh`,
@@ -133,7 +136,7 @@ always-on hosts use [`./scripts/setup.sh --device`](#device-login)). New orgs: c
 [Initial AWS Setup](#1-initial-aws-setup-once) first:
 
 ```sh
-# Installs tools & deps; prompts for AWS SSO, GitHub, Cloudflare, and 3 R2 API tokens
+# Installs tools & deps; prompts for AWS SSO, GitHub, Cloudflare, and 2 R2 API tokens
 ./scripts/bootstrap.sh
 
 # Set every infra/secrets.ts secret (--raw < <file> for multiline keys; missing fails deploy)
@@ -149,8 +152,8 @@ pulumi up --stack dev
 - **`pandoks-production`** (production)
   - Cloudflare R2 state bucket (`pandoks-pulumi-state`)
   - KMS key `alias/pulumi-production`
-  - SSM R2 tokens (`/pulumi/r2-state-credentials`, `/pulumi/r2-state-read-credentials`) and
-    device-login CA key (`/device-login/ca-key`, ML-DSA-65 seed)
+  - SSM R2 token (`/pulumi/r2-state-credentials`) and device-login CA key (`/device-login/ca-key`,
+    ML-DSA-65 seed)
   - Pulumi `production` stack (initialized if missing)
   - GitHub OIDC provider, `PandoksGithubActions` CI role, and repo vars (`AWS_ROLE_ARN`,
     `AWS_REGION`)
