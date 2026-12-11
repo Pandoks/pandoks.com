@@ -6,7 +6,7 @@ is reachable only inside the cluster at `http://push.main.svc.cluster.local`.
 ```mermaid
 graph LR
     Caller[In-cluster caller] -->|HTTP| API[push API]
-    API -->|devices, jobs| Postgres[(Postgres<br/>queue_jobs, push_devices)]
+    API -->|devices, jobs| Postgres[(Postgres<br/>push_jobs, push_devices)]
     Postgres -->|NOTIFY on enqueue, leased claims| Workers[push workers]
     Workers -->|HTTP/2| APNs[APNs production / sandbox]
     Workers -->|HTTP/2| FCM
@@ -51,15 +51,15 @@ curl -X POST http://push.main.svc.cluster.local/notifications -d '{
 
 ## Delivery
 
-- A notification is split into jobs of at most 500 recipients on the `push` queue of
-  [packages/queue](/packages/queue), grouped by notification ID, so a fan-out spreads across every
-  replica. Each pod runs 32 jobs and 1,000 sends at a time, each job under a 30-second lease that it
-  renews while sending. Delivery is at least once: a replica that dies mid-job leaves the job to
-  another worker once the lease runs out, within 30 seconds, and that worker sends it again. A
-  stopping replica starts no more sends and requeues the tokens it hasn't sent.
-- A job ends in one transaction that deletes unregistered tokens, requeues retries as new jobs, and
-  completes the job. If that fails, the queue runs the whole job again after 1, 2, 4, and 8 seconds,
-  then marks it dead in `queue_jobs`.
+- A notification is split into jobs of at most 500 recipients in `push_jobs`, grouped by
+  notification ID, so a fan-out spreads across every replica. Each pod runs 32 jobs and 1,000 sends
+  at a time, each job under a 30-second lease that it renews while sending. Delivery is at least
+  once: a replica that dies mid-job leaves the job to another worker once the lease runs out, within
+  30 seconds, and that worker sends it again. A stopping replica starts no more sends and requeues
+  the tokens it hasn't sent.
+- A job ends in one transaction that deletes unregistered tokens, requeues retries grouped by delay
+  bucket as new jobs, and deletes the completed job. If that fails, the worker retries the job after
+  1, 2, 4, and 8 seconds, then drops it and logs an error.
 - Each pod opens at most 5 Postgres connections: LISTEN holds one, and the jobs and the API share
   the other 4. A job takes one only briefly to claim, read its devices, heartbeat, and finish, never
   across sends, so the 32 jobs and the API wait on them only while others make those short calls. A
@@ -69,8 +69,9 @@ curl -X POST http://push.main.svc.cluster.local/notifications -d '{
 - APNs `429` and `5xx` and FCM `429` and `5xx` are retried 4 times with exponential backoff, or
   after FCM's `Retry-After` as given if that's longer; APNs sends none. The first retry waits at
   least a minute after an APNs `5xx` or FCM `429` and 10 seconds after an FCM `5xx` or a failed
-  connection. A send whose next retry would wait over 8 minutes fails instead, so a stale alert is
-  dropped and an APNs `5xx` stops retrying after 15 minutes. A retry of a `user_ids` notification
+  connection. Retries are grouped by second-rounded delay so a slow `Retry-After` never holds back
+  faster tokens. A send whose next retry would wait over 8 minutes fails instead, so a stale alert
+  is dropped and an APNs `5xx` stops retrying after 15 minutes. A retry of a `user_ids` notification
   skips a token registered to another user meanwhile.
 - Tokens APNs reports as `410` or `BadDeviceToken` are deleted, and so are FCM tokens reported as
   `UNREGISTERED`, or as `INVALID_ARGUMENT` when another token took the same message. A device that
@@ -78,52 +79,36 @@ curl -X POST http://push.main.svc.cluster.local/notifications -d '{
 
 ## Setup
 
-It reads `AppleTeamId`, `AppleApnsKeyId`, `AppleApnsKey` (the `.p8` contents, a P-256 key; push
-won't start with another), and `FirebaseServiceAccountJson` from
-[infra/secrets.ts](/infra/secrets.ts). Every stage needs the Apple ones set:
+It reads `AppleTeamId`, `AppleApnsKeyId`, and `AppleApnsKey` (the `.p8` contents, a P-256 key; push
+won't start with another) from [infra/secrets.ts](/infra/secrets.ts), and
+`FirebaseServiceAccountJson` from [infra/firebase.ts](/infra/firebase.ts). Set the Apple secrets on
+every stack:
 
 ```sh
-pnpm sst secret set AppleApnsKey --stage <stage> < AuthKey_XXXXXXXXXX.p8
+pulumi config set --secret --stack <stack> AppleTeamId
+pulumi config set --secret --stack <stack> AppleApnsKeyId
+pulumi config set --secret --raw --stack <stack> AppleApnsKey < AuthKey_XXXXXXXXXX.p8
 ```
 
-Each deploy sets `FirebaseServiceAccountJson` to a key of the `push` service account that
-[infra/firebase.ts](/infra/firebase.ts) creates with `roles/firebasecloudmessaging.admin`, in the
-Google Cloud project `pandoks-prod` for production and `pandoks-dev` for every other stage. Create
-both projects by hand in the [console](https://console.cloud.google.com/projectcreate), since a
-service account can't create projects without an organization. Deploying another stage needs Google
-credentials:
+For the core stacks (`production` and `dev`), [infra/firebase.ts](/infra/firebase.ts) enables the
+Firebase/FCM APIs, registers `templates/mobile`'s Android app (`com.pandoks.mobiletemplate`), and
+creates the `push` service account with `roles/firebasecloudmessaging.admin` in `pandoks-prod`
+(`production`) or `pandoks-dev` (`dev`), exporting `FirebaseServiceAccountJson` (secret) and
+`FirebaseMobileTemplateAndroidConfig` as Pulumi stack outputs. Create both Google Cloud projects by
+hand in the [console](https://console.cloud.google.com/projectcreate), since a service account can't
+create projects without an organization.
+
+Deploying `dev` locally needs Google Application Default Credentials:
 
 ```sh
 gcloud auth application-default login
 gcloud auth application-default set-quota-project pandoks-dev
 ```
 
-Production deploys from CI authenticate through Workload Identity Federation, which can't create
-itself from CI. Before the first `main` deploy with `infra/firebase.ts`, create it once as a project
-owner; that deploy imports these resources:
-
-```sh
-gcloud auth login
-gcloud services enable cloudresourcemanager.googleapis.com iam.googleapis.com \
-  iamcredentials.googleapis.com sts.googleapis.com --project pandoks-prod
-gcloud iam workload-identity-pools create github --project pandoks-prod --location global
-gcloud iam workload-identity-pools providers create-oidc github --project pandoks-prod \
-  --location global --workload-identity-pool github \
-  --issuer-uri https://token.actions.githubusercontent.com \
-  --attribute-mapping google.subject=assertion.sub \
-  --attribute-condition "assertion.sub in ['repo:Pandoks/pandoks.com:environment:production', 'repo:Pandoks/pandoks.com:ref:refs/heads/main']"
-gcloud iam service-accounts create github-actions --project pandoks-prod
-gcloud projects add-iam-policy-binding pandoks-prod --role roles/owner \
-  --member serviceAccount:github-actions@pandoks-prod.iam.gserviceaccount.com
-gcloud iam service-accounts add-iam-policy-binding \
-  github-actions@pandoks-prod.iam.gserviceaccount.com --project pandoks-prod \
-  --role roles/iam.workloadIdentityUser \
-  --member "principalSet://iam.googleapis.com/projects/$(gcloud projects describe pandoks-prod --format 'value(projectNumber)')/locations/global/workloadIdentityPools/github/*"
-gh variable set GCP_WORKLOAD_IDENTITY_PROVIDER --body "$(gcloud iam workload-identity-pools \
-  providers describe github --project pandoks-prod --location global \
-  --workload-identity-pool github --format 'value(name)')"
-gh variable set GCP_SERVICE_ACCOUNT --body github-actions@pandoks-prod.iam.gserviceaccount.com
-```
+Production deploys from CI authenticate via Workload Identity Federation scoped to GitHub's
+`production` environment; `./scripts/bootstrap.sh` provisions the `github` Workload Identity pool,
+OIDC provider, `github-actions` service account with least-privilege IAM roles, and the
+`GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT` repository variables.
 
 ## Development
 

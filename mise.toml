@@ -8,6 +8,7 @@ aws-cli = "2.39.3"
 gcloud = "591.0.0"
 gh = "2.103.3"
 jq = "1.8.2"
+"aqua:pulumi/pulumi" = "3.276.0"
 
 helm = "4.3.1"
 kubectl = "1.37.2"
@@ -23,9 +24,38 @@ actionlint = "1.7.12"
 golangci-lint = "2.15.0"
 "go:golang.org/x/vuln/cmd/govulncheck" = "1.9.0"
 
+ruby = "4.0.9"
+java = "temurin-17.0.21+9"
+cocoapods = "1.17.0"
+maestro = { version = "2.11.0", version_prefix = "cli-" }
+
 [settings]
 python.uv_venv_auto = "source" # auto-activate uv-created .venvs (uv.lock projects)
 
 [env]
 # uv resolves interpreters from PATH (mise's python) instead of downloading its own
 UV_PYTHON_PREFERENCE = "system"
+AWS_CONFIG_FILE = """
+{%- if env.GITHUB_ACTIONS -%}
+  {{ env.HOME }}/.aws/config
+{%- else -%}
+  {{ config_root }}/.aws/config
+{%- endif -%}
+"""
+AWS_SHARED_CREDENTIALS_FILE = """
+{%- if env.GITHUB_ACTIONS -%}
+  {{ env.HOME }}/.aws/credentials
+{%- else -%}
+  {{ env.HOME }}/.pandoks/device-login/credentials
+{%- endif -%}
+"""
+# default to non-production; CI jobs opt into pandoks-production via env
+AWS_PROFILE = """
+{%- set_global profile = '' -%}
+{%- if env.AWS_PROFILE and (env.GITHUB_ACTIONS or env.AWS_PROFILE != 'pandoks-production') -%}
+  {%- set_global profile = env.AWS_PROFILE -%}
+{%- elif not env.GITHUB_ACTIONS and (env.HOME ~ '/.pandoks/device-login/profile') is file -%}
+  {%- set_global profile = read_file(path=env.HOME ~ '/.pandoks/device-login/profile') | trim -%}
+{%- endif -%}
+{{- profile or 'pandoks-dev' -}}
+"""

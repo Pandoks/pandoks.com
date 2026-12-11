@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"queue"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +19,7 @@ import (
 
 const schema = `
 SELECT pg_advisory_xact_lock(hashtext('push_migrate'));
+SET LOCAL lock_timeout = '10s';
 
 CREATE TABLE IF NOT EXISTS push_devices (
   token text PRIMARY KEY,
@@ -33,6 +33,18 @@ CREATE TABLE IF NOT EXISTS push_devices (
 CREATE INDEX IF NOT EXISTS push_devices_app_kind_user_id ON push_devices (app, kind, user_id);
 
 CREATE SEQUENCE IF NOT EXISTS push_notification_ids;
+
+CREATE TABLE IF NOT EXISTS push_jobs (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  notification_id text NOT NULL,
+  payload jsonb NOT NULL,
+  state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running')),
+  cancelled boolean NOT NULL DEFAULT false,
+  available_at timestamptz NOT NULL DEFAULT now(),
+  attempts int NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS push_jobs_due ON push_jobs (available_at);
+CREATE INDEX IF NOT EXISTS push_jobs_notification_id ON push_jobs (notification_id);
 `
 
 type service struct {
@@ -71,9 +83,6 @@ func migrate(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = connection.Close(ctx) }()
-	if err := queue.Migrate(ctx, connection); err != nil {
-		return err
-	}
 	_, err = connection.Exec(ctx, schema)
 	return err
 }
@@ -115,14 +124,17 @@ func run(ctx context.Context, listener net.Listener) error {
 		sends:    make(chan struct{}, sendConcurrency),
 	}
 
+	workerContext, stopWorkers := context.WithCancel(ctx)
+	defer stopWorkers()
 	var workers sync.WaitGroup
 	workers.Go(func() {
-		worker := queue.Worker{Pool: database, Queue: pushQueue, Name: os.Getenv("HOSTNAME"), Concurrency: jobWorkers, Handle: service.deliver}
-		for ctx.Err() == nil {
-			err := worker.Run(ctx)
-			if ctx.Err() == nil {
+		for workerContext.Err() == nil {
+			if err := service.runWorkers(workerContext); err != nil && workerContext.Err() == nil {
 				slog.Error("run jobs", "error", err)
-				time.Sleep(time.Second)
+				select {
+				case <-workerContext.Done():
+				case <-time.After(time.Second):
+				}
 			}
 		}
 	})
@@ -134,12 +146,15 @@ func run(ctx context.Context, listener net.Listener) error {
 
 	select {
 	case err := <-serveErrors:
+		stopWorkers()
+		workers.Wait()
 		return err
 	case <-ctx.Done():
 	}
 	shutdownContext, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	err = server.Shutdown(shutdownContext)
+	stopWorkers()
 	workers.Wait()
 	return err
 }

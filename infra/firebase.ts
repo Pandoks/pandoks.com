@@ -1,9 +1,8 @@
-import { isProduction } from './dns';
-import { secrets, setSecret } from './secrets';
+import * as pulumi from '@pulumi/pulumi';
+import * as gcp from '@pulumi/gcp';
+import { GCP_PROJECT } from './providers.ts';
 
-// NOTE: created by hand, since a service account can't create projects without a GCP organization
-export const FIREBASE_PROJECT = isProduction ? 'pandoks-prod' : 'pandoks-dev';
-// NOTE: android.package in apps/mobile-template/app.json
+// NOTE: android.package in templates/mobile/app.json
 const MOBILE_TEMPLATE_PACKAGE_NAME = 'com.pandoks.mobiletemplate';
 
 const firebaseApis = Object.entries({
@@ -13,12 +12,12 @@ const firebaseApis = Object.entries({
   ResourceManager: 'cloudresourcemanager.googleapis.com'
 }).map(
   ([apiName, service]) =>
-    new gcp.projects.Service(`Gcp${apiName}Api`, { project: FIREBASE_PROJECT, service })
+    new gcp.projects.Service(`Gcp${apiName}Api`, { project: GCP_PROJECT, service })
 );
 
 const firebaseProject = new gcp.firebase.Project(
   'FirebaseProject',
-  { project: FIREBASE_PROJECT },
+  { project: GCP_PROJECT },
   { dependsOn: firebaseApis }
 );
 
@@ -28,21 +27,9 @@ const mobileTemplateAndroidApp = new gcp.firebase.AndroidApp('FirebaseMobileTemp
   packageName: MOBILE_TEMPLATE_PACKAGE_NAME
 });
 
-// NOTE: `sst shell --stage <stage>` hands the template build its google-services.json
-new sst.Linkable('FirebaseMobileTemplateAndroidConfig', {
-  properties: {
-    googleServicesJson: gcp.firebase
-      .getAndroidAppConfigOutput({
-        project: firebaseProject.project,
-        appId: mobileTemplateAndroidApp.appId
-      })
-      .configFileContents.apply((contents) => Buffer.from(contents, 'base64').toString())
-  }
-});
-
 const pushServiceAccount = new gcp.serviceaccount.Account(
   'FirebasePushServiceAccount',
-  { project: FIREBASE_PROJECT, accountId: 'push' },
+  { project: GCP_PROJECT, accountId: 'push' },
   { dependsOn: firebaseApis }
 );
 
@@ -57,11 +44,16 @@ const pushServiceAccountKey = new gcp.serviceaccount.Key('FirebasePushServiceAcc
   serviceAccountId: pushServiceAccount.name
 });
 
-$resolve([secrets.firebase.ServiceAccountJson.value, pushServiceAccountKey.privateKey]).apply(
-  ([secretServiceAccountJson, privateKey]) => {
-    const serviceAccountJson = Buffer.from(privateKey, 'base64').toString();
-    if (secretServiceAccountJson !== serviceAccountJson) {
-      setSecret(secrets.firebase.ServiceAccountJson.name, serviceAccountJson);
-    }
-  }
-);
+export const outputs = {
+  FirebaseServiceAccountJson: pulumi.secret(
+    pushServiceAccountKey.privateKey.apply((privateKey) =>
+      Buffer.from(privateKey, 'base64').toString()
+    )
+  ),
+  FirebaseMobileTemplateAndroidConfig: gcp.firebase
+    .getAndroidAppConfigOutput({
+      project: firebaseProject.project,
+      appId: mobileTemplateAndroidApp.appId
+    })
+    .configFileContents.apply((contents) => Buffer.from(contents, 'base64').toString())
+};

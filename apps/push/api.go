@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"queue"
 	"slices"
 	"strconv"
 )
@@ -97,7 +96,7 @@ func (service *service) sendNotification(writer http.ResponseWriter, request *ht
 }
 
 func (service *service) cancelNotification(writer http.ResponseWriter, request *http.Request) {
-	cancelled, err := queue.CancelGroup(request.Context(), service.database, pushQueue, request.PathValue("id"))
+	cancelled, err := service.cancelPushGroup(request.Context(), request.PathValue("id"))
 	if err != nil {
 		internalError(writer, err)
 		return

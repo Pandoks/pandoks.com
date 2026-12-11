@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -70,13 +73,7 @@ func (client *fcmClient) send(ctx context.Context, device device, job notificati
 	}
 	_ = json.NewDecoder(response.Body).Decode(&rejection)
 	reason := fmt.Sprintf("fcm %d %s", response.StatusCode, rejection.Error.Status)
-	retryAfterHeader := response.Header.Get("retry-after")
-	retryAfterSeconds, _ := strconv.Atoi(retryAfterHeader)
-	retryAfter := time.Duration(retryAfterSeconds) * time.Second
-	// NOTE: Retry-After can also be an HTTP date
-	if retryAt, err := http.ParseTime(retryAfterHeader); err == nil {
-		retryAfter = time.Until(retryAt)
-	}
+	retryAfter := parseRetryAfter(response.Header.Get("retry-after"))
 	for _, detail := range rejection.Error.Details {
 		switch detail.ErrorCode {
 		case "UNREGISTERED":
@@ -95,4 +92,27 @@ func (client *fcmClient) send(ctx context.Context, device device, job notificati
 	default:
 		return result{outcome: failed, reason: reason}
 	}
+}
+
+func parseRetryAfter(header string) time.Duration {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return 0
+	}
+	if seconds, err := strconv.ParseInt(header, 10, 64); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		if seconds > math.MaxInt64/int64(time.Second) {
+			return time.Duration(math.MaxInt64)
+		}
+		return time.Duration(seconds) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(header, "-") {
+		return time.Duration(math.MaxInt64)
+	}
+	// NOTE: Retry-After can also be an HTTP date
+	if retryAt, err := http.ParseTime(header); err == nil {
+		return max(time.Until(retryAt), 0)
+	}
+	return 0
 }

@@ -105,8 +105,18 @@ func (client *apnsClient) send(ctx context.Context, device device, job notificat
 
 	response, err := client.httpClient.Do(request)
 	if err != nil {
-		// NOTE: unwrapped, since the url.Error's message holds the request URL and so the device token
-		return result{outcome: retryable, reason: errors.Unwrap(err).Error(), backoff: transportBackoff}
+		// NOTE: unwrap every url.Error so the request URL (containing the device token) never reaches logs
+		var urlErr *url.Error
+		unwrapped := false
+		for errors.As(err, &urlErr) {
+			err = urlErr.Err
+			unwrapped = true
+		}
+		reason := "apns transport error"
+		if unwrapped && err != nil {
+			reason = err.Error()
+		}
+		return result{outcome: retryable, reason: reason, backoff: transportBackoff}
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusOK {

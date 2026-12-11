@@ -13,12 +13,16 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -125,6 +129,10 @@ func (provider *fakeProvider) serve(t *testing.T, apnsPublicKey *ecdsa.PublicKey
 			_, _ = writer.Write([]byte(`{"error":{"code":503,"status":"UNAVAILABLE"}}`))
 		case strings.HasPrefix(token, "later-"):
 			writer.Header().Set("retry-after", time.Now().Add(time.Hour).UTC().Format(http.TimeFormat))
+			writer.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = writer.Write([]byte(`{"error":{"code":503,"status":"UNAVAILABLE"}}`))
+		case strings.HasPrefix(token, "slow-retry-") && attempt == 1:
+			writer.Header().Set("retry-after", "120")
 			writer.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = writer.Write([]byte(`{"error":{"code":503,"status":"UNAVAILABLE"}}`))
 		default:
@@ -330,7 +338,7 @@ func TestPush(t *testing.T) {
 	}
 	jobsLeft := func(notificationID string) int {
 		var count int
-		if err := database.QueryRow(ctx, `SELECT count(*) FROM queue_jobs WHERE queue = $1 AND group_key = $2`, pushQueue, notificationID).Scan(&count); err != nil {
+		if err := database.QueryRow(ctx, `SELECT count(*) FROM push_jobs WHERE notification_id = $1`, notificationID).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count
@@ -437,10 +445,10 @@ func TestPush(t *testing.T) {
 	t.Run("retries a job with backoff when its retries fail to requeue", func(t *testing.T) {
 		register("busy-requeue-", "ios", "production", "device", "user-16")
 		// NOTE: fails the enqueue that requeues this token's retry
-		if _, err := database.Exec(ctx, fmt.Sprintf(`ALTER TABLE queue_jobs ADD CONSTRAINT fail_requeue CHECK (NOT payload->'tokens' ? '%s') NOT VALID`, "busy-requeue-"+app)); err != nil {
+		if _, err := database.Exec(ctx, fmt.Sprintf(`ALTER TABLE push_jobs ADD CONSTRAINT fail_requeue CHECK (NOT payload->'tokens' ? '%s') NOT VALID`, "busy-requeue-"+app)); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _, _ = database.Exec(ctx, `ALTER TABLE queue_jobs DROP CONSTRAINT fail_requeue`) })
+		t.Cleanup(func() { _, _ = database.Exec(ctx, `ALTER TABLE push_jobs DROP CONSTRAINT fail_requeue`) })
 		id := send(alert(map[string]any{"user_ids": []string{"user-16"}}))
 		waitFor(t, "the job to be sent again and finish", func() bool { return len(sentTo("busy-requeue-")) == 2 && jobsLeft(id) == 0 })
 		if requests := sentTo("busy-requeue-"); requests[1].at.Sub(requests[0].at) < time.Second {
@@ -520,6 +528,21 @@ func TestPush(t *testing.T) {
 		}
 	})
 
+	t.Run("schedules retries in separate delay buckets so a slow Retry-After does not stall faster retries", func(t *testing.T) {
+		register("busy-fast-bucket-", "ios", "production", "device", "user-25")
+		register("slow-retry-bucket-", "android", "", "device", "user-25")
+		id := send(alert(map[string]any{"user_ids": []string{"user-25"}}))
+		waitFor(t, "the fast APNs retry without waiting for FCM's 2m Retry-After", func() bool {
+			return len(sentTo("busy-fast-bucket-")) == 2
+		})
+		if status, _ := call(http.MethodDelete, "/notifications/"+id, nil); status != http.StatusNoContent {
+			t.Fatalf("cancel remaining slow retry: %d", status)
+		}
+		if requests := len(sentTo("slow-retry-bucket-")); requests != 1 {
+			t.Errorf("slow-retry-bucket- got %d requests, want 1", requests)
+		}
+	})
+
 	t.Run("keeps device tokens out of the logs when an APNs request fails in transport", func(t *testing.T) {
 		logs := &lockedBuffer{}
 		defaultLogger := slog.Default()
@@ -585,14 +608,14 @@ func TestPush(t *testing.T) {
 		var terminated int
 		err := database.QueryRow(ctx, `
 			SELECT count(*) FILTER (WHERE pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
-			WHERE datname = current_database() AND query = 'LISTEN "queue_push"'`,
+			WHERE datname = current_database() AND query = 'LISTEN "push_jobs"'`,
 		).Scan(&terminated)
 		if err != nil || terminated != 1 {
 			t.Fatalf("terminated %d connections: %v", terminated, err)
 		}
 		waitFor(t, "LISTEN to reconnect", func() bool {
 			var listening int
-			err := database.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND query = 'LISTEN "queue_push"'`).Scan(&listening)
+			err := database.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND query = 'LISTEN "push_jobs"'`).Scan(&listening)
 			return err == nil && listening == 1
 		})
 	})
@@ -705,7 +728,7 @@ func TestPush(t *testing.T) {
 		close(provider.releaseSlow)
 		var requeued int
 		waitFor(t, "the unstarted sends to be requeued", func() bool {
-			err := database.QueryRow(ctx, `SELECT coalesce(sum(jsonb_array_length(payload->'tokens')), 0) FROM queue_jobs WHERE queue = $1 AND group_key = $2`, pushQueue, id).Scan(&requeued)
+			err := database.QueryRow(ctx, `SELECT coalesce(sum(jsonb_array_length(payload->'tokens')), 0) FROM push_jobs WHERE notification_id = $1`, id).Scan(&requeued)
 			return err == nil && requeued > 0
 		})
 		if requeued != devices-sendConcurrency || started() != sendConcurrency {
@@ -723,10 +746,97 @@ func TestPush(t *testing.T) {
 }
 
 func TestRetryAfterIsNotDoubled(t *testing.T) {
-	job := &claimedJob{notification: notification{Attempt: 3}, failures: map[string]int{}}
+	job := &claimedJob{
+		notification: notification{Attempt: 3},
+		retries:      map[time.Duration][]string{},
+		failures:     map[string]int{},
+	}
 	job.record(device{Token: "token", Platform: "android"}, result{outcome: retryable, retryAfter: 2 * time.Minute})
-	if len(job.retryTokens) != 1 || job.retryDelay != 2*time.Minute {
-		t.Fatalf("a 2 minute Retry-After on attempt 3 got retry tokens %v after %v", job.retryTokens, job.retryDelay)
+	if tokens := job.retries[2*time.Minute]; !slices.Equal(tokens, []string{"token"}) || len(job.retries) != 1 {
+		t.Fatalf("a 2 minute Retry-After on attempt 3 got retries %v", job.retries)
+	}
+}
+
+func TestRetriesGroupedByDelayBucket(t *testing.T) {
+	job := &claimedJob{
+		retries:  map[time.Duration][]string{},
+		failures: map[string]int{},
+	}
+	job.record(device{Token: "apns-5xx", Platform: "ios"}, result{outcome: retryable, backoff: time.Minute})
+	job.record(device{Token: "fcm-slow", Platform: "android"}, result{outcome: retryable, backoff: 10 * time.Second, retryAfter: 7 * time.Minute})
+	job.record(device{Token: "fcm-near-minute", Platform: "android"}, result{outcome: retryable, retryAfter: time.Minute + 400*time.Millisecond})
+	if len(job.retries) != 2 {
+		t.Fatalf("got %d retry buckets (%v), want 2", len(job.retries), job.retries)
+	}
+	if !slices.Equal(job.retries[time.Minute], []string{"apns-5xx", "fcm-near-minute"}) {
+		t.Errorf("1m bucket = %v, want [apns-5xx fcm-near-minute]", job.retries[time.Minute])
+	}
+	if !slices.Equal(job.retries[7*time.Minute], []string{"fcm-slow"}) {
+		t.Errorf("7m bucket = %v, want [fcm-slow]", job.retries[7*time.Minute])
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return fn(request)
+}
+
+func TestAPNsNonUnwrappableTransportError(t *testing.T) {
+	apnsKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	apnsKeyDER, _ := x509.MarshalPKCS8PrivateKey(apnsKey)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: apnsKeyDER})
+	urls := map[string]string{"production": "https://api.push.apple.com"}
+	secretToken := "secret-device-token"
+	target := device{Token: secretToken, Platform: "ios", APNsEnvironment: "production"}
+	job := notification{App: "com.pandoks.test", PushType: "alert", APNs: json.RawMessage(`{"aps":{"alert":"hi"}}`)}
+
+	t.Run("nil inner url.Error does not panic or leak token", func(t *testing.T) {
+		client, err := newAPNsClient(roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			return nil, &url.Error{Op: "Post", URL: request.URL.String(), Err: nil}
+		}), urls, "KEY1", "TEAM1", keyPEM)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := client.send(context.Background(), target, job)
+		if got.outcome != retryable || got.backoff != transportBackoff || got.reason == "" || strings.Contains(got.reason, secretToken) {
+			t.Fatalf("unexpected result %+v", got)
+		}
+	})
+
+	t.Run("wrapped transport error preserves inner reason without token", func(t *testing.T) {
+		client, err := newAPNsClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("connection reset")
+		}), urls, "KEY1", "TEAM1", keyPEM)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := client.send(context.Background(), target, job)
+		if got.outcome != retryable || got.reason != "connection reset" || strings.Contains(got.reason, secretToken) {
+			t.Fatalf("unexpected result %+v", got)
+		}
+	})
+}
+
+func TestParseRetryAfterBounds(t *testing.T) {
+	hugeSeconds := strconv.FormatInt(math.MaxInt64/int64(time.Second)+1, 10)
+	for _, value := range []string{hugeSeconds, "99999999999999999999999999"} {
+		if got := parseRetryAfter(value); got != time.Duration(math.MaxInt64) {
+			t.Errorf("parseRetryAfter(%q) = %v, want max duration", value, got)
+		}
+	}
+	pastDate := time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)
+	for _, value := range []string{"", "0", "-60", "-99999999999999999999999999", pastDate, "not-a-date"} {
+		if got := parseRetryAfter(value); got != 0 {
+			t.Errorf("parseRetryAfter(%q) = %v, want 0", value, got)
+		}
+	}
+	if got := parseRetryAfter("120"); got != 2*time.Minute {
+		t.Errorf("parseRetryAfter(120) = %v, want 2m", got)
+	}
+	futureDate := time.Now().Add(2 * time.Minute).UTC().Format(http.TimeFormat)
+	if got := parseRetryAfter(futureDate); got < time.Minute || got > 3*time.Minute {
+		t.Errorf("parseRetryAfter(futureDate) = %v, want ~2m", got)
 	}
 }
 
