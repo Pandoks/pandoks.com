@@ -783,6 +783,24 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 			Expect(valkeyCliAs(namespace, masterPodName, "admin", newAdminPassword, "", "client", "kill", "type", "replica")).To(Equal("1\n"))
 			Eventually(replicaClientID).Should(And(Not(BeEmpty()), Not(Equal(originalReplicaClientID))))
 		})
+
+		It("logs no failed admin logins once the rotated password reaches the pods", func() {
+			for _, podName := range podNames(namespace) {
+				Eventually(e2e.Run).WithArguments("", "kubectl", "-n", namespace, "exec", podName, "-c", "valkey", "--", "cat", "/etc/valkey-admin/applied").
+					WithTimeout(3 * time.Minute).Should(Equal(newAdminPassword))
+				Expect(valkeyCliAs(namespace, podName, "admin", newAdminPassword, "", "acl", "log", "reset")).To(Equal("OK\n"), podName)
+			}
+			// NOTE: background admin checks in the pod poll every 5s, so 12s covers at least two rounds
+			Consistently(func(g Gomega) {
+				for _, podName := range podNames(namespace) {
+					aclLogJSON, err := valkeyCliAs(namespace, podName, "admin", newAdminPassword, "", "-3", "--json", "acl", "log")
+					g.Expect(err).NotTo(HaveOccurred(), podName)
+					var aclLogEntries []struct{ Reason, Username string }
+					g.Expect(json.Unmarshal([]byte(aclLogJSON), &aclLogEntries)).To(Succeed(), podName)
+					g.Expect(aclLogEntries).NotTo(ContainElement(struct{ Reason, Username string }{"auth", "admin"}), podName)
+				}
+			}).WithTimeout(12 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
+		})
 	})
 
 	Context("replication", Ordered, func() {
