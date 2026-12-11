@@ -256,10 +256,12 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
    Cloudflare account ID), and `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`), stripping
    the old org's `secretsprovider`, `encryptedkey`, `secure:` keys, and `Pulumi.dev.yaml`'s
    `DeviceLoginCaCertificate` (otherwise init/bootstrap fails on old key/CA). This assumes the same
-   Cloudflare, GitHub, Tailscale, and OVH accounts: for others, also replace the `pandoks` names
-   hard-coded in `infra/` (domain & Pages project, GitHub org/repo, tailnet owner, OVH app key &
-   VPS, cluster-admin user). S3 runner bucket names (`infra/storage.ts`) are global, so rename them
-   or delete the old org's first. Then continue at step 2 of [New-Org Setup](#new-org-setup).
+   Cloudflare, GitHub, Tailscale, and OVH accounts: for others, also replace the account-specific
+   values hard-coded in `infra/` (domain & Pages project, GitHub org/repo, tailnet owner & device
+   hostnames, OVH app key & VPS, cluster-admin user). Delete or rename what the old org still holds
+   first: S3 runner buckets (`infra/storage.ts`) and API Gateway domains (`infra/api.ts`) are unique
+   across AWS accounts, and its Cloudflare and Hetzner resources block the new ones. Then continue
+   at step 2 of [New-Org Setup](#new-org-setup).
 
 #### Add a Developer (SSO user)
 
