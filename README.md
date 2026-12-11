@@ -258,10 +258,10 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
    `DeviceLoginCaCertificate` (otherwise init/bootstrap fails on old key/CA). This assumes the same
    Cloudflare, GitHub, Tailscale, and OVH accounts: for others, also replace the account-specific
    values hard-coded in `infra/` (domain & Pages project, GitHub org/repo, tailnet owner & device
-   hostnames, OVH app key & VPS, cluster-admin user). Delete or rename what the old org still holds
-   first: S3 runner buckets (`infra/storage.ts`) and API Gateway domains (`infra/api.ts`) are unique
-   across AWS accounts, and its Cloudflare and Hetzner resources block the new ones. Then continue
-   at step 2 of [New-Org Setup](#new-org-setup).
+   hostnames, OVH app key & VPS, cluster-admin user). Delete what the old org still holds first, or
+   change the names `infra/` creates: S3 runner buckets (`infra/storage.ts`) and API Gateway domains
+   (`infra/api.ts`) are unique across AWS accounts, and its Cloudflare and Hetzner resources block
+   the new ones. Then continue at step 2 of [New-Org Setup](#new-org-setup).
 
 #### Add a Developer (SSO user)
 
