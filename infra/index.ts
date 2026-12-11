@@ -3,7 +3,7 @@ import { isCoreStack } from '@pandoks.com/infra/stack';
 import { outputs as secretOutputs } from './secrets.ts';
 import { outputs as dnsOutputs } from './dns.ts';
 import { outputs as awsOutputs } from './aws.ts';
-import { outputs as apiOutputs } from './api.ts';
+import './api.ts';
 import './github.ts';
 import './website.ts';
 import { outputs as tailscaleOutputs } from './tailscale.ts';
@@ -29,7 +29,6 @@ export default {
   ...secretOutputs,
   ...dnsOutputs,
   ...awsOutputs,
-  ...apiOutputs,
   ...tailscaleOutputs,
   ...kubernetesOutputs,
   ...coreOutputs

@@ -6,11 +6,10 @@ import { createFunction, createValidatedCertificate } from '@pandoks.com/infra/a
 import { isProduction, STAGE_NAME } from '@pandoks.com/infra/stack';
 import { secrets } from './secrets.ts';
 import { cloudflareZoneId, domain } from './dns.ts';
-import { githubOrg, githubRepositoryName } from './github.ts';
+import { githubOrg, githubRepositoryName, NOTION_BLOG_DATABASE_ID } from './github.ts';
 import type { NotionWebhookEnvironment, TextSmsEnvironment } from '../apps/functions/src/env.d.ts';
 
 const apiDomain = `api.${domain}`;
-const NOTION_BLOG_DATABASE_ID = '20f1bb259e4b804ba24be1ceebf4c761';
 const functionsDirectory = join(import.meta.dirname, '../apps/functions/src');
 
 export const textFunction = createFunction({
@@ -139,5 +138,3 @@ new cloudflare.DnsRecord('ApiDnsRecord', {
   proxied: false,
   ttl: 60
 });
-
-export const outputs = { NotionBlogDatabaseId: NOTION_BLOG_DATABASE_ID };
