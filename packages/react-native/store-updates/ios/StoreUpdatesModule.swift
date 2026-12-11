@@ -1,6 +1,11 @@
 import ExpoModulesCore
 import StoreKit
 
+private enum UpdateMode: String, Enumerable {
+  case flexible
+  case immediate
+}
+
 public class StoreUpdatesModule: Module {
   private let productViewControllerDelegate = ProductViewControllerDelegate()
 
@@ -19,7 +24,7 @@ public class StoreUpdatesModule: Module {
       return ["available": available, "storeVersion": storeApp.version]
     }
 
-    AsyncFunction("startStoreUpdate") { (_: String) async throws in
+    AsyncFunction("startStoreUpdate") { (_: UpdateMode) async throws in
       guard let storeApp = try await lookUpStoreApp() else {
         throw Exception(name: "NotInAppStore", description: "This app isn't in the App Store")
       }
@@ -50,34 +55,33 @@ private class ProductViewControllerDelegate: NSObject, SKStoreProductViewControl
 private func compareVersions(_ left: String, _ right: String) -> ComparisonResult {
   let leftParts = left.split(separator: ".").map { Int($0) ?? 0 }
   let rightParts = right.split(separator: ".").map { Int($0) ?? 0 }
-  let count = max(leftParts.count, rightParts.count)
-  for index in 0..<count {
-    let leftPart = index < leftParts.count ? leftParts[index] : 0
-    let rightPart = index < rightParts.count ? rightParts[index] : 0
-    if leftPart != rightPart {
-      return leftPart < rightPart ? .orderedAscending : .orderedDescending
-    }
+  for index in 0..<max(leftParts.count, rightParts.count) {
+    let (leftPart, rightPart) = (index < leftParts.count ? leftParts[index] : 0, index < rightParts.count ? rightParts[index] : 0)
+    if leftPart != rightPart { return leftPart < rightPart ? .orderedAscending : .orderedDescending }
   }
   return .orderedSame
 }
 
-// NOTE: without a country, the lookup only searches the US store, and it takes the
-// storefront's alpha-3 code as alpha-2. The timestamp skips the CDN, which caches
-// lookups for up to a day
+// NOTE: lookup needs alpha-2 country (without it, only searches US); timestamp skips the 1-day CDN cache
 private func lookUpStoreApp() async throws -> StoreApp? {
-  let storefrontCountryCode = await Storefront.current?.countryCode
   var components = URLComponents(string: "https://itunes.apple.com/lookup")!
   var queryItems = [
     URLQueryItem(name: "bundleId", value: Bundle.main.bundleIdentifier),
     URLQueryItem(name: "timestamp", value: String(Date().timeIntervalSince1970)),
   ]
-  if let country = storefrontCountryCode.flatMap({ Locale(identifier: "und_\($0)").region?.identifier }) {
+  if let storefrontCode = await Storefront.current?.countryCode,
+     let country = storefrontCode == "XKS" ? "XK" : Locale(identifier: "und_\(storefrontCode)").region?.identifier
+  {
     queryItems.append(URLQueryItem(name: "country", value: country))
   }
   components.queryItems = queryItems
   let (data, response) = try await URLSession.shared.data(from: components.url!)
-  guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-    throw Exception(name: "LookupFailed", description: "App Store lookup failed")
+  guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
+    let statusCode = (response as? HTTPURLResponse)?.statusCode
+    throw Exception(
+      name: "LookupFailed",
+      description: statusCode.map { "App Store lookup failed with HTTP \($0)" } ?? "App Store lookup failed"
+    )
   }
   return try JSONDecoder().decode(LookupResponse.self, from: data).results.first
 }
