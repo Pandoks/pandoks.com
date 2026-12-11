@@ -16,10 +16,8 @@ function columnsFor(width: number) {
 export default function HomeScreen() {
   const { width: windowWidth } = useWindowDimensions();
   // NOTE: an iPad sidebar narrows the pane beside it, not the window
-  const [measuredPane, setMeasuredPane] = useState<{ windowWidth: number; width: number } | null>(
-    null
-  );
-  const paneWidth = measuredPane?.windowWidth === windowWidth ? measuredPane.width : windowWidth;
+  const [paneWidth, setPaneWidth] = useState<number | null>(null);
+  const width = paneWidth === null ? windowWidth : Math.min(paneWidth, windowWidth);
   const { colors } = useTheme();
   const gridRef = useRef<ComponentRef<typeof View>>(null);
   const [grid, setGrid] = useState({ x: 0, width: 0 });
@@ -39,7 +37,7 @@ export default function HomeScreen() {
   // NOTE: measuring before paint keeps cards off the fold from the first frame
   useLayoutEffect(() => {
     if (fold) measureGrid();
-  }, [fold, insets.left, insets.right, measureGrid, paneWidth, windowWidth]);
+  }, [fold, insets.left, insets.right, measureGrid, width, windowWidth]);
 
   const foldStart = fold ? fold.frame.x - grid.x : 0;
   const foldEnd = fold ? foldStart + fold.frame.width : 0;
@@ -49,20 +47,16 @@ export default function HomeScreen() {
     : [{ flex: 1 }];
   const paneColumns = split
     ? columnsFor(Math.min(foldStart, grid.width - foldEnd))
-    : columnsFor(paneWidth);
+    : columnsFor(width);
   const cardStyle = [styles.card, { backgroundColor: colors.card, borderColor: colors.border }];
 
   return (
     <View
       testID="pane"
       style={styles.root}
-      onLayout={({ nativeEvent }) => {
-        const width = nativeEvent.layout.width;
-        setMeasuredPane((previous) =>
-          previous?.windowWidth === windowWidth && previous.width === width
-            ? previous
-            : { windowWidth, width }
-        );
+      onLayout={(layoutEvent) => {
+        const nextWidth = layoutEvent.nativeEvent.layout.width;
+        setPaneWidth((previous) => (previous === nextWidth ? previous : nextWidth));
       }}
     >
       <Screen title="Home">
