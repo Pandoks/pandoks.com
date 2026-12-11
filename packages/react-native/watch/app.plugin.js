@@ -19,7 +19,7 @@ export default function withWatch(config, options) {
     }
     const projectDirectoryPattern = /^project\(['"]:wear['"]\)\.projectDir\s*=.*$/m;
     contents = projectDirectoryPattern.test(contents)
-      ? contents.replace(projectDirectoryPattern, projectDirectoryLine)
+      ? contents.replace(projectDirectoryPattern, () => projectDirectoryLine)
       : `${contents.trimEnd()}\n${projectDirectoryLine}\n`;
     settingsConfig.modResults.contents = contents;
     return settingsConfig;

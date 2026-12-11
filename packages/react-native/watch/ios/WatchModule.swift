@@ -1,7 +1,11 @@
 import ExpoModulesCore
 import WatchConnectivity
 
+private let watchUnavailableCode = "ERR_WATCH_UNAVAILABLE"
+private let watchUnavailableMessage = "Watch module is not active"
+
 public class WatchModule: Module {
+  private let delegateLock = NSLock()
   private var sessionDelegate: WatchSessionDelegate?
 
   public func definition() -> ModuleDefinition {
@@ -17,32 +21,41 @@ public class WatchModule: Module {
 
     OnCreate {
       guard WCSession.isSupported() else { return }
+      (WCSession.default.delegate as? WatchSessionDelegate)?.invalidate()
       let delegate = WatchSessionDelegate(module: self)
-      self.sessionDelegate = delegate
       WCSession.default.delegate = delegate
+      self.delegateLock.withLock { self.sessionDelegate = delegate }
       WCSession.default.activate()
     }
 
     OnDestroy {
-      guard let delegate = self.sessionDelegate else { return }
-      if WCSession.default.delegate === delegate { WCSession.default.delegate = nil }
-      delegate.invalidate()
-      self.sessionDelegate = nil
+      let delegate = self.delegateLock.withLock {
+        defer { self.sessionDelegate = nil }
+        return self.sessionDelegate
+      }
+      delegate?.invalidate()
     }
 
-    AsyncFunction("updateApplicationContext") { (context: [String: Any]) in
-      guard let delegate = self.sessionDelegate else { throw CancellationError() }
-      try await delegate.waitForActivation()
-      try WCSession.default.updateApplicationContext(context)
+    AsyncFunction("updateApplicationContext") { (context: [String: Any], promise: Promise) in
+      guard let delegate = self.delegateLock.withLock({ self.sessionDelegate }) else {
+        promise.reject(watchUnavailableCode, watchUnavailableMessage)
+        return
+      }
+      delegate.updateApplicationContext(context, promise: promise)
     }
   }
 }
 
 private final class WatchSessionDelegate: NSObject, WCSessionDelegate {
+  private struct PendingContextUpdate {
+    let context: [String: Any]
+    let promise: Promise
+  }
+
   private weak var module: WatchModule?
   private let activationLock = NSLock()
   private var activationError: Error?
-  private var activationWaiters: [CheckedContinuation<Void, Error>] = []
+  private var activationWaiters: [PendingContextUpdate] = []
   private var isInvalidated = false
 
   init(module: WatchModule) {
@@ -54,25 +67,55 @@ private final class WatchSessionDelegate: NSObject, WCSessionDelegate {
   }
 
   func invalidate() {
-    let waiters = activationLock.withLock {
+    let waiters: [PendingContextUpdate] = activationLock.withLock {
+      guard !isInvalidated else { return [] }
       isInvalidated = true
+      if WCSession.default.delegate === self { WCSession.default.delegate = nil }
       defer { activationWaiters.removeAll() }
       return activationWaiters
     }
-    waiters.forEach { $0.resume(throwing: CancellationError()) }
+    waiters.forEach { $0.promise.reject(watchUnavailableCode, watchUnavailableMessage) }
   }
 
   // NOTE: sends fail until the session activates, at launch and while switching watches
-  func waitForActivation() async throws {
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      let outcome: Result<Void, Error>? = activationLock.withLock {
-        if isInvalidated { return .failure(CancellationError()) }
-        if WCSession.default.activationState == .activated { return .success(()) }
-        if let activationError { return .failure(activationError) }
-        activationWaiters.append(continuation)
-        return nil
-      }
-      if let outcome { continuation.resume(with: outcome) }
+  func updateApplicationContext(_ context: [String: Any], promise: Promise) {
+    enum Action {
+      case send
+      case reject(Error)
+      case unavailable
+      case queued
+    }
+
+    let action: Action = activationLock.withLock {
+      if isInvalidated { return .unavailable }
+      if WCSession.default.activationState == .activated { return .send }
+      if let activationError { return .reject(activationError) }
+      activationWaiters.append(PendingContextUpdate(context: context, promise: promise))
+      return .queued
+    }
+
+    switch action {
+    case .send:
+      sendApplicationContext(context, to: WCSession.default, promise: promise)
+    case .reject(let error):
+      promise.reject(error)
+    case .unavailable:
+      promise.reject(watchUnavailableCode, watchUnavailableMessage)
+    case .queued:
+      break
+    }
+  }
+
+  private func sendApplicationContext(
+    _ context: [String: Any],
+    to session: WCSession,
+    promise: Promise
+  ) {
+    do {
+      try session.updateApplicationContext(context)
+      promise.resolve()
+    } catch {
+      promise.reject(error)
     }
   }
 
@@ -83,19 +126,18 @@ private final class WatchSessionDelegate: NSObject, WCSessionDelegate {
     error: Error?
   ) {
     // NOTE: completes as .inactive when switching watches, and sessionDidDeactivate reactivates
-    let (activated, waiters) = activationLock.withLock {
-      () -> (Bool, [CheckedContinuation<Void, Error>]) in
+    let (activated, waiters): (Bool, [PendingContextUpdate]) = activationLock.withLock {
       activationError = error
       guard !isInvalidated, error != nil || activationState == .activated else { return (false, []) }
       defer { activationWaiters.removeAll() }
       return (error == nil, activationWaiters)
     }
     if let error {
-      waiters.forEach { $0.resume(throwing: error) }
+      waiters.forEach { $0.promise.reject(error) }
       return
     }
     guard activated else { return }
-    waiters.forEach { $0.resume() }
+    waiters.forEach { sendApplicationContext($0.context, to: session, promise: $0.promise) }
     module?.sendEvent("onReachabilityChange", ["isReachable": session.isReachable])
     module?.sendEvent("onApplicationContext", session.receivedApplicationContext)
   }
@@ -104,8 +146,12 @@ private final class WatchSessionDelegate: NSObject, WCSessionDelegate {
 
   // NOTE: reactivates for the new watch when the user switches watches
   func sessionDidDeactivate(_ session: WCSession) {
-    activationLock.withLock { activationError = nil }
-    session.activate()
+    let shouldReactivate = activationLock.withLock {
+      guard !isInvalidated else { return false }
+      activationError = nil
+      return true
+    }
+    if shouldReactivate { session.activate() }
   }
 
   func sessionReachabilityDidChange(_ session: WCSession) {
