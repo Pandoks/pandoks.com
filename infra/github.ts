@@ -1,3 +1,4 @@
+import * as pulumi from '@pulumi/pulumi';
 import * as github from '@pulumi/github';
 import * as tailscale from '@pulumi/tailscale';
 import { isCoreStack, isProduction, STAGE_NAME } from '@pandoks.com/infra/stack';
@@ -118,6 +119,24 @@ if (isProduction && githubEnvironment) {
     variableName: 'MOBILE_UPDATES_ASSETS_DOMAIN',
     value: MOBILE_UPDATES_ASSETS_DOMAIN
   });
+
+  const config = new pulumi.Config();
+  const mobileTemplateBackendUrl = config.get('MobileTemplateBackendUrl');
+  if (mobileTemplateBackendUrl) {
+    new github.ActionsVariable('GithubMobileTemplateBackendUrl', {
+      repository: githubRepositoryName,
+      variableName: 'MOBILE_TEMPLATE_BACKEND_URL',
+      value: mobileTemplateBackendUrl
+    });
+  }
+  const mobileTemplateGoogleServicesJson = config.get('MobileTemplateGoogleServicesJson');
+  if (mobileTemplateGoogleServicesJson) {
+    new github.ActionsVariable('GithubMobileTemplateGoogleServicesJson', {
+      repository: githubRepositoryName,
+      variableName: 'MOBILE_TEMPLATE_GOOGLE_SERVICES_JSON',
+      value: mobileTemplateGoogleServicesJson
+    });
+  }
 
   const githubActionsOauthClient = new tailscale.OauthClient(
     `${STAGE_NAME}TailscaleGithubActionsOauthClient`,

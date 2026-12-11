@@ -30,7 +30,10 @@ export function UpdateBanner() {
   const placement =
     Platform.OS === 'ios' && Platform.isPad
       ? { bottom: insets.bottom + 16, right: insets.right + 16 }
-      : ({ bottom: insets.bottom + 72, alignSelf: 'center' } as const);
+      : ({
+          bottom: insets.bottom + (Platform.OS === 'android' ? 88 : 72),
+          alignSelf: 'center'
+        } as const);
   return (
     <Pressable
       accessibilityRole="button"

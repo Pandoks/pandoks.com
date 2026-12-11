@@ -78,7 +78,11 @@ Production publishes only from `publish-mobile-updates.yaml` on `main`, with
 beside a secret:
 
 - `build-mobile-template` exports with no secrets and `cache: none` (never reading the shared `main`
-  pnpm cache).
+  pnpm cache). Optional non-secret repo variables `MOBILE_TEMPLATE_BACKEND_URL` and
+  `MOBILE_TEMPLATE_GOOGLE_SERVICES_JSON` (managed via `MobileTemplateBackendUrl` and
+  `MobileTemplateGoogleServicesJson` in `Pulumi.production.yaml`) pass `EXPO_PUBLIC_BACKEND_URL` and
+  `GOOGLE_SERVICES_JSON` so exported bundles and Android runtime fingerprints match production
+  builds.
 - `publish-mobile-template` runs in the `main`-only `mobile-updates` GitHub environment with no
   dependency install or Actions cache, reading the repo-level `CLOUDFLARE_API_TOKEN` and
   `CLOUDFLARE_DEFAULT_ACCOUNT_ID` secrets alongside the `mobile-updates` environment's

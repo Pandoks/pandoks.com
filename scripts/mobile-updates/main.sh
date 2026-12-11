@@ -96,12 +96,13 @@ random_uuid() {
 }
 
 add_manifest_asset() {
-  add_manifest_asset_export_dir="$1"
-  add_manifest_asset_uploads_list="$2"
-  add_manifest_asset_assets_domain="$3"
-  add_manifest_asset_path="$4"
-  add_manifest_asset_content_type="$5"
-  add_manifest_asset_extension="$6"
+  add_manifest_asset_kind="$1"
+  add_manifest_asset_export_dir="$2"
+  add_manifest_asset_uploads_list="$3"
+  add_manifest_asset_assets_domain="$4"
+  add_manifest_asset_path="$5"
+  add_manifest_asset_content_type="$6"
+  add_manifest_asset_extension="$7"
   add_manifest_asset_file="${add_manifest_asset_export_dir}/${add_manifest_asset_path}"
   # NOTE: the export ran the app's dependencies, so its paths can't reach the key or quote out of the curl config
   case "${add_manifest_asset_path}" in
@@ -118,13 +119,14 @@ add_manifest_asset() {
     >> "${add_manifest_asset_uploads_list}"
 
   jq -n \
+    --arg kind "${add_manifest_asset_kind}" \
     --arg hash "${add_manifest_asset_hash}" \
     --arg key "$(openssl dgst -md5 -r "${add_manifest_asset_file}" | cut -d ' ' -f 1)" \
     --arg contentType "${add_manifest_asset_content_type}" \
     --arg url "https://${add_manifest_asset_assets_domain}/${add_manifest_asset_hash}" \
     --arg extension "${add_manifest_asset_extension}" \
     '{ hash: $hash, key: $key, contentType: $contentType, url: $url }
-      + if $extension == "" then {} else { fileExtension: ".\($extension)" } end'
+      + if $kind == "launch" then {} else { fileExtension: (if $extension == "" then "" else ".\($extension)" end) } end'
 }
 
 cmd_export() {
@@ -173,12 +175,12 @@ cmd_upload() {
     cmd_upload_key="${cmd_upload_slug}/${cmd_upload_platform}/${cmd_upload_runtime_version}"
     cmd_upload_uploads_list="${cmd_upload_work_dir}/${cmd_upload_platform}-uploads.txt"
     cmd_upload_bundle="$(jq -er --arg platform "${cmd_upload_platform}" '.fileMetadata[$platform].bundle' "${cmd_upload_export_dir}/metadata.json")"
-    cmd_upload_launch_asset="$(add_manifest_asset "${cmd_upload_export_dir}" "${cmd_upload_uploads_list}" "${cmd_upload_assets_domain}" "${cmd_upload_bundle}" application/javascript '')"
+    cmd_upload_launch_asset="$(add_manifest_asset launch "${cmd_upload_export_dir}" "${cmd_upload_uploads_list}" "${cmd_upload_assets_domain}" "${cmd_upload_bundle}" application/javascript '')"
     jq -r --arg platform "${cmd_upload_platform}" \
       '.fileMetadata[$platform].assets[] | if (.path | contains("|")) then error("Unexpected path \(.path)") else "\(.path)|\(.ext // "")" end' \
       "${cmd_upload_export_dir}/metadata.json" > "${cmd_upload_work_dir}/${cmd_upload_platform}-assets.txt"
     while IFS='|' read -r cmd_upload_path cmd_upload_extension; do
-      add_manifest_asset "${cmd_upload_export_dir}" "${cmd_upload_uploads_list}" "${cmd_upload_assets_domain}" "${cmd_upload_path}" '' "${cmd_upload_extension}"
+      add_manifest_asset asset "${cmd_upload_export_dir}" "${cmd_upload_uploads_list}" "${cmd_upload_assets_domain}" "${cmd_upload_path}" '' "${cmd_upload_extension}"
     done < "${cmd_upload_work_dir}/${cmd_upload_platform}-assets.txt" \
       > "${cmd_upload_work_dir}/${cmd_upload_platform}-assets.json"
 
