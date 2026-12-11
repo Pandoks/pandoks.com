@@ -5,7 +5,7 @@ import {
   type ProgressActivityState
 } from '@pandoks.com/react-native-live-updates';
 import { useTheme } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { PermissionsAndroid, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Screen } from '@/components/screen';
@@ -14,23 +14,14 @@ import FocusWidget from '@/widgets/focus-widget';
 const SESSION_MS = 30_000;
 const EXTEND_MS = 10_000;
 
-type Session = {
-  activity: ProgressActivity;
-  state: ProgressActivityState;
-};
+type Session = { activity: ProgressActivity; state: ProgressActivityState };
 
 function formatTime(epochMs: number) {
   return new Date(epochMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-async function endSession(
-  session: Session,
-  title: string,
-  endedAt: number,
-  finalState?: ProgressActivityState
-) {
-  FocusWidget.updateSnapshot({ title, caption: `At ${formatTime(endedAt)}` });
-  await session.activity.end(finalState);
+function enqueue(queue: RefObject<Promise<void>>, operation: () => Promise<void>) {
+  queue.current = queue.current.then(operation, operation).catch(() => {});
 }
 
 function showFocusing(endsAt: number) {
@@ -50,74 +41,92 @@ export default function FocusScreen() {
   const { colors } = useTheme();
   const [session, setSession] = useState<Session | null>(null);
   const [now, setNow] = useState(Date.now);
-  const [pushToken, setPushToken] = useState<string | null>(null);
-  const [starting, setStarting] = useState(false);
-  // NOTE: Start waits for leftovers to end, or their widget cleanup would overwrite the new session's
-  const [recovering, setRecovering] = useState(true);
+  const [token, setToken] = useState<{ activity: ProgressActivity; value: string } | null>(null);
+  // NOTE: Start waits while leftover recovery or a start call is in flight
+  const [busy, setBusy] = useState(true);
   const [startError, setStartError] = useState<string | null>(null);
+  const sessionRef = useRef<Session | null>(null);
+  const nativeQueue = useRef(Promise.resolve());
   const activeActivity = session?.activity ?? null;
+  const pushToken = token?.activity === activeActivity ? token.value : null;
+
+  const finish = useCallback(
+    (title: string, endedAt: number, finalState?: ProgressActivityState) => {
+      const current = sessionRef.current;
+      if (!current) return;
+      sessionRef.current = null;
+      setSession(null);
+      FocusWidget.updateSnapshot({ title, caption: `At ${formatTime(endedAt)}` });
+      enqueue(nativeQueue, () => current.activity.end(finalState));
+    },
+    []
+  );
 
   useEffect(() => {
+    let mounted = true;
     void getProgressActivities()
       .then(async (activities) => {
-        if (activities.length === 0) {
-          return;
-        }
-        // NOTE: iOS can't read a recovered activity's endsAt, but the widget's last timeline entry is its Done
-        const endTimes =
+        if (activities.length === 0) return;
+        // NOTE: iOS can't read a recovered activity's endsAt, so check the widget timeline's Done entry
+        const endTimes = (
           Platform.OS === 'android'
             ? activities.map((activity) => activity.endsAt ?? 0)
-            : (await FocusWidget.getTimeline()).map((entry) => entry.date.getTime());
-        const now = Date.now();
+            : (await FocusWidget.getTimeline()).map((entry) => entry.date.getTime())
+        ).filter((time) => Number.isFinite(time) && time > 0);
+        const currentTime = Date.now();
         const endsAt = endTimes.length > 0 ? Math.max(...endTimes) : Number.POSITIVE_INFINITY;
         FocusWidget.updateSnapshot(
-          endsAt > now
-            ? { title: 'Stopped', caption: `At ${formatTime(now)}` }
+          endsAt > currentTime
+            ? { title: 'Stopped', caption: `At ${formatTime(currentTime)}` }
             : { title: 'Done', caption: `At ${formatTime(endsAt)}` }
         );
         await Promise.all(activities.map((activity) => activity.end()));
       })
-      .finally(() => setRecovering(false));
+      .catch(() => {})
+      .finally(() => {
+        if (mounted) setBusy(false);
+      });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   useEffect(() => {
     if (!activeActivity) return;
-    let active = true;
-    const subscription = activeActivity.addPushTokenListener((token) => {
-      if (active) setPushToken(token);
+    let current = true;
+    const subscription = activeActivity.addPushTokenListener((value) => {
+      if (current) setToken({ activity: activeActivity, value });
     });
     void activeActivity.getPushToken().then(
-      (token) => {
-        if (active && token) setPushToken(token);
+      (value) => {
+        if (current && value) setToken({ activity: activeActivity, value });
       },
       () => {}
     );
     return () => {
-      active = false;
+      current = false;
       subscription.remove();
     };
   }, [activeActivity]);
 
   useEffect(() => {
-    if (!session) {
-      return;
-    }
+    if (!session) return;
     const tick = setInterval(() => setNow(Date.now()), 1000);
-    const finish = setTimeout(() => {
-      setSession(null);
-      setPushToken(null);
-      void endSession(session, 'Done', session.state.endsAt, session.state);
-    }, session.state.endsAt - Date.now());
+    const timeout = setTimeout(
+      () => finish('Done', session.state.endsAt, session.state),
+      Math.max(0, session.state.endsAt - Date.now())
+    );
     return () => {
       clearInterval(tick);
-      clearTimeout(finish);
+      clearTimeout(timeout);
     };
-  }, [session]);
+  }, [session, finish]);
 
   async function start() {
-    setStarting(true);
+    if (busy) return;
+    setBusy(true);
     try {
-      if (Platform.OS === 'android') {
+      if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
         await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
       }
       const startedAt = Date.now();
@@ -128,40 +137,45 @@ export default function FocusScreen() {
         endsAt: startedAt + SESSION_MS
       };
       const activity = await startProgressActivity(state);
-      setPushToken(null);
+      const nextSession = { activity, state };
+      sessionRef.current = nextSession;
       setNow(startedAt);
-      setSession({ activity, state });
+      setSession(nextSession);
       showFocusing(state.endsAt);
       setStartError(null);
     } catch (error) {
       setStartError(error instanceof Error ? error.message : String(error));
     } finally {
-      setStarting(false);
+      setBusy(false);
     }
   }
 
-  async function extend(current: Session) {
+  function extend() {
+    const current = sessionRef.current;
+    if (!current) return;
     const state = {
       ...current.state,
       text: 'Ten more seconds',
       endsAt: current.state.endsAt + EXTEND_MS
     };
-    setSession({ ...current, state });
+    const nextSession = { ...current, state };
+    sessionRef.current = nextSession;
+    setSession(nextSession);
     showFocusing(state.endsAt);
-    await current.activity.update(state);
+    enqueue(nativeQueue, () => nextSession.activity.update(state));
   }
 
-  const remainingSeconds = Math.ceil(
+  const remaining = Math.ceil(
     (session ? Math.max(0, session.state.endsAt - now) : SESSION_MS) / 1000
   );
 
   return (
     <Screen title="Focus">
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <Text style={[styles.timer, { color: colors.text }]}>
-          {`${Math.floor(remainingSeconds / 60)}:${String(remainingSeconds % 60).padStart(2, '0')}`}
+        <Text testID="focus-timer" style={[styles.timer, { color: colors.text }]}>
+          {`${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`}
         </Text>
-        <Text style={[styles.caption, { color: colors.text }]}>
+        <Text testID="focus-caption" style={[styles.caption, { color: colors.text }]}>
           {session?.state.text ??
             startError ??
             'Follow it from the Lock Screen and the Focus widget.'}
@@ -170,37 +184,40 @@ export default function FocusScreen() {
           {session ? (
             <>
               <Pressable
+                testID="focus-extend"
                 accessibilityRole="button"
                 style={[styles.button, { backgroundColor: colors.border }]}
-                onPress={() => extend(session)}
+                onPress={extend}
               >
                 <Text style={[styles.buttonLabel, { color: colors.text }]}>+10 s</Text>
               </Pressable>
               <Pressable
+                testID="focus-stop"
                 accessibilityRole="button"
                 style={[styles.button, { backgroundColor: colors.border }]}
-                onPress={() => {
-                  setSession(null);
-                  setPushToken(null);
-                  void endSession(session, 'Stopped', Date.now());
-                }}
+                onPress={() => finish('Stopped', Date.now())}
               >
                 <Text style={[styles.buttonLabel, { color: colors.text }]}>Stop</Text>
               </Pressable>
             </>
           ) : (
             <Pressable
+              testID="focus-start"
               accessibilityRole="button"
-              disabled={starting || recovering}
+              disabled={busy}
               style={[styles.button, { backgroundColor: colors.primary }]}
-              onPress={start}
+              onPress={() => void start()}
             >
               <Text style={[styles.buttonLabel, { color: 'white' }]}>Start</Text>
             </Pressable>
           )}
         </View>
-        {session && pushToken && (
-          <Text numberOfLines={1} style={[styles.caption, { color: colors.text }]}>
+        {pushToken && (
+          <Text
+            testID="focus-push-token"
+            numberOfLines={1}
+            style={[styles.caption, { color: colors.text }]}
+          >
             {`Push token ${pushToken}`}
           </Text>
         )}

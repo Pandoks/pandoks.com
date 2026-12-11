@@ -16,45 +16,48 @@ import { createLiveActivity, type LiveActivity } from 'expo-widgets';
 export type ProgressActivityState = {
   title: string;
   text: string;
-  /** Epoch ms. iOS fills the progress bar from `startedAt` to `endsAt` without updates. */
   startedAt: number;
   endsAt: number;
 };
 
 export type ProgressActivity = {
   update(state: ProgressActivityState): Promise<void>;
-  /**
-   * Without `finalState` the activity disappears now. iOS keeps showing `finalState` (Done once
-   * `endsAt` passed) until the system dismisses it; Android removes the notification either way.
-   */
   end(finalState?: ProgressActivityState): Promise<void>;
-  /**
-   * iOS: the ActivityKit token for `liveactivity` pushes, `null` until issued; Android Live Updates
-   * have none. Read it, then listen for changes, since a token issued earlier isn't replayed.
-   */
+  // NOTE: iOS only; subscribe with addPushTokenListener before calling getPushToken
   getPushToken(): Promise<string | null>;
   addPushTokenListener(listener: (pushToken: string) => void): EventSubscription;
 };
 
-export type RecoveredProgressActivity = ProgressActivity & {
-  /** Android only, since iOS can't read a running activity's state. */
-  endsAt?: number;
-};
+export type RecoveredProgressActivity = ProgressActivity & { endsAt?: number };
 
 const ProgressLiveActivity = createLiveActivity<ProgressActivityState>(
   'ProgressActivity',
   (state, environment) => {
     'widget';
-    const accentColor = '#FF9F0A';
-    const timerInterval = { lower: new Date(state.startedAt), upper: new Date(state.endsAt) };
-    const isDone = environment.isStale || Date.now() >= state.endsAt;
+    const accent = '#FF9F0A';
+    const isDone =
+      environment.isStale || Date.now() >= state.endsAt || state.endsAt <= state.startedAt;
+    const timerInterval = isDone
+      ? undefined
+      : { lower: new Date(state.startedAt), upper: new Date(state.endsAt) };
+    const title = <Text modifiers={[font({ size: 17, weight: 'semibold' })]}>{state.title}</Text>;
+    const description = (
+      <Text
+        modifiers={[
+          font({ size: 15 }),
+          foregroundStyle({ type: 'hierarchical', style: 'secondary' })
+        ]}
+      >
+        {state.text}
+      </Text>
+    );
     const countdown = (size: number, width: number) => (
       <Text
-        timerInterval={isDone ? undefined : timerInterval}
+        timerInterval={timerInterval}
         modifiers={[
           font({ size, weight: 'semibold' }),
           monospacedDigit(),
-          foregroundStyle(accentColor),
+          foregroundStyle(accent),
           multilineTextAlignment('trailing'),
           frame({ width, alignment: 'trailing' })
         ]}
@@ -64,29 +67,23 @@ const ProgressLiveActivity = createLiveActivity<ProgressActivityState>(
     );
     const progress = (
       <ProgressView
+        value={isDone ? 1 : undefined}
         timerInterval={timerInterval}
         countsDown={false}
-        modifiers={[progressViewStyle('linear'), tint(accentColor), labelsHidden()]}
+        modifiers={[progressViewStyle('linear'), tint(accent), labelsHidden()]}
       />
     );
-    const icon = <Image systemName="timer" color={accentColor} />;
+    const icon = <Image systemName="timer" color={accent} />;
 
     return {
       banner: (
         <VStack alignment="leading" spacing={8} modifiers={[padding({ all: 16 })]}>
           <HStack>
-            <Text modifiers={[font({ size: 17, weight: 'semibold' })]}>{state.title}</Text>
+            {title}
             <Spacer />
             {countdown(17, 64)}
           </HStack>
-          <Text
-            modifiers={[
-              font({ size: 15 }),
-              foregroundStyle({ type: 'hierarchical', style: 'secondary' })
-            ]}
-          >
-            {state.text}
-          </Text>
+          {description}
           {progress}
         </VStack>
       ),
@@ -96,20 +93,13 @@ const ProgressLiveActivity = createLiveActivity<ProgressActivityState>(
       expandedLeading: (
         <HStack spacing={6} modifiers={[padding({ leading: 8 })]}>
           {icon}
-          <Text modifiers={[font({ size: 17, weight: 'semibold' })]}>{state.title}</Text>
+          {title}
         </HStack>
       ),
       expandedTrailing: countdown(17, 64),
       expandedBottom: (
         <VStack alignment="leading" spacing={8} modifiers={[padding({ horizontal: 8 })]}>
-          <Text
-            modifiers={[
-              font({ size: 15 }),
-              foregroundStyle({ type: 'hierarchical', style: 'secondary' })
-            ]}
-          >
-            {state.text}
-          </Text>
+          {description}
           {progress}
         </VStack>
       )
@@ -117,12 +107,29 @@ const ProgressLiveActivity = createLiveActivity<ProgressActivityState>(
   }
 );
 
+function ignoreMissing<T>(promise: Promise<T>, fallback: T): Promise<T> {
+  return promise.catch((error: unknown) => {
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      error.code === 'ERR_LIVE_ACTIVITY_NOT_FOUND'
+    ) {
+      return fallback;
+    }
+    throw error;
+  });
+}
+
 function toProgressActivity(liveActivity: LiveActivity<ProgressActivityState>): ProgressActivity {
   return {
-    update: (nextState) => liveActivity.update(nextState, new Date(nextState.endsAt)),
+    update: (state) => ignoreMissing(liveActivity.update(state, new Date(state.endsAt)), undefined),
     end: (finalState) =>
-      finalState ? liveActivity.end('default', finalState) : liveActivity.end('immediate'),
-    getPushToken: () => liveActivity.getPushToken(),
+      ignoreMissing(
+        finalState ? liveActivity.end('default', finalState) : liveActivity.end('immediate'),
+        undefined
+      ),
+    getPushToken: () => ignoreMissing(liveActivity.getPushToken(), null),
     addPushTokenListener: (listener) =>
       liveActivity.addPushTokenListener(({ pushToken }) => listener(pushToken))
   };
@@ -136,7 +143,6 @@ export function startProgressActivity(state: ProgressActivityState): Promise<Pro
   });
 }
 
-/** Running activities, including ones that outlived an earlier app process. */
 export function getProgressActivities(): Promise<RecoveredProgressActivity[]> {
   return Promise.resolve(ProgressLiveActivity.getInstances().map(toProgressActivity));
 }

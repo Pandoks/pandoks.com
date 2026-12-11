@@ -13,12 +13,14 @@ const LiveUpdates = requireNativeModule<{
   active(): Promise<{ id: string; endsAt: number }[]>;
 }>('LiveUpdates');
 
+const noopSubscription = { remove() {} };
+
 function toProgressActivity(id: string): ProgressActivity {
   return {
-    update: (nextState) => LiveUpdates.update(id, nextState),
+    update: (state) => LiveUpdates.update(id, state),
     end: () => LiveUpdates.end(id),
     getPushToken: () => Promise.resolve(null),
-    addPushTokenListener: () => ({ remove() {} })
+    addPushTokenListener: () => noopSubscription
   };
 }
 
@@ -27,7 +29,6 @@ export async function startProgressActivity(
 ): Promise<ProgressActivity> {
   const id = uuid.v4();
   await LiveUpdates.start(id, state);
-
   return toProgressActivity(id);
 }
 
