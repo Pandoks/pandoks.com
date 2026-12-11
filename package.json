@@ -9,7 +9,6 @@
   },
   "scripts": {
     "sso": "aws sso login --use-device-code --no-browser",
-    "bootstrap": "./scripts/bootstrap.sh",
     "tools:install": "mise install --yes",
     "cluster": "./scripts/cluster/main.sh",
     "local:init": "pnpm cluster k3d deps up && pnpm cluster k3d up && pnpm local:build && pnpm local:push && pnpm cluster deploy local --bootstrap --kubeconfig \"$(k3d kubeconfig write local-cluster)\" && pnpm cluster deploy local --kubeconfig \"$(k3d kubeconfig write local-cluster)\"",

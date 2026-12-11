@@ -27,7 +27,8 @@
     <a href="#getting-started">Getting Started</a> ·
     <a href="#local-kubernetes">Local Kubernetes</a> ·
     <a href="#infrastructure">Infrastructure</a> ·
-    <a href="#bootstrap">Bootstrap</a>
+    <a href="#bootstrap">Bootstrap</a> ·
+    <a href="#device-login">Device Login</a>
   </p>
 </div>
 
@@ -48,17 +49,20 @@
 [mise](https://mise.jdx.dev/installing-mise.html), [Docker](https://docs.docker.com/get-docker/),
 and _(cloud clusters only)_ [Tailscale](https://tailscale.com/download).
 
+For an already-bootstrapped org (new org: start at [Bootstrap](#bootstrap)):
+
 ```sh
 ./scripts/setup.sh
 ```
 
-Installs `mise` tools and `pnpm` dependencies, configures/signs into `pandoks-dev` AWS SSO, sets up
-the Pulumi R2 state profile, and verifies access (idempotent — rerun anytime). Developers only need
-an IAM Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS
-credentials.
+Installs `mise` tools and `pnpm` dependencies, signs into `pandoks-dev` AWS SSO, and verifies Pulumi
+state access (idempotent). Shared AWS profiles live in `.aws/config` (wired via `mise`; override
+`AWS_CONFIG_FILE` in gitignored `mise.local.toml` for custom profiles). Developers only need an IAM
+Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS credentials.
 
 > [!NOTE]
-> AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh.
+> AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh. Always-on or agent machines
+> can use [`./scripts/setup.sh --device`](#device-login) instead of SSO.
 
 ## Local Kubernetes
 
@@ -127,25 +131,40 @@ syncs them in ([k3s/README.md](./k3s/README.md#secrets)).
 
 ## Bootstrap
 
-**Admin-only** one-time setup for the production (`pandoks-production`) and non-production
-(`pandoks-dev`) AWS accounts (idempotent — rerun anytime; developers use `./scripts/setup.sh`
-instead):
+**Admin-only** (idempotent — rerun anytime; needs OpenSSL 3.5+; developers use `./scripts/setup.sh`,
+always-on hosts use [`./scripts/setup.sh --device`](#device-login)). New orgs: complete
+[Initial AWS Setup](#1-initial-aws-setup-once) first:
 
 ```sh
-pnpm bootstrap
+# Installs tools & deps; prompts for AWS SSO, GitHub, Cloudflare, and 2 R2 API tokens
+./scripts/bootstrap.sh
+
+# Set every infra/secrets.ts secret (--raw < <file> for multiline keys; missing fails deploy)
+pulumi config set --secret --stack dev <Name>
+AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
+
+# PR & merge .aws/config, Pulumi.yaml & Pulumi.{production,dev}.yaml (main deploys production), then deploy dev
+pulumi up --stack dev
 ```
+
+`./scripts/bootstrap.sh` provisions:
 
 - **`pandoks-production`** (production)
   - Cloudflare R2 state bucket (`pandoks-pulumi-state`)
   - KMS key `alias/pulumi-production`
-  - SSM R2 token (`/pulumi/r2-state-credentials`)
+  - SSM R2 token (`/pulumi/r2-state-credentials`) and device-login CA key (`/device-login/ca-key`,
+    ML-DSA-65 seed)
+  - Pulumi `production` stack (initialized if missing)
   - GitHub OIDC provider, `PandoksGithubActions` CI role, and repo vars (`AWS_ROLE_ARN`,
     `AWS_REGION`)
 - **`pandoks-dev`** (non-production)
   - KMS key `alias/pulumi-nonproduction`
   - SSM R2 token (`/pulumi/r2-state-credentials`)
-- **Local**
-  - `~/.aws/config` profile `pandoks-pulumi-state`
+  - Pulumi `dev` stack (initialized if missing)
+- **Repo**
+  - `DeviceLoginCaCertificate` in `Pulumi.dev.yaml`
+  - `secretsprovider` and `encryptedkey` in `Pulumi.<stack>.yaml`, when `production` or `dev` is
+    initialized without them
 
 <details>
 <summary><strong>AWS Organizations &amp; IAM Identity Center (SSO) setup</strong></summary>
@@ -164,11 +183,17 @@ pnpm bootstrap
 #### 1. Initial AWS Setup (once)
 
 1. Create an AWS **management account**, open **AWS Organizations → AWS accounts**, and create two
-   member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each).
-2. Enable **IAM Identity Center** in `us-west-1` and create the `AdministratorAccess` permission set
-   (plus `ReadOnlyAccess` if needed).
-3. Put each member account's 12-digit ID in `aws:allowedAccountIds` in `Pulumi.production.yaml` and
-   `Pulumi.dev.yaml`, then run `pnpm bootstrap`.
+   member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each). Also
+   required: a Cloudflare account with R2 and the `pandoks.com` zone, plus GitHub repo admin.
+2. Enable **IAM Identity Center** in `us-west-1`, create the `AdministratorAccess` permission set
+   (plus `ReadOnlyAccess` if needed), create your SSO user (**Users → Add user**), and assign it
+   `AdministratorAccess` on **both** accounts.
+3. Update `.aws/config` (`sso_start_url`, both account IDs), `Pulumi.yaml` (`backend.url` bucket &
+   Cloudflare account ID), and `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`). Delete the
+   previous org's `secretsprovider`, `encryptedkey`, and every key with a `secure:` value from both
+   stack files, plus `DeviceLoginCaCertificate` from `Pulumi.dev.yaml` (otherwise stack init fails
+   trying to decrypt the old key and bootstrap rejects the old CA), then run
+   [Bootstrap](#bootstrap).
 
 #### 2. Add a Developer (SSO user)
 
@@ -176,8 +201,57 @@ pnpm bootstrap
 2. Assign their user `AdministratorAccess` on **`pandoks-dev`** (no access on `pandoks-production`,
    or `ReadOnlyAccess` for logs; admins get `AdministratorAccess` on both).
 3. Add them to the GitHub repo (and Tailscale if they need cloud `dev` cluster access).
-4. On their laptop, they run `./scripts/setup.sh` — it writes the `pandoks-dev` AWS SSO profile
-   automatically and prompts only for the browser SSO sign-in.
+4. On their laptop, they run `./scripts/setup.sh` — the `pandoks-dev` SSO profile is committed in
+   `.aws/config`, so it prompts only for the browser SSO sign-in.
+
+---
+
+</details>
+
+## Device Login
+
+Always-on AWS `dev` login via
+[IAM Roles Anywhere](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html)
+(`dev` only; developers use SSO). Issues a 1-year `ML-DSA-65` cert in `~/.pandoks/device-login/`
+that mints 1-hour sessions on demand.
+
+**Prerequisites:** `mise`, OpenSSL 3.5+ (`ML-DSA-65`; Homebrew `openssl` first on `PATH` on macOS),
+[`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
+v1.8.0+, admin SSO on `pandoks-production`.
+
+```sh
+# 1. Admin, once: create CA, commit Pulumi.dev.yaml, deploy dev
+./scripts/bootstrap.sh
+pulumi up --stack dev
+
+# 2. Target host: enroll, then commit Pulumi.dev.yaml
+./scripts/setup.sh --device [<name>]
+```
+
+`mise.toml` auto-loads `~/.pandoks/device-login/profile` across worktrees. Defaults to
+`AdministratorAccess` in `dev`; set `DeviceLoginPolicyArns` in `Pulumi.dev.yaml` to narrow it.
+
+<details>
+<summary><strong>Renew, revoke &amp; rotate</strong></summary>
+
+---
+
+- **Renew:** Rerun `./scripts/setup.sh --device` (delete `~/.pandoks/device-login/<name>.pem` first
+  if not yet expired).
+- **Revoke:** Move `<name>` from `DeviceLoginDeviceNames` to `DeviceLoginRevokedDeviceNames` in
+  `Pulumi.dev.yaml`, PR, and run `pulumi up --stack dev`.
+- **Emergency disable** (IDs from `pulumi stack output --stack dev`; re-enable via
+  `pulumi up --refresh --stack dev`):
+
+  ```sh
+  aws rolesanywhere disable-profile --profile-id <id>
+  aws rolesanywhere disable-trust-anchor --trust-anchor-id <id>
+  ```
+
+- **Rotate leaked CA:** Disable anchor, delete SSM `/device-login/ca-key` (`pandoks-production`),
+  `pulumi config rm --stack dev DeviceLoginCaCertificate`, rerun `./scripts/bootstrap.sh`, PR,
+  `pulumi up --refresh --stack dev`, then rerun `./scripts/setup.sh --device` per host (and rotate
+  dev `/pulumi/r2-state-credentials` if using `AdministratorAccess`).
 
 ---
 

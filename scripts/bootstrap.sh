@@ -12,15 +12,26 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/log.sh"
 . "${REPO_ROOT}/scripts/lib/prompt.sh"
 . "${REPO_ROOT}/scripts/lib/ui.sh"
+. "${REPO_ROOT}/scripts/lib/tools.sh"
 . "${REPO_ROOT}/scripts/lib/aws.sh"
+. "${REPO_ROOT}/scripts/lib/device.sh"
 
 readonly KMS_PRODUCTION_ALIAS='pulumi-production'
 readonly KMS_NONPRODUCTION_ALIAS='pulumi-nonproduction'
+readonly SSM_READ_WRITE_NAME='/pulumi/r2-state-credentials'
 readonly GITHUB_OIDC_HOST='token.actions.githubusercontent.com'
 readonly CI_ROLE_NAME='PandoksGithubActions'
 
 usage() {
-  printf "Usage: %s\n\nAdmin-only one-time bootstrap for both AWS member accounts:\n  - pandoks-production: R2 state bucket, KMS key, SSM R2 token, CI OIDC role, GitHub vars\n  - pandoks-dev: nonproduction KMS key, SSM R2 token\n  - local ~/.aws/config profile for Pulumi state\n" "$0"
+  printf "%bUsage:%b %s\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
+  printf "Admin-only one-time bootstrap: sets up mise tools, pnpm deps, and both AWS member accounts.\n\n" >&2
+
+  printf "%bProvisions:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 token, Pulumi production stack, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bpandoks-dev%b         Nonproduction KMS key, SSM R2 token, Pulumi dev stack\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bdevice-login%b        Root CA key (prod SSM) and cert (Pulumi.dev.yaml)\n\n" "${GREEN}" "${NORMAL}" >&2
+
+  exit "${1:-0}"
 }
 
 ensure_github_login() {
@@ -35,11 +46,11 @@ ensure_github_login() {
 ensure_cloudflare_login() {
   ensure_cloudflare_login_account_id=$1
 
-  if ensure_cloudflare_login_whoami=$(wrangler whoami --json 2> /dev/null); then
+  if ensure_cloudflare_login_whoami=$(pnpm exec wrangler whoami --json 2> /dev/null); then
     print_ok "Cloudflare login"
   else
-    run_device_login "Cloudflare" wrangler login --device --browser=false
-    ensure_cloudflare_login_whoami=$(wrangler whoami --json)
+    run_device_login "Cloudflare" pnpm exec wrangler login --device --browser=false
+    ensure_cloudflare_login_whoami=$(pnpm exec wrangler whoami --json)
     print_added "Cloudflare login"
   fi
 
@@ -54,11 +65,11 @@ ensure_r2_bucket() {
 
   # NOTE: wrangler asks which account to use when several are logged in, so every call names one
   # TODO: lists only 20 buckets: https://github.com/cloudflare/workers-sdk/issues/15103
-  ensure_r2_bucket_list=$(CLOUDFLARE_ACCOUNT_ID="${ensure_r2_bucket_account_id}" wrangler r2 bucket list)
+  ensure_r2_bucket_list=$(CLOUDFLARE_ACCOUNT_ID="${ensure_r2_bucket_account_id}" pnpm exec wrangler r2 bucket list)
   if printf '%s\n' "${ensure_r2_bucket_list}" | grep "^name: *${ensure_r2_bucket_name}\$" > /dev/null; then
     print_ok "R2 bucket ${ensure_r2_bucket_name}"
   else
-    CLOUDFLARE_ACCOUNT_ID="${ensure_r2_bucket_account_id}" wrangler r2 bucket create "${ensure_r2_bucket_name}"
+    CLOUDFLARE_ACCOUNT_ID="${ensure_r2_bucket_account_id}" pnpm exec wrangler r2 bucket create "${ensure_r2_bucket_name}"
     print_added "R2 bucket ${ensure_r2_bucket_name}"
   fi
 }
@@ -121,6 +132,25 @@ store_token_parameter() {
   printf '{"Version":1,"AccessKeyId":"%s","SecretAccessKey":"%s"}\n' "${store_token_parameter_access_key_id}" "${store_token_parameter_secret}" > "${store_token_parameter_file}"
   aws ssm put-parameter --region "${store_token_parameter_region}" --type SecureString --key-id "alias/${store_token_parameter_kms_alias}" --name "${store_token_parameter_name}" --value "file://${store_token_parameter_file}" > /dev/null
   rm -f "${store_token_parameter_file}"
+}
+
+ensure_pulumi_stack() {
+  ensure_pulumi_stack_name=$1
+  ensure_pulumi_stack_kms_alias=$2
+  ensure_pulumi_stack_region=$3
+
+  ensure_pulumi_stack_list=$(pulumi stack ls --json) \
+    || die "Could not list Pulumi stacks"
+  if printf '%s\n' "${ensure_pulumi_stack_list}" \
+    | jq -e --arg name "${ensure_pulumi_stack_name}" 'any(.[]; .name == $name)' > /dev/null; then
+    print_ok "Pulumi stack ${ensure_pulumi_stack_name}"
+  else
+    pulumi stack init "${ensure_pulumi_stack_name}" \
+      --no-select \
+      --secrets-provider "awskms://alias/${ensure_pulumi_stack_kms_alias}?region=${ensure_pulumi_stack_region}" \
+      || die "Could not initialize Pulumi stack ${ensure_pulumi_stack_name}"
+    print_added "Pulumi stack ${ensure_pulumi_stack_name}"
+  fi
 }
 
 ensure_github_oidc_provider() {
@@ -195,9 +225,12 @@ ensure_github_variable() {
 
 cleanup_on_exit() {
   cleanup_device_login
-  if [ -n "${store_token_parameter_file:-}" ]; then
-    rm -f "${store_token_parameter_file}"
-  fi
+  remove_device_login_temp_dir
+  for cleanup_on_exit_file in "${ensure_mise_tools_log:-}" "${ensure_pnpm_dependencies_log:-}" "${store_token_parameter_file:-}"; do
+    if [ -n "${cleanup_on_exit_file}" ]; then
+      rm -f "${cleanup_on_exit_file}"
+    fi
+  done
   if [ -t 0 ]; then
     stty echo
   fi
@@ -208,7 +241,6 @@ bootstrap_prod() {
   export AWS_PROFILE
 
   print_section "Production (pandoks-production)"
-  ensure_aws_sso_profile "${AWS_PROFILE}" production
   ensure_aws_login
   verify_aws_account production
   ensure_github_login
@@ -219,7 +251,8 @@ bootstrap_prod() {
   ensure_cloudflare_login "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
   ensure_r2_bucket "${PULUMI_BUCKET}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
   ensure_kms_alias "${KMS_PRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "Pulumi secrets for the production stack"
-  ensure_r2_token_parameter "${PULUMI_SSM_READ_WRITE_NAME}" "${KMS_PRODUCTION_ALIAS}" "Pulumi (prod)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
+  ensure_r2_token_parameter "${SSM_READ_WRITE_NAME}" "${KMS_PRODUCTION_ALIAS}" "Pulumi (prod)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
+  ensure_pulumi_stack production "${KMS_PRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}"
   ensure_github_oidc_provider
   ensure_github_role "${bootstrap_prod_aws_account_id}" "${bootstrap_prod_repo}"
 }
@@ -229,11 +262,11 @@ bootstrap_dev() {
   export AWS_PROFILE
 
   print_section "Non-production (pandoks-dev)"
-  ensure_aws_sso_profile "${AWS_PROFILE}" dev
   ensure_aws_login
   verify_aws_account dev
   ensure_kms_alias "${KMS_NONPRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "Pulumi secrets for non-production stacks"
-  ensure_r2_token_parameter "${PULUMI_SSM_READ_WRITE_NAME}" "${KMS_NONPRODUCTION_ALIAS}" "Pulumi (dev)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
+  ensure_r2_token_parameter "${SSM_READ_WRITE_NAME}" "${KMS_NONPRODUCTION_ALIAS}" "Pulumi (dev)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
+  ensure_pulumi_stack dev "${KMS_NONPRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}"
 }
 
 main() {
@@ -241,7 +274,6 @@ main() {
     '') ;;
     -h | --help)
       usage
-      exit 0
       ;;
     *)
       die "Unknown argument: $1"
@@ -249,17 +281,21 @@ main() {
   esac
 
   trap 'cleanup_on_exit' EXIT
-  trap 'exit 130' INT TERM
+  trap 'exit 130' HUP INT TERM
   cd "${REPO_ROOT}"
 
   read_pulumi_config
   print_banner "Pulumi Bootstrap" "${PULUMI_AWS_REGION} · ${PULUMI_BUCKET}"
 
+  print_section "Toolchain & Dependencies"
+  ensure_mise_tools
+  ensure_pnpm_dependencies
+
   bootstrap_prod
   bootstrap_dev
 
-  print_section "Local Profile"
-  ensure_pulumi_state_profile "${PULUMI_AWS_REGION}"
+  print_section "Device Login"
+  ensure_device_login_ca "${KMS_PRODUCTION_ALIAS}"
 
   print_footer "Bootstrap complete"
 }

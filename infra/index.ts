@@ -1,6 +1,7 @@
 import './providers.ts';
 import { isCoreStack } from '@pandoks.com/infra/stack';
 import { outputs as secretOutputs } from './secrets.ts';
+import { outputs as awsOutputs } from './aws.ts';
 import { outputs as apiOutputs } from './api.ts';
 import { outputs as githubOutputs } from './github.ts';
 import './website.ts';
@@ -23,6 +24,7 @@ if (isCoreStack) {
 
 export default {
   ...secretOutputs,
+  ...awsOutputs,
   ...apiOutputs,
   ...githubOutputs,
   ...coreOutputs
