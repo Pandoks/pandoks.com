@@ -83,7 +83,7 @@ EOF
 fi
 
 # NOTE: the cluster bus dials only IPs from nodes.conf; check CLUSTER MYID first so a reused IP can't merge another cluster
-meet_moved_peers() {
+(
   # NOTE: until the server is up and the peers resolve, a failed lookup or command just waits for the next round
   set +e
   export VALKEYCLI_AUTH="${primary_admin_password}"
@@ -92,23 +92,22 @@ meet_moved_peers() {
       VALKEYCLI_AUTH=$(cat /etc/valkey-admin/applied)
     fi
     valkey-cli --user admin cluster nodes 2> /dev/null \
-      | while read -r meet_moved_peers_id meet_moved_peers_address meet_moved_peers_flags _; do
-        case ",${meet_moved_peers_flags}," in
+      | while read -r peer_id peer_address peer_flags _; do
+        case ",${peer_flags}," in
           *,fail,* | *,fail\?,*) ;;
           *) continue ;;
         esac
         # NOTE: the address is ip:port@bus-port,hostname
-        meet_moved_peers_hostname="${meet_moved_peers_address#*,}"
-        meet_moved_peers_ip=$(getent hosts "${meet_moved_peers_hostname}" | awk '{ print $1; exit }')
-        if [ -z "${meet_moved_peers_ip}" ] || [ "${meet_moved_peers_ip}" = "${meet_moved_peers_address%%:*}" ] \
-          || [ "$(valkey-cli --user admin -h "${meet_moved_peers_ip}" cluster myid 2> /dev/null)" != "${meet_moved_peers_id}" ]; then
+        peer_hostname="${peer_address#*,}"
+        peer_ip=$(getent hosts "${peer_hostname}" | awk '{ print $1; exit }')
+        if [ -z "${peer_ip}" ] || [ "${peer_ip}" = "${peer_address%:*}" ] \
+          || [ "$(valkey-cli --user admin -h "${peer_ip}" cluster myid 2> /dev/null)" != "${peer_id}" ]; then
           continue
         fi
-        echo "Meeting ${meet_moved_peers_hostname} at its new IP ${meet_moved_peers_ip}"
-        valkey-cli --user admin cluster meet "${meet_moved_peers_ip}" 6379 16379
+        echo "Meeting ${peer_hostname} at its new IP ${peer_ip}"
+        valkey-cli --user admin cluster meet "${peer_ip}" 6379 16379
       done
   done
-}
-meet_moved_peers &
+) &
 
 exec "$@"
