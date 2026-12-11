@@ -225,7 +225,8 @@ that mints 1-hour sessions on demand.
 
 **Prerequisites:** `mise`, OpenSSL 3.5+ (`ML-DSA-65`; Homebrew `openssl` first on `PATH` on macOS),
 [`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
-v1.8.0+, admin SSO on `pandoks-production`.
+v1.8.0+, admin SSO on `pandoks-production`, and Google Application Default Credentials
+(`gcloud auth application-default login`) for `pulumi up --stack dev`.
 
 ```sh
 # 1. Admin, once: create CA, commit Pulumi.dev.yaml, deploy dev

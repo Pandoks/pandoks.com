@@ -29,7 +29,7 @@ const mobileTemplateAndroidApp = new gcp.firebase.AndroidApp('FirebaseMobileTemp
 
 const pushServiceAccount = new gcp.serviceaccount.Account(
   'FirebasePushServiceAccount',
-  { project: GCP_PROJECT, accountId: 'push' },
+  { project: GCP_PROJECT, accountId: 'push-service' },
   { dependsOn: firebaseApis }
 );
 

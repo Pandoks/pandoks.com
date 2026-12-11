@@ -42,13 +42,6 @@ type providerRequest struct {
 	body          map[string]any
 }
 
-// fakeProvider speaks the APNs and FCM HTTP/2 wire formats over TLS. Tokens starting with "gone-"
-// are unregistered, "invalid-" are malformed FCM tokens, "busy-" are throttled on their first
-// request, "reset-" have their first APNs request's stream reset, "later-" FCM tokens are told to
-// retry at an HTTP date an hour away, "slow-", "stuck-", and "burst-" block their first request
-// until releaseSlow, releaseStuck, and releaseBurst are closed, "late-gone-" blocks its first
-// request until release is closed and is then unregistered, and "sandbox-" are valid only on the
-// sandbox APNs host while every other APNs token is valid only on production.
 type fakeProvider struct {
 	mutex            sync.Mutex
 	requests         map[string][]providerRequest
@@ -197,7 +190,6 @@ func waitFor(t *testing.T, description string, condition func() bool) {
 	}
 }
 
-// lockedBuffer collects logs written from every goroutine.
 type lockedBuffer struct {
 	mutex  sync.Mutex
 	buffer bytes.Buffer
@@ -240,7 +232,6 @@ func startService(t *testing.T) (string, context.CancelFunc) {
 	return api, cancel
 }
 
-// TestPush runs the service against real Postgres (PG* env).
 func TestPush(t *testing.T) {
 	apnsKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	apnsKeyDER, _ := x509.MarshalPKCS8PrivateKey(apnsKey)

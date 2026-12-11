@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,9 +19,7 @@ import (
 const (
 	// NOTE: a rollout runs up to 4 pods, 2 draining beside 2 new, and 4×5 fits the 25 connections PgDog leaves free
 	databaseConnections = 5
-	// NOTE: two full jobs fill the send slots, so more workers only speed up small jobs. A job uses a
-	// connection only briefly to claim, read its devices, heartbeat, and finish, never across its sends, so
-	// the workers can far outnumber the connections LISTEN leaves them and the API
+	// NOTE: jobs hold a connection only briefly, so workers can safely outnumber the pool for small jobs
 	jobWorkers       = 32
 	jobLease         = 30 * time.Second
 	databaseTimeout  = 5 * time.Second
@@ -52,7 +51,6 @@ type device struct {
 	UpdatedAt                        time.Time
 }
 
-// sender delivers a notification to one device through its platform's provider.
 type sender interface {
 	send(ctx context.Context, device device, job notification) result
 }
@@ -82,7 +80,6 @@ type pushJob struct {
 	completed      atomic.Bool
 }
 
-// claimedJob is a job whose lease a worker holds, with the results of its sends.
 type claimedJob struct {
 	notification
 	notificationID string
@@ -302,7 +299,7 @@ func (service *service) runJob(ctx context.Context, job *pushJob) error {
 				cancel()
 			}
 		case err := <-handled:
-			if err == nil && job.completed.Load() {
+			if err == nil {
 				return nil
 			}
 			return service.failJob(context.WithoutCancel(ctx), job, err)
@@ -331,10 +328,8 @@ func (service *service) releaseJob(ctx context.Context, job *pushJob) error {
 func (service *service) failJob(ctx context.Context, job *pushJob, jobErr error) error {
 	ctx, cancel := context.WithTimeout(ctx, databaseTimeout)
 	defer cancel()
-	if jobErr == nil || errors.Is(jobErr, errPermanent) || job.attempt >= maxAttempts {
-		if jobErr != nil {
-			slog.Error("dropped push job", "job", job.id, "attempt", job.attempt, "error", jobErr)
-		}
+	if errors.Is(jobErr, errPermanent) || job.attempt >= maxAttempts {
+		slog.Error("dropped push job", "job", job.id, "attempt", job.attempt, "error", jobErr)
 		_, err := service.database.Exec(ctx, `DELETE FROM push_jobs WHERE id = $1 AND attempts = $2 AND state = 'running'`, job.id, job.attempt)
 		return err
 	}
@@ -361,8 +356,6 @@ func (service *service) failJob(ctx context.Context, job *pushJob, jobErr error)
 	return nil
 }
 
-// enqueue stores the notification as jobs of at most recipientsPerJob recipients, so a fan-out
-// spreads across every worker.
 func (service *service) enqueue(ctx context.Context, request notification) (int64, error) {
 	var jobs []notification
 	// NOTE: a recipient repeated in two jobs would get it twice
@@ -397,9 +390,6 @@ func (service *service) enqueue(ctx context.Context, request notification) (int6
 	return id, transaction.Commit(ctx)
 }
 
-// deliver sends a job to its devices, then removes unregistered tokens, requeues unsent and
-// retryable sends, and completes the job in one transaction, so a worker that dies before the
-// commit leaves the whole job to another one once its lease runs out.
 func (service *service) deliver(ctx context.Context, queued *pushJob) error {
 	startedAt := time.Now()
 	job := &claimedJob{
@@ -434,7 +424,6 @@ func (service *service) deliver(ctx context.Context, queued *pushJob) error {
 	return nil
 }
 
-// findDevices reads the job's devices.
 func (service *service) findDevices(ctx context.Context, job *claimedJob) ([]device, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseTimeout)
 	defer cancel()
@@ -450,9 +439,7 @@ func (service *service) findDevices(ctx context.Context, job *claimedJob) ([]dev
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[device])
 }
 
-// send starts a send to every device the job has a payload for. Once ctx is done, because the
-// replica is stopping or the lease was lost, it starts no more and leaves the rest to be requeued,
-// so a stopping replica finishes the job before it's killed instead of leaving all of it to be sent again.
+// NOTE: stops starting sends once ctx is done so a stopping replica requeues the rest before exit
 func (service *service) send(ctx context.Context, sends *sync.WaitGroup, job *claimedJob, devices []device) {
 	job.devices = len(devices)
 	for index, device := range devices {
@@ -507,7 +494,6 @@ func (job *claimedJob) record(device device, result result) {
 	}
 }
 
-// finish removes unregistered tokens, requeues unsent and retryable sends, and completes the job in one transaction.
 func (service *service) finish(ctx context.Context, queued *pushJob, job *claimedJob) error {
 	ctx, cancel := context.WithTimeout(ctx, databaseTimeout)
 	defer cancel()
@@ -522,6 +508,10 @@ func (service *service) finish(ctx context.Context, queued *pushJob, job *claime
 		job.unregistered = append(job.unregistered, job.invalidFCM...)
 	}
 	if len(job.unregistered) > 0 {
+		// NOTE: deterministic lock order prevents Postgres 40P01 deadlocks when concurrent jobs prune overlapping tokens
+		slices.SortFunc(job.unregistered, func(left, right device) int {
+			return cmp.Compare(left.Token, right.Token)
+		})
 		tokens, versions := make([]string, len(job.unregistered)), make([]time.Time, len(job.unregistered))
 		for index, device := range job.unregistered {
 			tokens[index], versions[index] = device.Token, device.UpdatedAt

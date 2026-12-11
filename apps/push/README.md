@@ -92,11 +92,11 @@ pulumi config set --secret --raw --stack <stack> AppleApnsKey < AuthKey_XXXXXXXX
 
 For the core stacks (`production` and `dev`), [infra/firebase.ts](/infra/firebase.ts) enables the
 Firebase/FCM APIs, registers `templates/mobile`'s Android app (`com.pandoks.mobiletemplate`), and
-creates the `push` service account with `roles/firebasecloudmessaging.admin` in `pandoks-prod`
-(`production`) or `pandoks-dev` (`dev`), exporting `FirebaseServiceAccountJson` (secret) and
-`FirebaseMobileTemplateAndroidConfig` as Pulumi stack outputs. Create both Google Cloud projects by
-hand in the [console](https://console.cloud.google.com/projectcreate), since a service account can't
-create projects without an organization.
+creates the `push-service` service account with `roles/firebasecloudmessaging.admin` in
+`pandoks-prod` (`production`) or `pandoks-dev` (`dev`), exporting `FirebaseServiceAccountJson`
+(secret) and `FirebaseMobileTemplateAndroidConfig` as Pulumi stack outputs. Create both Google Cloud
+projects by hand in the [console](https://console.cloud.google.com/projectcreate), since a service
+account can't create projects without an organization.
 
 Deploying `dev` locally needs Google Application Default Credentials:
 
