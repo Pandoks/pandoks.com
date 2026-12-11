@@ -299,16 +299,17 @@ rotation. Only what needs the new values waits for step 5.
      - **IAM → Users → `argo-cmp` → Security credentials:** delete its access key (reads
        `/pulumi/r2-state-read-credentials` and decrypts with `alias/pulumi-production`; **Deploy**
        recreates it; Argo can't render prod until then).
+     - **SSM `/device-login/ca-key`:** ML-DSA-65 root CA seed in `pandoks-production`, readable by
+       `PandoksGithubActions`, which can forge `pandoks-dev` IAM Roles Anywhere certs. Run
+       [Device Login](#device-login) (**Emergency disable** — before deleting `pandoks-dev`'s R2
+       token below, or read the profile/trust-anchor IDs via `aws rolesanywhere list-profiles` /
+       `list-trust-anchors`), revoke active STS sessions on `pandoks-dev`'s **IAM → Roles →
+       `device-login` → Revoke sessions**, and audit `pandoks-dev` CloudTrail across every enabled
+       Region (undo unrecognized IAM/resource changes); complete **Rotate leaked CA** in **Rotate**.
      - **R2 state tokens:** Delete the old R2 API tokens backing `/pulumi/r2-state-credentials` and
        `/pulumi/r2-state-read-credentials` in Cloudflare (and `pandoks-dev`'s
        `/pulumi/r2-state-credentials` token if exposed); write replacements to SSM in **Rotate**,
        after the late-OIDC check.
-     - **SSM `/device-login/ca-key`:** ML-DSA-65 root CA seed in `pandoks-production`, readable by
-       `PandoksGithubActions`, which can forge `pandoks-dev` IAM Roles Anywhere certs. Run
-       [Device Login](#device-login) (**Emergency disable**), revoke active STS sessions on
-       `pandoks-dev`'s **IAM → Roles → `device-login` → Revoke sessions**, and audit `pandoks-dev`
-       CloudTrail across every enabled Region (undo unrecognized IAM/resource changes); complete
-       **Rotate leaked CA** in **Rotate**.
      - **CloudTrail (`pandoks-production`) →
        [Event history](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/view-cloudtrail-events.html)**
        (90 days, per Region): audit **every enabled Region** (`PandoksGithubActions` has
@@ -389,6 +390,16 @@ rotation. Only what needs the new values waits for step 5.
      SSM Parameter Store (and `pandoks-dev`'s `/pulumi/r2-state-credentials` if rotated;
      `pulumi config set` below needs `/pulumi/r2-state-credentials`), then complete
      [Device Login](#device-login) (**Rotate leaked CA**).
+   - **Rotate `production`'s Pulumi DEK (`encryptedkey`):** Because this repo is public and
+     `Pulumi.production.yaml`'s `encryptedkey` wraps a static data encryption key that `argo-cmp` or
+     `PandoksGithubActions` could have decrypted before AWS access was revoked, generate a new DEK
+     before writing replacement secrets (re-encrypts `Pulumi.production.yaml` and the R2
+     checkpoint):
+
+     ```sh
+     AWS_PROFILE=pandoks-production pulumi stack change-secrets-provider --stack production 'awskms://alias/pulumi-production?region=us-west-1'
+     ```
+
    - **Write replacement credentials to `Pulumi.production.yaml`:** Start with new PATs in
      `GithubPersonalAccessToken` and `GithubPackageManagementToken`, then rotate every other
      credential in `infra/secrets.ts` — excluding fixed identifiers/phone numbers
