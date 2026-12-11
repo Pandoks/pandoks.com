@@ -7,8 +7,11 @@ import { Screen } from '@/components/screen';
 export default function HomeScreen() {
   const { width: windowWidth } = useWindowDimensions();
   // NOTE: an iPad sidebar narrows the pane beside it, not the window
-  const [paneWidth, setPaneWidth] = useState<number | null>(null);
-  const width = paneWidth ?? windowWidth;
+  const [measuredPane, setMeasuredPane] = useState<{
+    windowWidth: number;
+    width: number;
+  } | null>(null);
+  const width = measuredPane?.windowWidth === windowWidth ? measuredPane.width : windowWidth;
   const { colors } = useTheme();
   // NOTE: Material window size class breakpoints (compact, medium, expanded)
   const columns = width >= 840 ? 3 : width >= 600 ? 2 : 1;
@@ -17,7 +20,14 @@ export default function HomeScreen() {
     <View
       testID="pane"
       style={styles.pane}
-      onLayout={(layoutEvent) => setPaneWidth(layoutEvent.nativeEvent.layout.width)}
+      onLayout={(layoutEvent) => {
+        const nextWidth = layoutEvent.nativeEvent.layout.width;
+        setMeasuredPane((previous) =>
+          previous?.windowWidth === windowWidth && previous.width === nextWidth
+            ? previous
+            : { windowWidth, width: nextWidth }
+        );
+      }}
     >
       <Screen title="Home">
         <View style={styles.grid}>

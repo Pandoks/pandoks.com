@@ -66,6 +66,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-node-pnpm
+        with:
+          filter: '@pandoks.com/mobile...'
 
       - uses: ./.github/actions/setup-mise
         with:
@@ -80,12 +82,11 @@ jobs:
 
       - name: Compile Android release
         working-directory: templates/mobile/android
-        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --build-cache
 
   test-mobile-template-ios:
     if: contains(fromJSON(inputs.jobs), 'mobile-template')
     # NOTE: compiles with the Xcode 27.1+ the template README requires
-    # TODO: move to the GA macos image with Xcode 27, which Renovate can bump https://github.com/actions/runner-images/issues/14404
     runs-on: xcode-27
     env:
       EXPO_NO_TELEMETRY: 1
@@ -93,6 +94,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-node-pnpm
+        with:
+          filter: '@pandoks.com/mobile...'
+          cache: none
 
       - uses: ./.github/actions/setup-mise
         with:
