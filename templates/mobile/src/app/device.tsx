@@ -1,6 +1,7 @@
 import { useTheme } from 'expo-router';
 import {
   Platform,
+  Pressable,
   StyleSheet,
   Text,
   useColorScheme,
@@ -8,6 +9,11 @@ import {
   View
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  scheduleNotification,
+  useDevicePushToken,
+  useNotificationPermission
+} from '@pandoks.com/react-native-notifications';
 
 import { Screen } from '@/components/screen';
 
@@ -38,7 +44,73 @@ export default function DeviceScreen() {
           </View>
         ))}
       </View>
+      <NotificationRows />
     </Screen>
+  );
+}
+
+function NotificationRows() {
+  const { colors } = useTheme();
+  const [permission, requestPermission] = useNotificationPermission();
+  const { token, error } = useDevicePushToken();
+
+  const rows = [
+    ['Notifications', permission?.status],
+    ['Push token', token ?? (error?.message || 'pending')]
+  ];
+  const actions = [
+    { label: 'Allow notifications', onPress: requestPermission },
+    {
+      label: 'Notify in 5 seconds',
+      onPress: () =>
+        scheduleNotification({
+          title: 'Mobile Template',
+          body: 'Tap to open the Device tab',
+          url: '/device',
+          trigger: { seconds: 5 }
+        })
+    }
+  ];
+  const listStyle = [styles.list, { backgroundColor: colors.card, borderColor: colors.border }];
+
+  return (
+    <>
+      <View style={listStyle}>
+        {rows.map(([label, value], index) => (
+          <View
+            key={label}
+            style={[styles.row, index === 0 && styles.firstRow, { borderColor: colors.border }]}
+          >
+            <Text style={[styles.label, { color: colors.text }]}>{label}</Text>
+            {/* TODO: Android clips selectable text instead of truncating it: https://github.com/facebook/react-native/issues/48921 */}
+            <Text
+              style={[styles.value, { color: colors.text }]}
+              numberOfLines={Platform.OS === 'ios' ? 1 : undefined}
+              ellipsizeMode="middle"
+              selectable
+            >
+              {value}
+            </Text>
+          </View>
+        ))}
+      </View>
+      <View style={listStyle}>
+        {actions.map(({ label, onPress }, index) => (
+          <Pressable
+            key={label}
+            role="button"
+            onPress={() => void onPress()}
+            style={({ pressed }) => [
+              styles.row,
+              index === 0 && styles.firstRow,
+              { borderColor: colors.border, opacity: pressed ? 0.5 : 1 }
+            ]}
+          >
+            <Text style={[styles.label, { color: colors.primary }]}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </>
   );
 }
 

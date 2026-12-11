@@ -8,6 +8,21 @@ config plugins in `app.json` or local Expo modules (`npx create-expo-module --lo
 locally, with no EAS. Build iOS with Xcode 27.1 or later: older SDKs letterbox the app on iPhone
 Duo's inner display.
 
+The Device tab demos
+[@pandoks.com/react-native-notifications](/packages/react-native/notifications). Set
+`EXPO_PUBLIC_BACKEND_URL` when building to register its push token with the app's backend.
+
+Android gets a push token only when `GOOGLE_SERVICES_JSON` is set to the Firebase app's
+`google-services.json` contents; `app.config.ts` writes it to `.expo/`. `expo run:android` prebuilds
+only when `android/` is missing, so delete it whenever you switch between plain builds and
+`GOOGLE_SERVICES_JSON` builds:
+
+```sh
+rm -rf templates/mobile/android
+GOOGLE_SERVICES_JSON="$(cat path/to/google-services.json)" \
+  pnpm --filter @pandoks.com/mobile android --variant release
+```
+
 Run from this directory:
 
 ```sh
