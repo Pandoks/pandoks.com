@@ -10,19 +10,19 @@
     "check": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@expo/ui": "58.0.25",
-    "expo": "58.0.21",
-    "expo-widgets": "58.0.25",
+    "@expo/ui": "58.1.1",
+    "expo": "58.1.2",
+    "expo-widgets": "58.0.32",
     "react": "19.3.0",
-    "react-native": "0.88.1"
+    "react-native": "0.88.2"
   },
   "devDependencies": {
-    "@expo/ui": "58.0.25",
+    "@expo/ui": "58.1.1",
     "@types/react": "19.3.0",
-    "expo": "58.0.21",
-    "expo-widgets": "58.0.25",
+    "expo": "58.1.2",
+    "expo-widgets": "58.0.32",
     "react": "19.3.0",
-    "react-native": "0.88.1",
+    "react-native": "0.88.2",
     "typescript": "6.0.3"
   }
 }

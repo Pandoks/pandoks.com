@@ -110,6 +110,7 @@ jobs:
             actions:
               - '.github/workflows/**'
               - '.github/actions/**'
+              - '.github/actionlint.yaml'
             renovate:
               - 'renovate.json'
               - 'renovate.json5'
@@ -119,6 +120,7 @@ jobs:
               - '.github/workflows/checks.yaml'
             infra:
               - 'infra/**'
+              - 'packages/infra/**'
               - 'apps/functions/src/**'
               - 'scripts/lib/**'
               - 'Pulumi*.yaml'

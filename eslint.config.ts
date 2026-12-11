@@ -194,7 +194,10 @@ export default defineConfig([
   },
 
   // REACT RULES
-  { files: ['**/*.tsx', 'templates/mobile/**/*.ts'], ...reactHooks.configs.flat.recommended },
+  {
+    files: ['**/*.tsx', 'templates/mobile/**/*.ts', 'packages/react-native/**/*.ts'],
+    ...reactHooks.configs.flat.recommended
+  },
   {
     files: ['**/*.tsx'],
     rules: {
