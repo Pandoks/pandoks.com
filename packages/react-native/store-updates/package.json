@@ -1,0 +1,21 @@
+{
+  "name": "@pandoks.com/react-native-store-updates",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "expo": "58.1.2",
+    "react-native": "0.88.2"
+  },
+  "devDependencies": {
+    "expo": "58.1.2",
+    "react-native": "0.88.2",
+    "typescript": "6.0.3"
+  }
+}
