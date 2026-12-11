@@ -68,17 +68,25 @@ runtime version, so non-production and production builds never get each other's 
 
 `publish` runs `export`, then `upload`. `export` runs `expo export` and saves the app's public
 config, certificate, and runtime versions beside it; `upload` checks the signing key against that
-certificate, uploads the files to R2 in parallel, then signs and writes each platform's manifest to
-KV. Every publish is a new update, so to roll back, revert the change on `main`.
+certificate, builds each platform's manifest, skips platforms whose manifest and signing key match
+what is already in KV, signs changed manifests, uploads their files to R2 in parallel, and writes
+the signed manifests to KV. Every changed publish gets a new update ID, so to roll back, revert the
+change on `main`.
 
-Production publishes only from `deploy-infra.yaml` on `main`, split so the app's dependencies never
-run beside a secret: `build-mobile-template` exports with no secrets, AWS, or OIDC token, and
-`publish-mobile-template` uploads the artifact without installing anything, using the Cloudflare
-token and the `MOBILE_UPDATES_*` secret and variables in the `main`-only `mobile-updates` GitHub
-environment. One build and one publish run at a time, and a newer pending run replaces an older
-pending one. Each run exports its own commit, and GitHub queues jobs by when they start waiting, not
-by merge order, so merges close together can publish an older commit last or cancel the newer
-merge's pending job; rerun the newer merge's jobs to publish it. Other stacks:
+Production publishes only from `publish-mobile-updates.yaml` on `main`, with
+`permissions: contents: read` (no AWS OIDC token) and split so the app's dependencies never run
+beside a secret:
+
+- `build-mobile-template` exports with no secrets and `cache: none` (never reading the shared `main`
+  pnpm cache).
+- `publish-mobile-template` runs in the `main`-only `mobile-updates` GitHub environment with no
+  dependency install or Actions cache, reading the repo-level `CLOUDFLARE_API_TOKEN` and
+  `CLOUDFLARE_DEFAULT_ACCOUNT_ID` secrets alongside the `mobile-updates` environment's
+  `MOBILE_UPDATES_SIGNING_KEY` secret and `MOBILE_UPDATES_BUCKET`,
+  `MOBILE_UPDATES_MANIFESTS_NAMESPACE_ID`, and `MOBILE_UPDATES_ASSETS_DOMAIN` variables.
+
+One workflow run runs at a time (`cancel-in-progress: false`), so a newer pending run replaces an
+older pending one without overlapping builds and publishes. Other stacks:
 
 ```sh
 pnpm mobile-updates publish apps/<app> <stack>

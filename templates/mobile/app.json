@@ -28,6 +28,7 @@
     "plugins": [
       "expo-router",
       ["expo-navigation-bar", { "enforceContrast": false }],
+      "expo-notifications",
       [
         "expo-splash-screen",
         {

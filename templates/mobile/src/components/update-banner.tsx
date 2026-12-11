@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text } from 'react-native';
 import { useTheme } from 'expo-router';
 import * as Updates from 'expo-updates';
@@ -8,6 +8,7 @@ export function UpdateBanner() {
   const { isUpdatePending } = Updates.useUpdates();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const reloadingRef = useRef(false);
   const [reloading, setReloading] = useState(false);
 
   useEffect(() => {
@@ -26,21 +27,26 @@ export function UpdateBanner() {
   }, []);
 
   if (!isUpdatePending) return null;
-  const edgeOffset =
+  const placement =
     Platform.OS === 'ios' && Platform.isPad
-      ? { bottom: insets.bottom + 16 }
-      : { top: insets.top + 8 };
+      ? { bottom: insets.bottom + 16, right: insets.right + 16 }
+      : ({ bottom: insets.bottom + 72, alignSelf: 'center' } as const);
   return (
     <Pressable
       accessibilityRole="button"
       disabled={reloading}
       onPress={() => {
+        if (reloadingRef.current) return;
+        reloadingRef.current = true;
         setReloading(true);
-        void Updates.reloadAsync().catch(() => setReloading(false));
+        void Updates.reloadAsync().catch(() => {
+          reloadingRef.current = false;
+          setReloading(false);
+        });
       }}
       style={[
         styles.banner,
-        edgeOffset,
+        placement,
         { backgroundColor: colors.primary, opacity: reloading ? 0.5 : 1 }
       ]}
     >
@@ -52,7 +58,6 @@ export function UpdateBanner() {
 const styles = StyleSheet.create({
   banner: {
     position: 'absolute',
-    alignSelf: 'center',
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 20

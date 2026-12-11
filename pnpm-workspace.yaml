@@ -1,14 +1,16 @@
 packages:
   - apps/*
   - packages/*
+  - packages/react-native/*
   - templates/*
-  - scripts/claude-review
+  - scripts/ai-review
 
 engineStrict: true
 nodeLinker: hoisted # needed for electron
 publicHoistPattern:
   - electron
 enablePrePostScripts: false # supply-chain: block pre/post lifecycle scripts on `pnpm <script>`
+updateNotifier: false # pnpm is pinned and bumped by Renovate
 
 # pnpm 12 records packageManagerDependencies as a second YAML document by default;
 # ignore keeps a single-document lockfile (Codex/CI single-doc consumers).

@@ -9,7 +9,6 @@
   },
   "scripts": {
     "sso": "aws sso login --use-device-code --no-browser",
-    "bootstrap": "./scripts/bootstrap.sh",
     "tools:install": "mise install --yes",
     "cluster": "./scripts/cluster/main.sh",
     "mobile-updates": "./scripts/mobile-updates/main.sh",
@@ -50,6 +49,7 @@
   },
   "dependencies": {
     "@ovhcloud/pulumi-ovh": "2.22.0",
+    "@pandoks.com/infra": "workspace:*",
     "@pulumi/aws": "7.20.0",
     "@pulumi/cloudflare": "6.15.0",
     "@pulumi/github": "6.15.1",

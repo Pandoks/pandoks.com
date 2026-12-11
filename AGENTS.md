@@ -47,7 +47,8 @@ package name (`@pandoks.com/svelte/...`); inside it, use `#lib`.
    process runs from this checkout; otherwise tell me. `pulumi preview` changes nothing, but
    `pulumi up` on `dev` with zero nodes deletes Tailscale devices tagged for `dev`. Run `pulumi up`,
    `refresh`, `destroy`, or `stack init` only when I ask. If AWS credentials are missing or expired,
-   ask me to run `pnpm sso`.
+   ask me to run `pnpm sso` (on device-login hosts: `./scripts/setup.sh --device [<device-name>]` to
+   renew the cert, or `pnpm sso --profile pandoks-production` for prod).
 3. **Editing my checkout from an experiment.** Use absolute paths in experiment copies;
    `mise exec -C <dir>` runs inside `<dir>`, so never point it at my checkout. Leave my staged and
    unstaged changes alone.
@@ -55,28 +56,30 @@ package name (`@pandoks.com/svelte/...`); inside it, use `#lib`.
    `pnpm cluster k3d up` does, so save `kubectl config current-context` first and switch back.
    Target k3d with `kubectl --context k3d-local-cluster` and
    `printf 'y\n' | mise exec -- pnpm cluster deploy local --kubeconfig "$(mise exec -- k3d kubeconfig write local-cluster)"`.
-5. **Leaking secrets.** `--show-secrets` output, `pulumi config get` of a secret, SSM `/pulumi/`
-   values, and `pnpm cluster deploy --dry-run` output are real credentials: never print, commit, or
-   paste them, and inspect manifests with `kustomize build`. New secrets go in `infra/secrets.ts`; a
-   missing value fails every preview and deploy of its stack, so set yours with
-   `pulumi config set --secret --raw --stack <stack> <Name> < <file>` and ask me for production's.
+5. **Leaking secrets.** `--show-secrets` output, `pulumi config get` of a secret, SSM `/pulumi/` and
+   `/device-login/` values, and `pnpm cluster deploy --dry-run` output are real credentials: never
+   print, commit, or paste them, and inspect manifests with `kustomize build`. New secrets go in
+   `infra/secrets.ts`; a missing value fails every preview and deploy of its stack, so set yours
+   with `pulumi config set --secret --raw --stack <stack> <Name> < <file>` and ask me for
+   production's.
 
 ## How changes ship
 
 - Every branch push runs `pipeline.yaml`: `changes.yaml` picks what runs from the changed paths,
   then `checks.yaml`, `security.yaml`, `tests.yaml`, `build.yaml`, `e2e.yaml`, and `publish.yaml`
-  (branch-tagged GHCR images and charts, only once everything else passes). `claude-review.yaml`
-  reviews each PR, `security-audit.yaml` rescans daily, and Cloudflare Pages previews `apps/web`.
-  Required checks are the `*-pass` aggregates, and a PR must be up to date with `main` to merge.
+  (branch-tagged GHCR images and charts, only once everything else passes). `ai-review.yaml` reviews
+  each PR, `security-audit.yaml` rescans daily, and Cloudflare Pages previews `apps/web`. Required
+  checks are the `*-pass` aggregates, and a PR must be up to date with `main` to merge.
 - GHCR keeps every `main` image and chart version, since chart defaults pin their digests. Only a
   deleted branch's versions and untagged orphans are deleted.
-- Merging to `main` runs `deploy-infra.yaml`: `pulumi up --refresh --stack production` for
-  `Pulumi.yaml`, `Pulumi.production.yaml`, `.github/actions/setup-mise/`, `mise.toml`, root
-  `package.json`/`pnpm-lock.yaml`/`pnpm-workspace.yaml`/`tsconfig.json`, `infra/`, `apps/` (except
-  `example`), and `packages/svelte/`, plus an Argo hard refresh and wait for Synced and Healthy when
-  Pulumi deploys or `k3s/`, `apps/*/kube/`, or `scripts/cluster/` change, and a mobile updates
-  publish for mobile app changes other than docs, e2e flows, and unit tests. Pages builds `apps/web`
-  when a change matches `pathIncludes` in `infra/website.ts`. Argo auto-syncs everything
+- Merging to `main` runs `deploy-infra.yaml`: `pulumi up --refresh --run-program --stack production`
+  for `Pulumi.yaml`, `Pulumi.production.yaml`, `.github/actions/setup-mise/`, `mise.toml`, root
+  `package.json`/`pnpm-lock.yaml`/`pnpm-workspace.yaml`/`tsconfig.json`, `infra/`,
+  `packages/infra/`, `apps/` (except `example`), and `packages/svelte/`, plus an Argo hard refresh
+  and wait for Synced and Healthy when Pulumi deploys or `k3s/`, `apps/*/kube/`, or
+  `scripts/cluster/` change. `publish-mobile-updates.yaml` publishes `templates/mobile`'s OTA update
+  on `main` for mobile app changes other than docs, e2e flows, and unit tests. Pages builds
+  `apps/web` when a change matches `pathIncludes` in `infra/website.ts`. Argo auto-syncs everything
   `k3s/overlays/prod` renders but never prunes: deleted resources stay until pruned.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.
   `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
@@ -93,13 +96,12 @@ system-wide. Agent shells usually don't activate mise, so `pnpm` is missing and 
 are unpinned globals; run repo commands, `kubectl` included, as `mise exec -- <cmd>` from inside the
 checkout.
 
-- `./scripts/setup.sh` installs tools/deps, signs into `pandoks-dev` SSO, and adds the Pulumi state
-  profile; `pnpm bootstrap` (mine to run) creates both accounts' KMS keys, SSM R2 tokens, the R2
-  state bucket, and the prod CI role.
+- `./scripts/setup.sh` sets up tools/deps and AWS login (`.aws/config` via `mise`;
+  `--device [<name>]` enrolls/renews a dev host in `~/.pandoks/device-login/`, updates
+  `Pulumi.dev.yaml`, runs a targeted `pulumi up --stack dev`, and logs out of SSO);
+  `./scripts/bootstrap.sh` (mine to run) creates KMS keys, SSM R2 tokens, R2 bucket, prod CI role,
+  missing `production`/`dev` stacks, and the device-login CA.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
-- Manage agent skills only with the skills CLI, for Claude Code, Codex, and opencode:
-  `pnpm dlx skills add <source> -s <skill> -a claude-code codex opencode`, and
-  `pnpm dlx skills update -p`.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
 - Tests: `pnpm --filter "...<package>" test:unit` for `web`, `svelte`, `desktop`, and `mobile`;
@@ -107,7 +109,7 @@ checkout.
   `go tool ginkgo -p ./packages/<pkg>/e2e` for a package's e2e suite on local k3d
   (`packages/e2e/README.md`).
 - Mobile updates: `pnpm mobile-updates publish apps/<app> <stack>`; production publishes only from
-  `deploy-infra.yaml` on `main`.
+  `publish-mobile-updates.yaml` on `main`.
 - Scoped: `pnpm exec prettier --check <files>`, `pnpm exec eslint [--fix] <files>`, `shellcheck`,
   `shfmt -d`, `hadolint`, `actionlint`, `pnpm --filter "...[origin/main]" --if-present check`. That
   filter and the shell and Docker format and lint commands see only tracked files, so check new
@@ -129,11 +131,11 @@ checkout.
     suite if it has one.
   - `scripts/`: run the real CLI for each result and failure path you touched, argument errors
     included.
-  - `infra/` or `Pulumi.yaml`: full `pnpm check` plus scoped lint after the last edit and before
-    every commit or push; narrower checks don't replace it.
+  - `infra/`, `packages/infra/`, or `Pulumi.yaml`: full `pnpm check` plus scoped lint after the last
+    edit and before every commit or push; narrower checks don't replace it.
   - `apps/web`: `CI=1 pnpm --filter web test:e2e` (skips portless) for user-visible changes.
   - `templates/mobile`: `pnpm ios` and `pnpm android` from the app, then `pnpm test:e2e`.
-  - Workflows: the PR's CI once a PR exists.
+  - Workflows: the PR's CI once a PR exists; check that the intended jobs ran on its head.
 - Before calling work done, run format, lint, type, and test commands for every language and package
   you touched, even for a one-line change, and report a configured checker exclusion only when it
   skips something you touched.
@@ -165,10 +167,12 @@ Before calling infra, cluster, or tooling work done, check:
 - Reuse or extend before writing: check `scripts/lib/`, `packages/`, and sibling apps. Inline
   one-off wrappers; generic helpers belong in `scripts/lib/` or `packages/` even with one caller, so
   keep the existing ones.
-- Comments are rare and never restate code: a short label above a block in a large function, a short
-  comment for hard-to-follow code (upstream bug, workaround, invariant), usually `NOTE:`,
-  `WARNING:`, or `TODO:`, or a doc comment on a function with hard-to-track inputs. Separate smaller
-  blocks with blank lines; keep tool annotations like `# renovate:` and `# shellcheck`.
+- Comments default to none. Add one only for a reason the code and names can't show (such as an
+  upstream bug with `TODO: <issue link>`, or a `NOTE:` or `WARNING:` for a workaround or constraint
+  a reader would otherwise break), in one line; never a file header, restatement, or version
+  history. Separate smaller blocks with blank lines; keep a file's section labels (`# ─── Go ───`)
+  and tool annotations like `# renovate:`, `# shellcheck`, `# options:`, and the `# vX.Y.Z` after a
+  pinned SHA.
 - No type errors, lint warnings, or `any` to silence a checker. Don't over-harden dev-only or
   maintainer-only paths.
 - **Shell:** POSIX `sh`, `set -eu` in entrypoints, and function variables prefixed with the function
@@ -179,7 +183,9 @@ Before calling infra, cluster, or tooling work done, check:
 - **TypeScript/Pulumi:** one `infra/` file per provider or responsibility, a directory once it
   outgrows one. Stack differences are `SCREAMING_SNAKE` constants from `isProduction ? a : b` at the
   top, plus `if (isProduction)` around production-only resources. Helpers are verb-named `function`
-  declarations with destructured parameters. `Promise.all` instead of awaiting in loops.
+  declarations with destructured parameters; ones reusable outside this program (no knowledge of its
+  resources, SSM layout, state machine, or files) go in `packages/infra`, imported as
+  `@pandoks.com/infra/<file>`. `Promise.all` instead of awaiting in loops.
 - **Go:** justify every `#nosec` or `//nolint` inline.
 - **Containers and manifests:** pin Dockerfile bases, third-party images, and chart defaults as
   `image:tag@sha256:…` in files a Renovate manager matches; no image lock files. Images in raw
@@ -198,18 +204,19 @@ Before calling infra, cluster, or tooling work done, check:
   bring a PR that's behind `main` up to date by merging `main` into it. Leave merging to me.
 - Commits and PR titles: Conventional Commits as `type(scope): short lowercase summary`, like
   `update(cluster): drop unused flag`. PRs are squash-merged, so the title is the commit that lands.
-- Descriptions are short: what changes and how to use or verify it, describing the current diff, not
-  its history, and updated in the same push as the code. Top-level architecture changes get a
-  `mermaid` diagram; UI changes get screenshots or video uploaded to GitHub. Never commit PR-only
-  assets, plans, or notes.
-- One concern per PR, not split into the smallest pieces; unrelated findings go in a separate PR or
-  a note.
-- Review and fix loops cover correctness, least code, style match, tests, and docs, and stop when a
-  full round finds nothing.
+- Descriptions are short and match the current diff (not history), updated in the same push: what
+  changes, how to use or verify it, and a table of each change's why (what breaks without it) and
+  where deletions or moves went. Top-level architecture changes get a `mermaid` diagram; UI changes
+  get screenshots or video uploaded to GitHub. Never commit PR-only assets, plans, or notes.
+- One concern per PR, not split too fine; tell me unrelated findings instead of opening new PRs.
+- Before calling a PR ready, run a review/fix loop over correctness, least code, style match, tests,
+  and docs until a full round finds nothing; dismiss bot change requests fully fixed on the head.
 - Babysitting: poll checks and comments newer than the last push, fix real bot findings, dismiss
-  false positives with a written reason, and resolve threads you addressed. Once CI passes and
-  nothing is left unhandled, stop at the first of these and tell me which bots didn't review:
-  - every review bot has reviewed the latest push;
+  false positives, and hardening requests the Code Review Rules exclude, with a written reason, and
+  resolve threads you addressed. Once CI passes and nothing is left unhandled, stop at the first of
+  these and tell me which bots didn't review:
+  - every review bot expected on this push reviewed it (Claude runs only on open and ready, not
+    follow-up pushes);
   - 30 minutes have passed since that push;
   - you have no timer, and no bot still missing shows activity on that push.
 
@@ -221,7 +228,7 @@ that can't happen, or for compatibility code for old data or deploy order during
 
 - A new way to change production outside the `main` deploy, such as production commands added to
   scripts or workflows, weakened `protect` or `retain`, or stage checks that confuse production with
-  other stages. The existing `deploy-infra.yaml` dispatch, `pnpm bootstrap`, and
+  other stages. The existing `deploy-infra.yaml` dispatch, `./scripts/bootstrap.sh`, and
   `pnpm cluster deploy prod` recovery paths are intended; new callers of them aren't, except local
   `--dry-run` previews, tests that stub Pulumi and `kubectl`, and Argo Applications in the `prod`
   overlay that render `main`. Safe path: `isProduction` in `infra/` and the `prod` overlay in

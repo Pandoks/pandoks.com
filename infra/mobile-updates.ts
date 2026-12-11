@@ -1,35 +1,19 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cloudflare from '@pulumi/cloudflare';
+import { createWorker } from '@pandoks.com/infra/cloudflare';
+import { isProduction, STAGE_NAME } from '@pandoks.com/infra/stack';
 import {
   MOBILE_UPDATES_ASSETS_DOMAIN,
   MOBILE_UPDATES_DOMAIN,
-  STAGE_NAME,
   cloudflareAccountId,
-  cloudflareZoneId,
-  isProduction
+  cloudflareZoneId
 } from './dns.ts';
 
 const mobileUpdatesDirectory = join(import.meta.dirname, '../apps/mobile-updates');
 const wranglerConfig = JSON.parse(
   readFileSync(join(mobileUpdatesDirectory, 'wrangler.json'), 'utf8')
-) as { compatibility_date: string };
-
-// NOTE: wrangler bundles the Worker the same way for `wrangler dev` and for this deploy
-const bundleDirectory = mkdtempSync(join(tmpdir(), 'mobile-updates-worker-'));
-let mobileUpdatesBundle: string;
-try {
-  execFileSync(
-    join(import.meta.dirname, '../node_modules/.bin/wrangler'),
-    ['deploy', '--dry-run', '--outdir', bundleDirectory],
-    { cwd: mobileUpdatesDirectory, stdio: ['ignore', 'ignore', 'inherit'] }
-  );
-  mobileUpdatesBundle = readFileSync(join(bundleDirectory, 'index.js'), 'utf8');
-} finally {
-  rmSync(bundleDirectory, { recursive: true, force: true });
-}
+) as { main: string; compatibility_date: string };
 
 export const mobileUpdatesBucket = new cloudflare.R2Bucket('MobileUpdatesBucket', {
   name: `${STAGE_NAME}-mobile-updates`,
@@ -81,13 +65,14 @@ export const mobileUpdatesManifests = new cloudflare.WorkersKvNamespace('MobileU
   title: `${STAGE_NAME}-mobile-updates-manifests`
 });
 
-const mobileUpdatesWorker = new cloudflare.WorkersScript('MobileUpdatesWorker', {
+createWorker({
+  id: 'MobileUpdates',
+  name: `${STAGE_NAME}-mobile-updates`,
   accountId: cloudflareAccountId,
-  scriptName: `${STAGE_NAME}-mobile-updates`,
-  content: mobileUpdatesBundle,
-  mainModule: 'index.js',
+  zoneId: cloudflareZoneId,
+  hostname: MOBILE_UPDATES_DOMAIN,
+  entryPoint: join(mobileUpdatesDirectory, wranglerConfig.main),
   compatibilityDate: wranglerConfig.compatibility_date,
-  observability: { enabled: true },
   bindings: [
     {
       type: 'kv_namespace',
@@ -95,13 +80,6 @@ const mobileUpdatesWorker = new cloudflare.WorkersScript('MobileUpdatesWorker', 
       namespaceId: mobileUpdatesManifests.id
     }
   ]
-});
-
-new cloudflare.WorkersCustomDomain('MobileUpdatesDomain', {
-  accountId: cloudflareAccountId,
-  zoneId: cloudflareZoneId,
-  hostname: MOBILE_UPDATES_DOMAIN,
-  service: mobileUpdatesWorker.scriptName
 });
 
 export const outputs = {

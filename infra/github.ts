@@ -1,12 +1,7 @@
 import * as github from '@pulumi/github';
 import * as tailscale from '@pulumi/tailscale';
-import {
-  cloudflareAccountId,
-  isCoreStack,
-  isProduction,
-  MOBILE_UPDATES_ASSETS_DOMAIN,
-  STAGE_NAME
-} from './dns.ts';
+import { isCoreStack, isProduction, STAGE_NAME } from '@pandoks.com/infra/stack';
+import { cloudflareAccountId, MOBILE_UPDATES_ASSETS_DOMAIN } from './dns.ts';
 import { mobileUpdatesBucket, mobileUpdatesManifests } from './mobile-updates.ts';
 import { secrets } from './secrets.ts';
 import { tailscaleAcl } from './tailscale.ts';

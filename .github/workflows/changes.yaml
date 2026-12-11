@@ -110,6 +110,7 @@ jobs:
             actions:
               - '.github/workflows/**'
               - '.github/actions/**'
+              - '.github/actionlint.yaml'
             renovate:
               - 'renovate.json'
               - 'renovate.json5'
@@ -119,9 +120,8 @@ jobs:
               - '.github/workflows/checks.yaml'
             infra:
               - 'infra/**'
+              - 'packages/infra/**'
               - 'apps/functions/src/**'
-              - 'apps/mobile-updates/src/**'
-              - 'apps/mobile-updates/wrangler.json'
               - 'scripts/lib/**'
               - 'Pulumi*.yaml'
               - 'tsconfig.json'
@@ -160,6 +160,7 @@ jobs:
             mobile-template:
               - '.github/actions/setup-mise/**'
               - 'templates/mobile/**'
+              - 'packages/react-native/**'
               - *needs-node-setup
             svelte:
               - 'packages/svelte/**'

@@ -1,0 +1,78 @@
+name: Publish Mobile Updates
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/actions/setup-node-pnpm/**'
+      - '.github/workflows/publish-mobile-updates.yaml'
+      - 'mise.toml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'packages/react-native/**'
+      - 'scripts/lib/**'
+      - 'scripts/mobile-updates/**'
+      - 'templates/mobile/**'
+      - '!templates/mobile/README.md'
+      - '!templates/mobile/e2e/**'
+      - '!templates/mobile/src/__tests__/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-mobile-updates
+  cancel-in-progress: false
+
+jobs:
+  # NOTE: expo and every dependency it loads run here, so it gets no secrets, AWS, OIDC token, or pnpm cache
+  build-mobile-template:
+    runs-on: ubuntu-latest
+    env:
+      EXPO_NO_TELEMETRY: 1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-node-pnpm
+        with:
+          filter: '@pandoks.com/mobile...'
+          cache: none
+
+      - name: Export update
+        run: pnpm mobile-updates export templates/mobile production "${RUNNER_TEMP}/mobile-template-update"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-template-update
+          path: ${{ runner.temp }}/mobile-template-update
+          retention-days: 1
+
+  # NOTE: runs only main.sh over the export, with no install or cache, so no dependency sees the signing key
+  publish-mobile-template:
+    needs: build-mobile-template
+    runs-on: ubuntu-latest
+    environment: mobile-updates
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_DEFAULT_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_DEFAULT_ACCOUNT_ID }}
+      MOBILE_UPDATES_SIGNING_KEY: ${{ secrets.MOBILE_UPDATES_SIGNING_KEY }}
+      MOBILE_UPDATES_BUCKET: ${{ vars.MOBILE_UPDATES_BUCKET }}
+      MOBILE_UPDATES_MANIFESTS_NAMESPACE_ID: ${{ vars.MOBILE_UPDATES_MANIFESTS_NAMESPACE_ID }}
+      MOBILE_UPDATES_ASSETS_DOMAIN: ${{ vars.MOBILE_UPDATES_ASSETS_DOMAIN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mobile-template-update
+          path: ${{ runner.temp }}/mobile-template-update
+
+      - name: Publish update
+        run: |
+          ./scripts/mobile-updates/main.sh upload "${RUNNER_TEMP}/mobile-template-update" \
+            "${MOBILE_UPDATES_BUCKET}" "${MOBILE_UPDATES_MANIFESTS_NAMESPACE_ID}" "${MOBILE_UPDATES_ASSETS_DOMAIN}"

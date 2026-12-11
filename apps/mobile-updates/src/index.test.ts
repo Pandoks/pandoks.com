@@ -29,7 +29,7 @@ async function readPart(response: Response) {
   const [headers, body] = part.slice(2, -2).split('\r\n\r\n');
   return {
     name: /name="([^"]+)"/.exec(headers)![1],
-    signature: /sig="([^"]+)"/.exec(headers)![1],
+    signatureHeader: /^expo-signature: (.+)$/m.exec(headers)![1],
     body
   };
 }
@@ -43,7 +43,7 @@ test('serves the signed manifest for the phone platform and runtime version', as
     expect(response.headers.get('expo-protocol-version')).toBe('1');
     expect(await readPart(response)).toEqual({
       name: 'manifest',
-      signature: `${platform}-manifest-signature`,
+      signatureHeader: `sig="${platform}-manifest-signature", keyid="main", alg="rsa-v1_5-sha256"`,
       body: JSON.stringify({ id: `${platform}-update` })
     });
   }
@@ -57,7 +57,7 @@ test('tells a phone already running the update that there is none', async () => 
   });
   expect(await readPart(response)).toEqual({
     name: 'directive',
-    signature: 'ios-no-update-signature',
+    signatureHeader: 'sig="ios-no-update-signature", keyid="main", alg="rsa-v1_5-sha256"',
     body: '{"type":"noUpdateAvailable"}'
   });
 });
