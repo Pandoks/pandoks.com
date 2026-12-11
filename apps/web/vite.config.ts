@@ -5,8 +5,8 @@ import { enhancedImages } from '@sveltejs/enhanced-img';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vitest/config';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
-import { define } from './vite/globals';
-import { hideBlogWhenEmpty } from './vite/plugins/hide-blog';
+import { define } from './vite/globals.ts';
+import { hideBlogWhenEmpty } from './vite/plugins/hide-blog.ts';
 
 export default defineConfig({
   define,
