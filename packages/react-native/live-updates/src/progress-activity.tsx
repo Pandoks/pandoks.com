@@ -144,5 +144,7 @@ export function startProgressActivity(state: ProgressActivityState): Promise<Pro
 }
 
 export function getProgressActivities(): Promise<RecoveredProgressActivity[]> {
-  return Promise.resolve(ProgressLiveActivity.getInstances().map(toProgressActivity));
+  return new Promise((resolve) => {
+    resolve(ProgressLiveActivity.getInstances().map(toProgressActivity));
+  });
 }

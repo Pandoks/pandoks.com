@@ -26,6 +26,12 @@ import kotlinx.coroutines.launch
 private const val CHANNEL_ID = "live_updates"
 private const val EXTRA_ENDS_AT = "endsAt"
 private const val EXTRA_LIVE_UPDATE = "com.pandoks.liveupdates.LIVE_UPDATE"
+private const val REQUEST_CODE_ALARM = 0
+private const val REQUEST_CODE_DELETE = 1
+
+private val lock = Any()
+private val endedIds = mutableSetOf<String>()
+private val latestEndsAt = mutableMapOf<String, Long>()
 
 class ProgressActivityState : Record {
   @Field val title: String = ""
@@ -35,10 +41,10 @@ class ProgressActivityState : Record {
 }
 
 // NOTE: the id in the data URI keeps each activity's PendingIntent distinct, since extras don't
-private fun reloadPendingIntent(context: Context, id: String, endsAt: Long, flags: Int) =
+private fun reloadPendingIntent(context: Context, id: String, endsAt: Long, requestCode: Int, flags: Int) =
   PendingIntent.getBroadcast(
     context,
-    0,
+    requestCode,
     Intent(context, ReloadWidgetsReceiver::class.java)
       .setData(Uri.fromParts("activity", id, null))
       .putExtra(EXTRA_ENDS_AT, endsAt),
@@ -46,7 +52,7 @@ private fun reloadPendingIntent(context: Context, id: String, endsAt: Long, flag
   )
 
 private fun cancelWidgetsReload(context: Context, id: String) {
-  val existing = reloadPendingIntent(context, id, 0L, PendingIntent.FLAG_NO_CREATE) ?: return
+  val existing = reloadPendingIntent(context, id, 0L, REQUEST_CODE_ALARM, PendingIntent.FLAG_NO_CREATE) ?: return
   context.getSystemService(AlarmManager::class.java)?.cancel(existing)
   existing.cancel()
 }
@@ -55,15 +61,25 @@ private fun cancelWidgetsReload(context: Context, id: String) {
 private fun scheduleWidgetsReload(context: Context, id: String, endsAt: Long) {
   cancelWidgetsReload(context, id)
   context.getSystemService(AlarmManager::class.java)
-    ?.set(AlarmManager.RTC, endsAt, reloadPendingIntent(context, id, endsAt, PendingIntent.FLAG_UPDATE_CURRENT))
+    ?.set(
+      AlarmManager.RTC,
+      endsAt,
+      reloadPendingIntent(context, id, endsAt, REQUEST_CODE_ALARM, PendingIntent.FLAG_UPDATE_CURRENT),
+    )
 }
 
 // NOTE: Android widgets have no timeline, so rerender them when the notification times out or is dismissed
 class ReloadWidgetsReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
-    val endsAt = intent.getLongExtra(EXTRA_ENDS_AT, 0L)
     val id = intent.data?.schemeSpecificPart
-    if (!id.isNullOrEmpty() && System.currentTimeMillis() < endsAt) scheduleWidgetsReload(context, id, endsAt)
+    if (!id.isNullOrEmpty()) {
+      synchronized(lock) {
+        if (id !in endedIds) {
+          val endsAt = maxOf(intent.getLongExtra(EXTRA_ENDS_AT, 0L), latestEndsAt[id] ?: 0L)
+          if (System.currentTimeMillis() < endsAt) scheduleWidgetsReload(context, id, endsAt)
+        }
+      }
+    }
 
     // TODO: expo-widgets keeps reload internal; Glance needs refresh while open (https://github.com/expo/peek/blob/20d8a4e5a1700d270a78f8c9baabc4a9c360b035/peek-emittables/src/main/kotlin/io/github/expo/peek/emittables/PeekEmittableAppWidget.kt#L47-L58)
     val pendingResult = goAsync()
@@ -86,9 +102,6 @@ class ReloadWidgetsReceiver : BroadcastReceiver() {
 }
 
 class LiveUpdatesModule : Module() {
-  private val lock = Any()
-  private val endedIds = mutableSetOf<String>()
-
   override fun definition() = ModuleDefinition {
     Name("LiveUpdates")
 
@@ -104,6 +117,7 @@ class LiveUpdatesModule : Module() {
       check(notifications.areNotificationsEnabled() && channelEnabled) { "Notifications are disabled" }
       synchronized(lock) {
         endedIds.remove(id)
+        latestEndsAt[id] = state.endsAt
         cancelWidgetsReload(context, id)
         post(context, id, state)
       }
@@ -113,6 +127,7 @@ class LiveUpdatesModule : Module() {
       val context = appContext.applicationContext
       synchronized(lock) {
         if (id in endedIds) return@synchronized
+        latestEndsAt[id] = state.endsAt
         cancelWidgetsReload(context, id)
         // NOTE: users can dismiss ongoing notifications on Android 14+, and Live Updates must not repost them
         if (activeNotifications(context).any { notification -> notification.tag == id && notification.id == 0 }) {
@@ -127,6 +142,7 @@ class LiveUpdatesModule : Module() {
       val context = appContext.applicationContext
       synchronized(lock) {
         endedIds.add(id)
+        latestEndsAt.remove(id)
         context.getSystemService(NotificationManager::class.java)?.cancel(id, 0)
         cancelWidgetsReload(context, id)
       }
@@ -142,11 +158,7 @@ class LiveUpdatesModule : Module() {
   }
 
   private fun activeNotifications(context: Context) =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-      context.getSystemService(NotificationManager::class.java)?.activeNotifications ?: emptyArray()
-    } else {
-      emptyArray()
-    }
+    context.getSystemService(NotificationManager::class.java)?.activeNotifications ?: emptyArray()
 
   // NOTE: NotificationCompat.ProgressStyle is a promoted Live Update on Android 16+ and a plain progress bar before
   private fun post(context: Context, id: String, state: ProgressActivityState) {
@@ -164,7 +176,9 @@ class LiveUpdatesModule : Module() {
       .setContentTitle(state.title)
       .setContentText(state.text)
       .setContentIntent(openApp)
-      .setDeleteIntent(reloadPendingIntent(context, id, state.endsAt, PendingIntent.FLAG_UPDATE_CURRENT))
+      .setDeleteIntent(
+        reloadPendingIntent(context, id, state.endsAt, REQUEST_CODE_DELETE, PendingIntent.FLAG_UPDATE_CURRENT),
+      )
       .addExtras(Bundle(1).apply { putBoolean(EXTRA_LIVE_UPDATE, true) })
       // NOTE: setTimeoutAfter needs Android 8+, so older notifications stay user-dismissible
       .setOngoing(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
