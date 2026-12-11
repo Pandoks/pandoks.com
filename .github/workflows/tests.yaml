@@ -66,6 +66,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-node-pnpm
+        with:
+          filter: '@pandoks.com/mobile...'
 
       - uses: ./.github/actions/setup-mise
         with:
@@ -80,17 +82,21 @@ jobs:
 
       - name: Compile Android release
         working-directory: templates/mobile/android
-        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --build-cache
 
   test-mobile-template-ios:
     if: contains(fromJSON(inputs.jobs), 'mobile-template')
-    runs-on: macos-26
+    # NOTE: compiles with the Xcode 27.1+ the template README requires
+    runs-on: xcode-27
     env:
       EXPO_NO_TELEMETRY: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-node-pnpm
+        with:
+          filter: '@pandoks.com/mobile...'
+          cache: none
 
       - uses: ./.github/actions/setup-mise
         with:
