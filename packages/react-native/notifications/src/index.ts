@@ -41,14 +41,21 @@ export function useNotificationPermission() {
   return [permission, requestPermission] as const;
 }
 
-/** Opens the Expo Router path in a tapped notification's `url` data. */
 export function useNotificationRouting() {
   useEffect(() => {
     function openUrl(response: Notifications.NotificationResponse | null) {
       if (response?.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
       const url = response.notification.request.content.data?.url;
-      if (typeof url !== 'string' || !url.startsWith('/') || url.startsWith('//')) return;
-      router.push(url);
+      const pathname =
+        typeof url === 'string'
+          ? url
+          : typeof url === 'object' && url !== null && 'pathname' in url
+            ? url.pathname
+            : undefined;
+      if (typeof pathname !== 'string' || !pathname.startsWith('/') || pathname.startsWith('//')) {
+        return;
+      }
+      router.push(url as Href);
       Notifications.clearLastNotificationResponse();
     }
 
@@ -141,10 +148,7 @@ export async function unregisterDevice({
   if (!response.ok) throw new Error(`Unregistering the device failed with ${response.status}`);
 }
 
-/**
- * Schedules a local notification at a date, in some seconds, or daily at a time. Android without
- * the exact alarm permission delivers it at an approximate time.
- */
+// NOTE: without the exact alarm permission, Android delivers notifications at an approximate time
 export async function scheduleNotification({
   title,
   body,

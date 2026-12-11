@@ -81,13 +81,10 @@ function NotificationRows() {
             key={label}
             style={[styles.row, index === 0 && styles.firstRow, { borderColor: colors.border }]}
           >
-            <Text style={[styles.label, { color: colors.text }]} dynamicTypeRamp="body">
-              {label}
-            </Text>
+            <Text style={[styles.label, { color: colors.text }]}>{label}</Text>
             {/* TODO: Android clips selectable text instead of truncating it: https://github.com/facebook/react-native/issues/48921 */}
             <Text
               style={[styles.value, { color: colors.text }]}
-              dynamicTypeRamp="body"
               numberOfLines={Platform.OS === 'ios' ? 1 : undefined}
               ellipsizeMode="middle"
               selectable
@@ -109,9 +106,7 @@ function NotificationRows() {
               { borderColor: colors.border, opacity: pressed ? 0.5 : 1 }
             ]}
           >
-            <Text style={[styles.label, { color: colors.primary }]} dynamicTypeRamp="body">
-              {label}
-            </Text>
+            <Text style={[styles.label, { color: colors.primary }]}>{label}</Text>
           </Pressable>
         ))}
       </View>
