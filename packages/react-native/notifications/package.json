@@ -11,19 +11,19 @@
   },
   "peerDependencies": {
     "expo-application": "58.1.2",
-    "expo-notifications": "58.1.7",
-    "expo-router": "58.0.28",
+    "expo-notifications": "58.1.11",
+    "expo-router": "58.0.35",
     "react": "19.3.0",
-    "react-native": "0.88.1"
+    "react-native": "0.88.2"
   },
   "devDependencies": {
     "@types/react": "19.3.0",
-    "expo": "58.0.21",
+    "expo": "58.1.2",
     "expo-application": "58.1.2",
-    "expo-notifications": "58.1.7",
-    "expo-router": "58.0.28",
+    "expo-notifications": "58.1.11",
+    "expo-router": "58.0.35",
     "react": "19.3.0",
-    "react-native": "0.88.1",
+    "react-native": "0.88.2",
     "typescript": "6.0.3"
   }
 }

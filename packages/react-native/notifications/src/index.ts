@@ -6,16 +6,6 @@ import { AppState, Platform } from 'react-native';
 
 const CHANNEL_ID = 'default';
 
-Notifications.setNotificationHandler({
-  handleNotification: () =>
-    Promise.resolve({
-      shouldShowBanner: true,
-      shouldShowList: true,
-      shouldPlaySound: true,
-      shouldSetBadge: false
-    })
-});
-
 // NOTE: Android 13+ shows the permission prompt and issues push tokens only once a channel exists
 const channelCreated = Notifications.setNotificationChannelAsync(CHANNEL_ID, {
   name: 'Notifications',
@@ -57,8 +47,8 @@ export function useNotificationRouting() {
     function openUrl(response: Notifications.NotificationResponse | null) {
       if (response?.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
       const url = response.notification.request.content.data?.url;
-      if (!url) return;
-      router.push(url as Href);
+      if (typeof url !== 'string' || !url.startsWith('/') || url.startsWith('//')) return;
+      router.push(url);
       Notifications.clearLastNotificationResponse();
     }
 

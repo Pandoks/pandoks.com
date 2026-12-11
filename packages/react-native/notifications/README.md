@@ -2,9 +2,10 @@
 
 Notification baseline for Expo Router apps on
 [expo-notifications](https://docs.expo.dev/versions/latest/sdk/notifications), with raw APNs and FCM
-tokens for [our push service](/apps/push) instead of Expo's.
+tokens for our push service instead of Expo's.
 
-Importing it shows notifications in the foreground and creates the Android `default` channel.
+Importing it creates the Android `default` channel; `expo-notifications` already shows notifications
+in the foreground by default.
 
 | Export                                                 | Description                                                                                                     |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
@@ -43,8 +44,8 @@ Android notifications on the `default` channel:
 ## Setup
 
 Add `"expo-notifications"` to the app's `plugins`, which sets the iOS `aps-environment` entitlement.
-Android needs Firebase for a token: register the app with `gcp.firebase.AndroidApp` in
-[infra/firebase.ts](/infra/firebase.ts) and point `android.googleServicesFile` at its config, as the
+Android needs Firebase for a token: set `GOOGLE_SERVICES_JSON` to the Firebase app's
+`google-services.json` contents and point `android.googleServicesFile` at it, as the
 [template's app.config.ts](/templates/mobile/app.config.ts) does. Without the exact alarm
 permission, which Android 14+ denies by default and this package doesn't request, Android delivers
 scheduled notifications at an approximate time.

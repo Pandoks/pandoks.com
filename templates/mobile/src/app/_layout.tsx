@@ -18,7 +18,7 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (token && BACKEND_URL) {
-      void registerDevice({ backendUrl: BACKEND_URL, token }).catch(() => {});
+      void registerDevice({ backendUrl: BACKEND_URL, token });
     }
   }, [token]);
 
@@ -29,7 +29,7 @@ export default function RootLayout() {
         <StatusBar barStyle={colorScheme === 'dark' ? 'light-content' : 'dark-content'} />
       )}
       <NavigationBar style="auto" />
-      <NativeTabs>
+      <NativeTabs sidebarAdaptable>
         <NativeTabs.Trigger name="index">
           <NativeTabs.Trigger.Label>Home</NativeTabs.Trigger.Label>
           <NativeTabs.Trigger.Icon sf={{ default: 'house', selected: 'house.fill' }} md="home" />

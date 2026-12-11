@@ -22,15 +22,39 @@ export default function DeviceScreen() {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const [permission, requestPermission] = useNotificationPermission();
-  const { token, error } = useDevicePushToken();
 
   const rows = [
     ['Color scheme', colorScheme],
     ['Window', `${Math.round(width)} × ${Math.round(height)}`],
     ['Font scale', fontScale.toFixed(2)],
     ['Safe area', [insets.top, insets.right, insets.bottom, insets.left].map(Math.round).join(' ')],
-    ['Platform', `${Platform.OS} ${Platform.Version}`],
+    ['Platform', `${Platform.OS} ${Platform.Version}`]
+  ];
+
+  return (
+    <Screen title="Device">
+      <View style={[styles.list, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        {rows.map(([label, value], index) => (
+          <View
+            key={label}
+            style={[styles.row, index === 0 && styles.firstRow, { borderColor: colors.border }]}
+          >
+            <Text style={[styles.label, { color: colors.text }]}>{label}</Text>
+            <Text style={[styles.value, { color: colors.text }]}>{value}</Text>
+          </View>
+        ))}
+      </View>
+      <NotificationRows />
+    </Screen>
+  );
+}
+
+function NotificationRows() {
+  const { colors } = useTheme();
+  const [permission, requestPermission] = useNotificationPermission();
+  const { token, error } = useDevicePushToken();
+
+  const rows = [
     ['Notifications', permission?.status],
     ['Push token', token ?? (error?.message || 'pending')]
   ];
@@ -50,17 +74,20 @@ export default function DeviceScreen() {
   const listStyle = [styles.list, { backgroundColor: colors.card, borderColor: colors.border }];
 
   return (
-    <Screen title="Device">
+    <>
       <View style={listStyle}>
         {rows.map(([label, value], index) => (
           <View
             key={label}
             style={[styles.row, index === 0 && styles.firstRow, { borderColor: colors.border }]}
           >
-            <Text style={[styles.label, { color: colors.text }]}>{label}</Text>
+            <Text style={[styles.label, { color: colors.text }]} dynamicTypeRamp="body">
+              {label}
+            </Text>
             {/* TODO: Android clips selectable text instead of truncating it: https://github.com/facebook/react-native/issues/48921 */}
             <Text
               style={[styles.value, { color: colors.text }]}
+              dynamicTypeRamp="body"
               numberOfLines={Platform.OS === 'ios' ? 1 : undefined}
               ellipsizeMode="middle"
               selectable
@@ -82,11 +109,13 @@ export default function DeviceScreen() {
               { borderColor: colors.border, opacity: pressed ? 0.5 : 1 }
             ]}
           >
-            <Text style={[styles.label, { color: colors.primary }]}>{label}</Text>
+            <Text style={[styles.label, { color: colors.primary }]} dynamicTypeRamp="body">
+              {label}
+            </Text>
           </Pressable>
         ))}
       </View>
-    </Screen>
+    </>
   );
 }
 
