@@ -34,5 +34,27 @@ python.uv_venv_auto = "source" # auto-activate uv-created .venvs (uv.lock projec
 [env]
 # uv resolves interpreters from PATH (mise's python) instead of downloading its own
 UV_PYTHON_PREFERENCE = "system"
-# default local profile (non-production); CI writes its OIDC credentials to the same profile name
-AWS_PROFILE = "pandoks-dev"
+AWS_CONFIG_FILE = """
+{%- if env.GITHUB_ACTIONS -%}
+  {{ env.HOME }}/.aws/config
+{%- else -%}
+  {{ config_root }}/.aws/config
+{%- endif -%}
+"""
+AWS_SHARED_CREDENTIALS_FILE = """
+{%- if env.GITHUB_ACTIONS -%}
+  {{ env.HOME }}/.aws/credentials
+{%- else -%}
+  {{ env.HOME }}/.pandoks/device-login/credentials
+{%- endif -%}
+"""
+# default to non-production; CI jobs opt into pandoks-production via env
+AWS_PROFILE = """
+{%- set_global profile = '' -%}
+{%- if env.AWS_PROFILE and (env.GITHUB_ACTIONS or env.AWS_PROFILE != 'pandoks-production') -%}
+  {%- set_global profile = env.AWS_PROFILE -%}
+{%- elif not env.GITHUB_ACTIONS and (env.HOME ~ '/.pandoks/device-login/profile') is file -%}
+  {%- set_global profile = read_file(path=env.HOME ~ '/.pandoks/device-login/profile') | trim -%}
+{%- endif -%}
+{{- profile or 'pandoks-dev' -}}
+"""

@@ -1,6 +1,16 @@
 name: Setup Node + pnpm
 description: Read the node version from mise.toml, set up pnpm and node with the pnpm-store cache, then install workspace dependencies.
 
+inputs:
+  filter:
+    description: Optional pnpm --filter selector to install only a workspace subset.
+    required: false
+    default: ''
+  cache:
+    description: Package manager cache for actions/setup-node ('pnpm' or 'none').
+    required: false
+    default: 'pnpm'
+
 runs:
   using: composite
   steps:
@@ -16,8 +26,16 @@ runs:
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: ${{ steps.mise-node.outputs.version }}
-        cache: 'pnpm'
+        cache: ${{ inputs.cache != 'none' && inputs.cache || '' }}
+        package-manager-cache: ${{ inputs.cache != 'none' }}
 
     - name: Install pnpm dependencies
       shell: bash
-      run: pnpm install --frozen-lockfile
+      env:
+        PNPM_FILTER: ${{ inputs.filter }}
+      run: |
+        if [[ -n "${PNPM_FILTER}" ]]; then
+          pnpm install --frozen-lockfile --filter "${PNPM_FILTER}"
+        else
+          pnpm install --frozen-lockfile
+        fi
