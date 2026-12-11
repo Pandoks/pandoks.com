@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -508,16 +507,20 @@ func (service *service) finish(ctx context.Context, queued *pushJob, job *claime
 		job.unregistered = append(job.unregistered, job.invalidFCM...)
 	}
 	if len(job.unregistered) > 0 {
-		// NOTE: deterministic lock order prevents Postgres 40P01 deadlocks when concurrent jobs prune overlapping tokens
-		slices.SortFunc(job.unregistered, func(left, right device) int {
-			return cmp.Compare(left.Token, right.Token)
-		})
 		tokens, versions := make([]string, len(job.unregistered)), make([]time.Time, len(job.unregistered))
 		for index, device := range job.unregistered {
 			tokens[index], versions[index] = device.Token, device.UpdatedAt
 		}
-		if _, err := transaction.Exec(ctx, `DELETE FROM push_devices USING unnest($1::text[], $2::timestamptz[]) AS pruned (token, updated_at)
-			WHERE push_devices.token = pruned.token AND push_devices.updated_at = pruned.updated_at`, tokens, versions); err != nil {
+		// NOTE: SQL ORDER BY ... FOR UPDATE enforces deterministic lock order across query plans to prevent 40P01 deadlocks
+		if _, err := transaction.Exec(ctx, `WITH locked AS (
+				SELECT push_devices.token
+				FROM push_devices
+				JOIN unnest($1::text[], $2::timestamptz[]) AS pruned (token, updated_at)
+					ON push_devices.token = pruned.token AND push_devices.updated_at = pruned.updated_at
+				ORDER BY push_devices.token
+				FOR UPDATE
+			)
+			DELETE FROM push_devices USING locked WHERE push_devices.token = locked.token`, tokens, versions); err != nil {
 			return err
 		}
 	}
