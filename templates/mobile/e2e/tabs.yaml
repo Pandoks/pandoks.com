@@ -2,6 +2,11 @@ appId: com.pandoks.mobiletemplate
 ---
 - launchApp
 - assertVisible: Inbox
+- tapOn: Focus
+- assertVisible:
+    id: focus-timer
+- assertVisible:
+    id: focus-start
 - tapOn: Device
 - assertVisible: Color scheme
 - tapOn: Home

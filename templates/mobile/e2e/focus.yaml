@@ -1,0 +1,17 @@
+appId: com.pandoks.mobiletemplate
+---
+- launchApp:
+    permissions:
+      notifications: allow
+- tapOn: Focus
+- tapOn:
+    id: focus-start
+- assertVisible:
+    id: focus-extend
+- tapOn:
+    id: focus-extend
+- assertVisible: Ten more seconds
+- tapOn:
+    id: focus-stop
+- assertVisible:
+    id: focus-start
