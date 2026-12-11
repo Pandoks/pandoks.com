@@ -27,7 +27,7 @@
     <a href="#getting-started">Getting Started</a> ·
     <a href="#local-kubernetes">Local Kubernetes</a> ·
     <a href="#infrastructure">Infrastructure</a> ·
-    <a href="#bootstrap">Bootstrap</a> ·
+    <a href="#new-org-setup">New-Org Setup</a> ·
     <a href="#device-login">Device Login</a>
   </p>
 </div>
@@ -46,19 +46,32 @@
 ## Getting Started
 
 **Prerequisites:** [Git](https://git-scm.com/downloads),
-[mise](https://mise.jdx.dev/installing-mise.html), [Docker](https://docs.docker.com/get-docker/),
-and _(cloud clusters only)_ [Tailscale](https://tailscale.com/download).
+[mise](https://mise.jdx.dev/installing-mise.html) (activated in your shell — `./scripts/setup.sh`
+activates it only inside its own process, so `pulumi` and `.aws/config` aren't available afterwards
+without it), [Docker](https://docs.docker.com/get-docker/), and _(cloud clusters only)_
+[Tailscale](https://tailscale.com/download).
 
-For an already-bootstrapped org (new org: start at [Bootstrap](#bootstrap)):
+New org: [New-Org Setup](#new-org-setup) · Always-on / agent host: [Device Login](#device-login).
+
+### Developer Setup
+
+Requires an admin-created IAM Identity Center login on `pandoks-dev` and GitHub repo access (plus
+Tailscale for cloud `dev` cluster access) — no Cloudflare, Hetzner, or production AWS credentials.
 
 ```sh
+# 1. Install mise tools & pnpm deps, sign into pandoks-dev SSO, verify Pulumi state (idempotent)
 ./scripts/setup.sh
+
+# 2. Optional — only needed for your own app infra (api.<name>.pandoks.com); local k3d reads dev
+pulumi stack init <name> --no-select \
+  --secrets-provider 'awskms://alias/pulumi-nonproduction?region=us-west-1' \
+  --copy-config-from dev
+pulumi up --stack <name>
 ```
 
-Installs `mise` tools and `pnpm` dependencies, signs into `pandoks-dev` AWS SSO, and verifies Pulumi
-state access (idempotent). Shared AWS profiles live in `.aws/config` (wired via `mise`; override
-`AWS_CONFIG_FILE` in gitignored `mise.local.toml` for custom profiles). Developers only need an IAM
-Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS credentials.
+Shared AWS profiles live in `.aws/config` (via `mise`; override `AWS_CONFIG_FILE` in gitignored
+`mise.local.toml`). Personal stacks need no secrets entered or committed (`Pulumi.<name>.yaml` is
+gitignored; `pulumi config refresh --stack <name>` restores it from state).
 
 > [!NOTE]
 > AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh. Always-on or agent machines
@@ -96,55 +109,113 @@ More docs: [scripts/cluster/README.md](./scripts/cluster/README.md) ·
 
 ## Infrastructure
 
-`infra/` is a Pulumi program (generic helpers in `packages/infra/`) backed by Cloudflare R2 state
-(`Pulumi.yaml`), with each stack's secrets KMS-encrypted and pinned to its AWS account via
-`aws:allowedAccountIds`:
+`infra/` is a Pulumi program (helpers in `packages/infra/`) backed by Cloudflare R2 state
+(`Pulumi.yaml`), with KMS-encrypted secrets pinned per account via `aws:allowedAccountIds`:
 
-- **`production`** (`pandoks-production`, committed) — full prod infra, deployed only by GitHub
-  Actions on `main`.
-- **`dev`** (`pandoks-dev`, committed) — shared by personal stacks, PR previews, and local clusters
-  (dev K3s cluster, EC2 runner AMIs, R2 backups, `dev` GitHub environment).
-- **Personal stacks `<name>`** (`pandoks-dev`, gitignored) — isolated per-dev app resources
-  (`<name>-*`, `api.<name>.pandoks.com`) on top of `dev`'s shared infra.
+| Stack                 | Account & config file                                      | Provisions                                                                                                                                                                           | Deployed by                                                                                                                          |
+| --------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **`production`**      | `pandoks-production`, `Pulumi.production.yaml` (committed) | API (`infra/api.ts`, `api.pandoks.com`), core infra (Hetzner K3s, full EC2 runner stack, R2 backups, GitHub env), Tailscale ACL, Pages, GitHub ruleset/secrets, ArgoCD user, OVH VPS | GitHub Actions on `main` merges touching Pulumi inputs (the `pulumi` filter in `.github/workflows/deploy-infra.yaml`), never by hand |
+| **`dev`**             | `pandoks-dev`, `Pulumi.dev.yaml` (committed)               | API (`api.dev.pandoks.com`), core infra (Hetzner K3s, full EC2 runner stack, R2 backups, `dev` GitHub env), device login, and local `k3d` outputs                                    | Admin: `pulumi up --stack dev`                                                                                                       |
+| **Personal `<name>`** | `pandoks-dev`, `Pulumi.<name>.yaml` (gitignored)           | App infra only (`infra/api.ts`: `<name>-*`, `api.<name>.pandoks.com`); skips everything behind `isCoreStack` (`packages/infra/src/stack.ts`)                                         | Developer: [init](#developer-setup), then `pulumi up --stack <name>`                                                                 |
+
+**Secrets & non-AWS providers:** Admin sets `production`/`dev` secrets via PR; personal stacks copy
+`dev`'s on init (none to enter). Non-AWS providers authenticate via Pulumi secrets, not separate
+logins (`infra/secrets.ts`: provider creds, app values, passwords, `HetznerOriginTlsKey` — see
+`infra/cloudflare.ts`); every key uses `config.requireSecret`, so missing any fails preview/deploy.
 
 ```sh
-# Preview & deploy (defaults to AWS_PROFILE=pandoks-dev via mise.toml)
+# Preview & deploy dev or personal stacks (defaults to AWS_PROFILE=pandoks-dev via mise.toml)
 pulumi preview --stack <stack>
 pulumi up --stack <stack>
 
-# Initialize a personal stack (copies aws:allowedAccountIds & non-prod secrets from dev)
-pulumi stack init <name> --no-select \
-  --secrets-provider 'awskms://alias/pulumi-nonproduction?region=us-west-1' \
-  --copy-config-from dev
-
-# Set secrets (--raw < <file> for multiline keys)
+# Set or rotate a secret (--raw < <file> for multiline keys; a new HetznerOriginTlsKey also needs a new CSR, see infra/cloudflare.ts)
 pulumi config set --secret --stack <stack> <Name>
 AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
 ```
 
-> [!TIP]
-> Personal stack files stay gitignored — `pulumi config refresh --stack <name>` restores them from
-> state. `production` and `dev` secrets ship via PR.
+`AWS_PROFILE=pandoks-production` requires `pnpm sso --profile pandoks-production` and a
+mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise.toml`).
 
-## Bootstrap
+## New-Org Setup
 
-**Admin-only** (idempotent — rerun anytime; needs OpenSSL 3.5+; developers use `./scripts/setup.sh`,
-always-on hosts use [`./scripts/setup.sh --device`](#device-login)). New orgs: complete
-[Initial AWS Setup](#1-initial-aws-setup-once) first:
+**Admin-only** (needs OpenSSL 3.5+ for CA generation).
 
-```sh
-# Installs tools & deps; prompts for AWS SSO, GitHub, Cloudflare, and 3 R2 API tokens
-./scripts/bootstrap.sh
+<details>
+<summary><strong>Setup steps</strong></summary>
 
-# Set every infra/secrets.ts secret (--raw < <file> for multiline keys; missing fails deploy)
-pulumi config set --secret --stack dev <Name>
-AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
+---
 
-# PR & merge .aws/config, Pulumi.yaml & Pulumi.{production,dev}.yaml (main deploys production), then deploy dev
-pulumi up --stack dev
-```
+> **Warning: new-account EC2 GPU quota.** Both core stacks (`production`, `dev`) bake GPU runner
+> AMIs in `us-west-2` (`infra/runner/ami.ts`). New accounts start at `0` for **Running On-Demand G
+> and VT instances** (`L-DB2E81BA`), so the first deploy fails in `RunInstances`
+> (`PendingVerification` while AWS is still verifying the account, or `VcpuLimitExceeded`). Request
+> the increase on both accounts before step 4 and wait for approval (if a deploy already failed,
+> re-run the failed `deploy-infra.yaml` job for `production`, or `pulumi up --stack dev` for `dev`):
+>
+> ```sh
+> for profile in pandoks-production pandoks-dev; do
+>   aws service-quotas request-service-quota-increase --profile "$profile" \
+>     --region us-west-2 --service-code ec2 --quota-code L-DB2E81BA --desired-value 64
+> done
+> ```
 
-`./scripts/bootstrap.sh` provisions:
+1. **Set up AWS org, SSO & repo config:** follow [Initial AWS Setup](#initial-aws-setup-once) below.
+
+2. **Bootstrap accounts & empty stacks** (idempotent — rerun anytime; installs tools/deps, prompts
+   for AWS SSO, GitHub, Cloudflare, and 3 R2 API tokens; stacks start empty — full list below):
+
+   ```sh
+   ./scripts/bootstrap.sh
+   ```
+
+3. **Set every `infra/secrets.ts` secret on both stacks** (see [Infrastructure](#infrastructure) for
+   value kinds and the `pandoks-production` caveat):
+
+   ```sh
+   # A new HetznerOriginTlsKey also needs infra/vps/vps.origin.<stage>.csr (see infra/cloudflare.ts)
+   pulumi config set --secret --stack dev <Name>
+   AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
+   ```
+
+4. **Deploy `production` by merging a PR to `main`:**
+
+   ```sh
+   git switch -c infra/new-org
+   git add .aws/config Pulumi.yaml Pulumi.production.yaml Pulumi.dev.yaml infra/
+   git commit -m "update(infra): configure new org stacks" && git push -u origin HEAD && gh pr create
+   ```
+
+   Merging triggers `.github/workflows/deploy-infra.yaml` to deploy `production`. Wait for it before
+   `dev` (`production` owns the tailnet ACL defining `dev`'s tags in `infra/tailscale.ts`). Never
+   deploy `production` locally (`workflow_dispatch` is owner-only recovery).
+
+5. **Deploy `dev` by hand** (once up, developers and device-login hosts can onboard):
+
+   ```sh
+   git switch main && git pull
+   pulumi up --stack dev
+   ```
+
+6. **Bring up cloud clusters (optional).** Raise `CONTROL_PLANE_NODE_COUNT` (`infra/vps/vps.ts`) via
+   a merged PR (merging deploys `production`; for `dev`, run `pulumi up --stack dev` from `main`).
+   Once the cluster API proxy joins Tailscale as `<dev|prod>-cluster` (nodes join as
+   `<stage>-hetzner-<type>-server-<i>`), bootstrap once, then apply (one-time `prod` bring-up:
+   [scripts/cluster/README.md](./scripts/cluster/README.md#cloud-cluster-hetzner-via-tailscale)):
+
+   ```sh
+   # From an up-to-date main: dev image tags follow the branch name
+   tailscale configure kubeconfig dev-cluster
+   pnpm cluster deploy dev --bootstrap && pnpm cluster deploy dev
+   ```
+
+---
+
+</details>
+
+<details>
+<summary><strong>What <code>./scripts/bootstrap.sh</code> provisions</strong></summary>
+
+---
 
 - **`pandoks-production`** (production)
   - Cloudflare R2 state bucket (`pandoks-pulumi-state`)
@@ -163,6 +234,10 @@ pulumi up --stack dev
   - `secretsprovider` and `encryptedkey` in `Pulumi.<stack>.yaml`, when `production` or `dev` is
     initialized without them
 
+---
+
+</details>
+
 <details>
 <summary><strong>AWS Organizations &amp; IAM Identity Center (SSO) setup</strong></summary>
 
@@ -177,7 +252,7 @@ pulumi up --stack dev
 > - **SSO users:** personal logins (with MFA) used to access member accounts — always add an **SSO
 >   user** for new developers, never a new AWS account (CI uses OIDC, not SSO).
 
-#### 1. Initial AWS Setup (once)
+#### Initial AWS Setup (once)
 
 1. Create an AWS **management account**, open **AWS Organizations → AWS accounts**, and create two
    member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each). Also
@@ -186,20 +261,24 @@ pulumi up --stack dev
    (plus `ReadOnlyAccess` if needed), create your SSO user (**Users → Add user**), and assign it
    `AdministratorAccess` on **both** accounts.
 3. Update `.aws/config` (`sso_start_url`, both account IDs), `Pulumi.yaml` (`backend.url` bucket &
-   Cloudflare account ID), and `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`). Delete the
-   previous org's `secretsprovider`, `encryptedkey`, and every key with a `secure:` value from both
-   stack files, plus `DeviceLoginCaCertificate` from `Pulumi.dev.yaml` (otherwise stack init fails
-   trying to decrypt the old key and bootstrap rejects the old CA), then run
-   [Bootstrap](#bootstrap).
+   Cloudflare account ID), and `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`), stripping
+   the old org's `secretsprovider`, `encryptedkey`, `secure:` keys, and `Pulumi.dev.yaml`'s
+   `DeviceLoginCaCertificate` (otherwise init/bootstrap fails on old key/CA). This assumes the same
+   Cloudflare, GitHub, Tailscale, and OVH accounts: for others, also replace the account-specific
+   values hard-coded in `infra/` (domain & Pages project, GitHub org/repo, tailnet owner & device
+   hostnames, OVH app key & VPS, cluster-admin user). Delete what the old org still holds first, or
+   change the names `infra/` creates: S3 runner buckets (`infra/storage.ts`) and API Gateway domains
+   (`infra/api.ts`) are unique across AWS accounts, and its Cloudflare and Hetzner resources block
+   the new ones. Then continue at step 2 of [New-Org Setup](#new-org-setup).
 
-#### 2. Add a Developer (SSO user)
+#### Add a Developer (SSO user)
 
 1. In **IAM Identity Center** (`us-west-1`) → **Users → Add user**.
 2. Assign their user `AdministratorAccess` on **`pandoks-dev`** (no access on `pandoks-production`,
    or `ReadOnlyAccess` for logs; admins get `AdministratorAccess` on both).
 3. Add them to the GitHub repo (and Tailscale if they need cloud `dev` cluster access).
-4. On their laptop, they run `./scripts/setup.sh` — the `pandoks-dev` SSO profile is committed in
-   `.aws/config`, so it prompts only for the browser SSO sign-in.
+4. Point them to [Developer Setup](#developer-setup) to run `./scripts/setup.sh` (`.aws/config`
+   already configures `pandoks-dev`, so it prompts only for SSO sign-in).
 
 ---
 
@@ -212,21 +291,30 @@ Always-on AWS `dev` login via
 (`dev` only; developers use SSO). Issues a 1-year `ML-DSA-65` cert in `~/.pandoks/device-login/`
 that mints 1-hour sessions on demand.
 
+<details>
+<summary><strong>Enroll a host</strong></summary>
+
+---
+
 **Prerequisites:** `mise`, OpenSSL 3.5+ (`ML-DSA-65`; Homebrew `openssl` first on `PATH` on macOS),
 [`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
 v1.8.0+, admin SSO on `pandoks-production`.
 
 ```sh
-# 1. Admin, once: create CA, commit Pulumi.dev.yaml, deploy dev
+# 1. Admin, once (done during New-Org Setup): create CA, commit Pulumi.dev.yaml, deploy dev
 ./scripts/bootstrap.sh
 pulumi up --stack dev
 
-# 2. Target host: enroll, then commit Pulumi.dev.yaml
+# 2. Target host: enrolls & allowlists via targeted pulumi up --stack dev; commit/PR Pulumi.dev.yaml
 ./scripts/setup.sh --device [<name>]
 ```
 
 `mise.toml` auto-loads `~/.pandoks/device-login/profile` across worktrees. Defaults to
 `AdministratorAccess` in `dev`; set `DeviceLoginPolicyArns` in `Pulumi.dev.yaml` to narrow it.
+
+---
+
+</details>
 
 <details>
 <summary><strong>Renew, revoke &amp; rotate</strong></summary>

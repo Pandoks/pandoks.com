@@ -102,6 +102,10 @@ pnpm local:build && pnpm local:push
 
 ### Cloud Cluster (Hetzner via Tailscale)
 
+`deploy prod` reads the `production` stack's outputs, so run it with
+`AWS_PROFILE=pandoks-production` (see the production profile note in
+[README.md](../../README.md#infrastructure)).
+
 ```sh
 # Switch to the prod cluster context in your tailnet
 tailscale configure kubeconfig prod-cluster
