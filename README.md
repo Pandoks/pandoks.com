@@ -299,13 +299,17 @@ rotation. Only what needs the new values waits for step 5.
      - **IAM → Users → `argo-cmp` → Security credentials:** delete its access key (reads
        `/pulumi/r2-state-read-credentials` and decrypts with `alias/pulumi-production`; **Deploy**
        recreates it; Argo can't render prod until then).
-     - **SSM Parameter Store:** replace `/pulumi/r2-state-credentials` and
-       `/pulumi/r2-state-read-credentials` with new R2 API tokens, then delete the old tokens in
-       Cloudflare (also rotate `pandoks-dev`'s `/pulumi/r2-state-credentials` if exposed).
+     - **R2 state tokens:** Delete the old R2 API tokens backing `/pulumi/r2-state-credentials` and
+       `/pulumi/r2-state-read-credentials` in Cloudflare (and `pandoks-dev`'s
+       `/pulumi/r2-state-credentials` token if exposed); write replacements to SSM in **Rotate**,
+       after the late-OIDC check.
      - **SSM `/device-login/ca-key`:** ML-DSA-65 root CA seed in `pandoks-production`, readable by
-       `PandoksGithubActions`, which can forge `pandoks-dev` IAM Roles Anywhere certs — follow
-       [Device Login](#device-login) (**Rotate leaked CA**).
-     - **CloudTrail →
+       `PandoksGithubActions`, which can forge `pandoks-dev` IAM Roles Anywhere certs. Run
+       [Device Login](#device-login) (**Emergency disable**), revoke active STS sessions on
+       `pandoks-dev`'s **IAM → Roles → `device-login` → Revoke sessions**, and audit `pandoks-dev`
+       CloudTrail across every enabled Region (undo unrecognized IAM/resource changes); complete
+       **Rotate leaked CA** in **Rotate**.
+     - **CloudTrail (`pandoks-production`) →
        [Event history](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/view-cloudtrail-events.html)**
        (90 days, per Region): audit **every enabled Region** (`PandoksGithubActions` has
        `AdministratorAccess`; past 90 days with no trail, treat unaccounted principals/resources as
@@ -380,6 +384,11 @@ rotation. Only what needs the new values waits for step 5.
    - **Check for late OIDC sessions:** List `PandoksGithubActions` `AssumeRoleWithWebIdentity`
      events since revoking sessions (CloudTrail has now caught up). Any unrecognized run used a
      pre-cancel OIDC token: re-revoke sessions, undo its writes, and recheck.
+   - **Replace SSM R2 tokens & device-login CA:** Write new R2 API tokens to
+     `/pulumi/r2-state-credentials` and `/pulumi/r2-state-read-credentials` in `pandoks-production`
+     SSM Parameter Store (and `pandoks-dev`'s `/pulumi/r2-state-credentials` if rotated;
+     `pulumi config set` below needs `/pulumi/r2-state-credentials`), then complete
+     [Device Login](#device-login) (**Rotate leaked CA**).
    - **Write replacement credentials to `Pulumi.production.yaml`:** Start with new PATs in
      `GithubPersonalAccessToken` and `GithubPackageManagementToken`, then rotate every other
      credential in `infra/secrets.ts` — excluding fixed identifiers/phone numbers
@@ -424,17 +433,21 @@ rotation. Only what needs the new values waits for step 5.
        `internal-root-ca-secret`, 10-year `rotationPolicy: Never`).
 
 5. **Deploy.** Merge **Rotate**'s PR (runs `deploy-pulumi`, updating `KubernetesArgocd*` and
-   `TS_OAUTH_*` in one pass) and wait (`gh run watch <id> --exit-status`). If production has cluster
-   nodes (`infra/vps/vps.ts`), run these (if `prod-cluster` is missing from `tailscale status`,
-   restore access or rebuild first):
+   `TS_OAUTH_*` in one pass) and wait for the `deploy-pulumi` job to succeed (`gh run watch <id>` —
+   when `prod-cluster` has nodes, `deploy-kubernetes` in `deploy-infra.yaml` runs right after
+   `deploy-pulumi` and is expected to fail until steps 5.3–5.4 update cluster Secrets and restart
+   `argocd-repo-server`, so don't expect `gh run watch --exit-status` to pass first). If production
+   has cluster nodes (`infra/vps/vps.ts`), run these (if `prod-cluster` is missing from
+   `tailscale status`, restore access or rebuild first):
    1. `tailscale configure kubeconfig prod-cluster`.
    2. Before sending new values, verify `prod-cluster` Application's `spec.source` is `main`'s
       `k3s/overlays/prod` with no `spec.sources`, and delete unrecognized workloads and resources
       Argo marks for pruning (`prune: false` retains items from patched sources or reverted
       commits). If found, pods may have written to nodes — stop and rebuild first.
-   3. `pnpm cluster deploy prod` (reads last deploy's outputs; running earlier re-applies old
-      values, including revoked PAT in `ghcr-auth` in `argocd` namespace, which Argo can't
-      self-heal).
+   3. `AWS_PROFILE=pandoks-production pnpm cluster deploy prod` (`mise.toml` defaults to
+      `pandoks-dev`, while `Pulumi.production.yaml` uses `pandoks-production`'s KMS key; reads last
+      deploy's outputs — running earlier re-applies old values, including revoked PAT in `ghcr-auth`
+      in `argocd` namespace, which Argo can't self-heal).
    4. Restart workloads reading rotated Secrets only at start:
       `kubectl -n argocd rollout restart deployment argocd-repo-server` (AWS key), Postgres pods
       (`pgBackRest` backup keys), and any workload running a republished image (verify `imageID`
