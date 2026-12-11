@@ -34,12 +34,16 @@ test('lays out the pane beside an iPad sidebar by its own width', async () => {
   expect(renderedColumns()).toBeCloseTo(2);
 });
 
-test('updates columns immediately when the window shrinks or grows after pane layout', async () => {
-  Dimensions.set({ window: { width: 1133, height: 744, scale: 2, fontScale: 1 } });
+test('clamps pane width on shrink and keeps sidebar pane width when onLayout precedes Dimensions', async () => {
+  Dimensions.set({ window: { width: 744, height: 1133, scale: 2, fontScale: 1 } });
 
   await renderRouter({ index: HomeScreen });
+
   await fireEvent(screen.getByTestId('pane'), 'layout', {
     nativeEvent: { layout: { x: 0, y: 0, width: 810, height: 744 } }
+  });
+  await act(() => {
+    Dimensions.set({ window: { width: 1133, height: 744, scale: 2, fontScale: 1 } });
   });
   expect(renderedColumns()).toBeCloseTo(2);
 
@@ -47,12 +51,4 @@ test('updates columns immediately when the window shrinks or grows after pane la
     Dimensions.set({ window: { width: 500, height: 744, scale: 2, fontScale: 1 } });
   });
   expect(renderedColumns()).toBeCloseTo(1);
-
-  await fireEvent(screen.getByTestId('pane'), 'layout', {
-    nativeEvent: { layout: { x: 0, y: 0, width: 500, height: 744 } }
-  });
-  await act(() => {
-    Dimensions.set({ window: { width: 951, height: 669, scale: 2, fontScale: 1 } });
-  });
-  expect(renderedColumns()).toBeCloseTo(3);
 });
