@@ -3,7 +3,6 @@ package com.pandoks.reservedregions
 import android.app.Activity
 import android.content.Context
 import android.graphics.Rect
-import android.os.Looper
 import android.view.WindowInsets
 import androidx.core.view.ViewCompat
 import androidx.window.WindowSdkExtensions
@@ -23,14 +22,11 @@ class ReservedRegionsModule : Module() {
 
     OnCreate { refreshRegions() }
     OnActivityEntersForeground { refreshRegions() }
+    OnActivityDestroys { clearRegions() }
+    OnDestroy { clearRegions() }
 
     Function("getRegions") {
-      val activity = appContext.currentActivity ?: return@Function emptyList<Map<String, Any>>()
-      if (Looper.myLooper() == Looper.getMainLooper()) {
-        reservedRegions(activity).also { latestRegions = it }
-      } else {
-        latestRegions
-      }
+      if (appContext.currentActivity == null) emptyList() else latestRegions
     }
 
     View(ReservedRegionsView::class) {
@@ -42,6 +38,11 @@ class ReservedRegionsModule : Module() {
     appContext.mainQueue.launch {
       appContext.currentActivity?.let { latestRegions = reservedRegions(it) }
     }
+  }
+
+  private fun clearRegions() {
+    collectedFolds = emptyList()
+    latestRegions = emptyList()
   }
 }
 
@@ -90,7 +91,7 @@ class ReservedRegionsView(context: Context, appContext: AppContext) : ExpoView(c
 }
 
 // NOTE: older window extensions have no synchronous read, so they reuse the folds the view last collected
-private var collectedFolds = emptyList<FoldingFeature>()
+@Volatile private var collectedFolds = emptyList<FoldingFeature>()
 // NOTE: getRegions runs on the JS thread, so UI-thread callbacks publish an atomic snapshot for it
 @Volatile private var latestRegions: List<Map<String, Any>> = emptyList()
 

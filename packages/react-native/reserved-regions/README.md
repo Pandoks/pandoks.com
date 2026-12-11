@@ -20,13 +20,16 @@ const posture = usePosture(); // 'flat' | 'book' | 'tabletop'
   otherwise. On Android a fold is active while half-open and a dual-screen hinge always, so a flat
   dual-screen phone reads as `book`; iOS has no posture API, so it reads only the fold's
   orientation.
-- The provider reads the regions synchronously on its first render and whenever the window resizes,
-  so layouts don't jump a frame. Its native view then reports changes only when they happen: UIKit's
-  `reservedRegions(kind:)` from `updateConstraints` and `layoutSubviews` on iOS 27.1 and later, and
-  Jetpack WindowManager's `FoldingFeature` plus display cutouts on Android. Earlier iOS versions and
-  builds with an SDK older than Xcode 27.1 report no regions, and Android reads folds synchronously
-  only from WindowManager Extensions level 9 (Android 16 QPR2); before that, it reuses
-  WindowManager's last report, so the first render can miss folds or show stale ones.
+- The provider calls `getRegions()` synchronously on its first render and whenever the window
+  resizes, then listens for changes from its native view. On iOS 27.1+ (built with Xcode 27.1+),
+  `getRegions()` queries UIKit's `reservedRegions(kind:)` on the main thread and the view reports
+  changes from `updateConstraints` and `layoutSubviews`; earlier iOS versions and older SDK builds
+  report no regions. On Android, `getRegions()` returns the latest UI-thread snapshot built from
+  Jetpack WindowManager's `FoldingFeature` plus display cutouts (refreshed on lifecycle, layout,
+  insets, and `windowLayoutInfo` updates, and cleared on teardown). From WindowManager Extensions
+  level 9 (Android 16 QPR2), each UI-thread refresh reads `getCurrentWindowLayoutInfo` directly;
+  before that, it reuses the folds last collected by the view, so the initial snapshot can lag until
+  WindowManager emits.
 
 Mount one provider at the app's root. Test folds on an Android foldable emulator with
 `adb emu fold`, `adb emu unfold`, `adb emu sensor set hinge-angle0 90` for half-open, and

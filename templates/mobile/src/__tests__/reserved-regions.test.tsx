@@ -42,6 +42,7 @@ const cameraOcclusion: ReservedRegion = {
 
 beforeEach(() => {
   mockRegions = [];
+  jest.restoreAllMocks();
   Dimensions.set({ window: { width: 400, height: 800, scale: 2, fontScale: 1 } });
 });
 
@@ -52,10 +53,13 @@ test('throws when useReservedRegions is called outside ReservedRegionsProvider',
     return null;
   }
 
-  await expect(render(<Consumer />)).rejects.toThrow(
-    'useReservedRegions must be used inside ReservedRegionsProvider'
-  );
-  errorSpy.mockRestore();
+  try {
+    await expect(render(<Consumer />)).rejects.toThrow(
+      'useReservedRegions must be used inside ReservedRegionsProvider'
+    );
+  } finally {
+    errorSpy.mockRestore();
+  }
 });
 
 test('filters inactive regions by default and exposes them with includeInactive', async () => {
