@@ -9,6 +9,8 @@ import {
   useNotificationRouting
 } from '@pandoks.com/react-native-notifications';
 
+import { UpdateBanner } from '@/components/update-banner';
+
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL;
 
 export default function RootLayout() {
@@ -39,6 +41,7 @@ export default function RootLayout() {
           <NativeTabs.Trigger.Icon sf="iphone" md="smartphone" />
         </NativeTabs.Trigger>
       </NativeTabs>
+      <UpdateBanner />
     </ThemeProvider>
   );
 }

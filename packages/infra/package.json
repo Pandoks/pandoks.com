@@ -8,6 +8,7 @@
   },
   "exports": {
     "./aws": "./src/aws.ts",
+    "./cloudflare": "./src/cloudflare.ts",
     "./cloud-init": "./src/cloud-init.ts",
     "./stack": "./src/stack.ts",
     "./tailscale": "./src/tailscale.ts"
