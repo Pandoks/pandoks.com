@@ -1,6 +1,6 @@
 module postgres/e2e
 
-go 1.27.4
+go 1.27.5
 
 require (
 	e2e v0.0.0
