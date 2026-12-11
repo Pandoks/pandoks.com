@@ -21,7 +21,7 @@ function formatTime(epochMs: number) {
 }
 
 function enqueue(queue: RefObject<Promise<void>>, operation: () => Promise<void>) {
-  queue.current = queue.current.then(operation, operation).catch(() => {});
+  queue.current = queue.current.then(operation).catch(() => {});
 }
 
 function showFocusing(endsAt: number) {

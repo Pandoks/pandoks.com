@@ -7,11 +7,12 @@ Android 8–15, dismissible notification on Android 7 / API 24–25).
 - **Lifecycle:** iOS fills its bar while suspended, shows Done at `endsAt` (simulator: >= 2 min),
   keeps `end(finalState)` until system dismissal, and ends after 8 h. Android updates on `update`,
   times out at `endsAt` on Android 8+, and reloads widgets on dismissal/timeout (via an inexact
-  alarm if dismissed early; reboot clears both).
-- **Permissions & recovery:** requires `expo-widgets` (`enablePushNotifications` for iOS tokens).
-  `startProgressActivity` rejects if Live Activities, notifications, or the channel are disabled.
-  Request `POST_NOTIFICATIONS` on Android 13+ before picking `startedAt`. `getProgressActivities()`
-  returns surviving activities (`endsAt` on Android).
+  alarm on Android 7 or early dismissal; reboot clears the notification and the alarm).
+- **Permissions & recovery:** add the `expo-widgets` config plugin in `app.json`
+  (`enablePushNotifications: true` for iOS tokens). `startProgressActivity` rejects if Live
+  Activities, notifications, or the channel are disabled. Request `POST_NOTIFICATIONS` on Android
+  13+ before picking `startedAt`. `getProgressActivities()` returns surviving activities (`endsAt`
+  on Android).
 
 ```ts
 if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {

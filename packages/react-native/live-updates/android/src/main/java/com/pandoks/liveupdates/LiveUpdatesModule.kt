@@ -75,7 +75,7 @@ class ReloadWidgetsReceiver : BroadcastReceiver() {
     if (!id.isNullOrEmpty()) {
       synchronized(lock) {
         if (id !in endedIds) {
-          val endsAt = maxOf(intent.getLongExtra(EXTRA_ENDS_AT, 0L), latestEndsAt[id] ?: 0L)
+          val endsAt = latestEndsAt[id] ?: intent.getLongExtra(EXTRA_ENDS_AT, 0L)
           if (System.currentTimeMillis() < endsAt) scheduleWidgetsReload(context, id, endsAt)
         }
       }
@@ -108,12 +108,9 @@ class LiveUpdatesModule : Module() {
     AsyncFunction("start") { id: String, state: ProgressActivityState ->
       val context = appContext.applicationContext
       val notifications = NotificationManagerCompat.from(context)
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val channel = NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("Live updates").build()
-        notifications.createNotificationChannel(channel)
-      }
-      val channelEnabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-        notifications.getNotificationChannelCompat(CHANNEL_ID)?.importance != NotificationManagerCompat.IMPORTANCE_NONE
+      val channel = NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("Live updates").build()
+      notifications.createNotificationChannel(channel)
+      val channelEnabled = notifications.getNotificationChannelCompat(CHANNEL_ID)?.importance != NotificationManagerCompat.IMPORTANCE_NONE
       check(notifications.areNotificationsEnabled() && channelEnabled) { "Notifications are disabled" }
       synchronized(lock) {
         endedIds.remove(id)
@@ -191,6 +188,8 @@ class LiveUpdatesModule : Module() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       // NOTE: Android ignores a nonpositive timeout, so an activity past endsAt times out now
       builder.setTimeoutAfter((state.endsAt - now).coerceAtLeast(1L))
+    } else if (now < state.endsAt) {
+      scheduleWidgetsReload(context, id, state.endsAt)
     }
     context.getSystemService(NotificationManager::class.java)?.notify(id, 0, builder.build())
   }

@@ -29,8 +29,8 @@ const activity: ProgressActivity = {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
-    resolve = res;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
   });
   return { promise, resolve };
 }
@@ -134,6 +134,7 @@ test('waits to start until leftover recovery finishes, then allows starting', as
 
 test.each([
   ['iOS unfinished leftover', 'ios', 10_000, 'Stopped'],
+  ['iOS finished leftover', 'ios', -10_000, 'Done'],
   ['iOS empty-timeline leftover', 'ios', null, 'Stopped'],
   ['Android finished leftover', 'android', -10_000, 'Done'],
   ['Android unfinished leftover', 'android', 10_000, 'Stopped']
@@ -174,7 +175,8 @@ test('serializes rapid +10 s taps without dropping increments', async () => {
     .fn()
     .mockReturnValueOnce(firstUpdate.promise)
     .mockResolvedValueOnce(undefined);
-  jest.mocked(startProgressActivity).mockResolvedValueOnce({ ...activity, update });
+  const end = jest.fn(async () => {});
+  jest.mocked(startProgressActivity).mockResolvedValueOnce({ ...activity, update, end });
   const user = await renderFocus(true);
 
   await user.press(screen.getByTestId('focus-start'));
@@ -199,6 +201,19 @@ test('serializes rapid +10 s taps without dropping increments', async () => {
     expect.objectContaining({ text: 'Ten more seconds', endsAt: startedAt + 50_000 })
   );
   expect(screen.getByTestId('focus-caption')).toHaveTextContent('Ten more seconds');
+
+  await act(() => jest.advanceTimersByTimeAsync(30_000));
+  expect(end).not.toHaveBeenCalled();
+  expect(screen.getByTestId('focus-stop')).toBeTruthy();
+
+  await act(() => jest.advanceTimersByTimeAsync(20_000));
+  expect(end).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: 'Focus',
+      text: 'Ten more seconds',
+      endsAt: startedAt + 50_000
+    })
+  );
 });
 
 test('requests Android 13+ notification permission before starting and skips below API 33', async () => {
@@ -210,7 +225,10 @@ test('requests Android 13+ notification permission before starting and skips bel
   const requestSpy = jest
     .spyOn(PermissionsAndroid, 'request')
     .mockReturnValueOnce(permission.promise);
-  jest.mocked(startProgressActivity).mockResolvedValue(activity);
+  jest
+    .mocked(startProgressActivity)
+    .mockResolvedValueOnce(activity)
+    .mockResolvedValueOnce(activity);
   const user = await renderFocus(true);
 
   await user.press(screen.getByTestId('focus-start'));
