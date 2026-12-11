@@ -112,11 +112,11 @@ More docs: [scripts/cluster/README.md](./scripts/cluster/README.md) ·
 `infra/` is a Pulumi program (helpers in `packages/infra/`) backed by Cloudflare R2 state
 (`Pulumi.yaml`), with KMS-encrypted secrets pinned per account via `aws:allowedAccountIds`:
 
-| Stack                 | Account & config file                                      | Provisions                                                                                                                                                                           | Deployed by                                                                                                                      |
-| --------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| **`production`**      | `pandoks-production`, `Pulumi.production.yaml` (committed) | API (`infra/api.ts`, `api.pandoks.com`), core infra (Hetzner K3s, full EC2 runner stack, R2 backups, GitHub env), Tailscale ACL, Pages, GitHub ruleset/secrets, ArgoCD user, OVH VPS | GitHub Actions on `main` merges touching deploy inputs (`on.push.paths` in `.github/workflows/deploy-infra.yaml`), never by hand |
-| **`dev`**             | `pandoks-dev`, `Pulumi.dev.yaml` (committed)               | API (`api.dev.pandoks.com`), core infra (Hetzner K3s, full EC2 runner stack, R2 backups, `dev` GitHub env), device login, and local `k3d` outputs                                    | Admin: `pulumi up --stack dev`                                                                                                   |
-| **Personal `<name>`** | `pandoks-dev`, `Pulumi.<name>.yaml` (gitignored)           | App infra only (`infra/api.ts`: `<name>-*`, `api.<name>.pandoks.com`); skips everything behind `isCoreStack` (`packages/infra/src/stack.ts`)                                         | Developer: [init](#developer-setup), then `pulumi up --stack <name>`                                                             |
+| Stack                 | Account & config file                                      | Provisions                                                                                                                                                                           | Deployed by                                                                                                                          |
+| --------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **`production`**      | `pandoks-production`, `Pulumi.production.yaml` (committed) | API (`infra/api.ts`, `api.pandoks.com`), core infra (Hetzner K3s, full EC2 runner stack, R2 backups, GitHub env), Tailscale ACL, Pages, GitHub ruleset/secrets, ArgoCD user, OVH VPS | GitHub Actions on `main` merges touching Pulumi inputs (the `pulumi` filter in `.github/workflows/deploy-infra.yaml`), never by hand |
+| **`dev`**             | `pandoks-dev`, `Pulumi.dev.yaml` (committed)               | API (`api.dev.pandoks.com`), core infra (Hetzner K3s, full EC2 runner stack, R2 backups, `dev` GitHub env), device login, and local `k3d` outputs                                    | Admin: `pulumi up --stack dev`                                                                                                       |
+| **Personal `<name>`** | `pandoks-dev`, `Pulumi.<name>.yaml` (gitignored)           | App infra only (`infra/api.ts`: `<name>-*`, `api.<name>.pandoks.com`); skips everything behind `isCoreStack` (`packages/infra/src/stack.ts`)                                         | Developer: [init](#developer-setup), then `pulumi up --stack <name>`                                                                 |
 
 **Secrets & non-AWS providers:** Admin sets `production`/`dev` secrets via PR; personal stacks copy
 `dev`'s on init (none to enter). Non-AWS providers authenticate via Pulumi secrets, not separate
@@ -177,7 +177,7 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
 
    ```sh
    git switch -c infra/new-org
-   git add .aws/config Pulumi.yaml Pulumi.production.yaml Pulumi.dev.yaml infra/vps/vps.origin.*.csr
+   git add .aws/config Pulumi.yaml Pulumi.production.yaml Pulumi.dev.yaml infra/
    git commit -m "update(infra): configure new org stacks" && git push -u origin HEAD && gh pr create
    ```
 
@@ -193,9 +193,9 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
    ```
 
 6. **Bring up cloud clusters (optional).** Raise `CONTROL_PLANE_NODE_COUNT` (`infra/vps/vps.ts`) via
-   a merged PR and redeploy the stack. Once the cluster API proxy joins Tailscale as
-   `<dev|prod>-cluster` (nodes join as `<stage>-hetzner-<type>-server-<i>`), bootstrap once, then
-   apply (one-time `prod` bring-up:
+   a merged PR (merging deploys `production`; for `dev`, run `pulumi up --stack dev` from `main`).
+   Once the cluster API proxy joins Tailscale as `<dev|prod>-cluster` (nodes join as
+   `<stage>-hetzner-<type>-server-<i>`), bootstrap once, then apply (one-time `prod` bring-up:
    [scripts/cluster/README.md](./scripts/cluster/README.md#cloud-cluster-hetzner-via-tailscale)):
 
    ```sh
@@ -255,10 +255,11 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
 3. Update `.aws/config` (`sso_start_url`, both account IDs), `Pulumi.yaml` (`backend.url` bucket &
    Cloudflare account ID), and `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`), stripping
    the old org's `secretsprovider`, `encryptedkey`, `secure:` keys, and `Pulumi.dev.yaml`'s
-   `DeviceLoginCaCertificate` (otherwise init/bootstrap fails on old key/CA). For another org, also
-   update `infra/providers.ts` (OVH app key/endpoint), `infra/dev.ts` (prod-only OVH VPS import &
-   Tailscale hostnames), `infra/tailscale.ts` (`pandoks@github` tag owner), and `infra/github.ts`
-   (org/repo), then continue at step 2 of [New-Org Setup](#new-org-setup).
+   `DeviceLoginCaCertificate` (otherwise init/bootstrap fails on old key/CA). This assumes the same
+   Cloudflare, GitHub, Tailscale, and OVH accounts: for others, also replace the `pandoks` names
+   hard-coded in `infra/` (domain & Pages project, GitHub org/repo, tailnet owner, OVH app key &
+   VPS, cluster-admin user). S3 runner bucket names (`infra/storage.ts`) are global, so rename them
+   or delete the old org's first. Then continue at step 2 of [New-Org Setup](#new-org-setup).
 
 #### Add a Developer (SSO user)
 

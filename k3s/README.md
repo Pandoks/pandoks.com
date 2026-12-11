@@ -80,8 +80,9 @@ kubectl --context <tailscale-context> get pods
 
 For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
 
-`deploy prod` reads the `production` stack's outputs, so it requires production AWS credentials (see
-the production profile note in [README.md](../README.md#infrastructure)).
+`deploy prod` reads the `production` stack's outputs, so run it with
+`AWS_PROFILE=pandoks-production` (see the production profile note in
+[README.md](../README.md#infrastructure)).
 
 ### ArgoCD (prod)
 
