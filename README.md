@@ -27,7 +27,8 @@
     <a href="#getting-started">Getting Started</a> ·
     <a href="#local-kubernetes">Local Kubernetes</a> ·
     <a href="#infrastructure">Infrastructure</a> ·
-    <a href="#bootstrap">Bootstrap</a>
+    <a href="#bootstrap">Bootstrap</a> ·
+    <a href="#device-login">Device Login</a>
   </p>
 </div>
 
@@ -48,17 +49,20 @@
 [mise](https://mise.jdx.dev/installing-mise.html), [Docker](https://docs.docker.com/get-docker/),
 and _(cloud clusters only)_ [Tailscale](https://tailscale.com/download).
 
+For an already-bootstrapped org (new org: start at [Bootstrap](#bootstrap)):
+
 ```sh
 ./scripts/setup.sh
 ```
 
-Installs `mise` tools and `pnpm` dependencies, configures/signs into `pandoks-dev` AWS SSO, sets up
-the Pulumi R2 state profile, and verifies access (idempotent — rerun anytime). Developers only need
-an IAM Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS
-credentials.
+Installs `mise` tools and `pnpm` dependencies, signs into `pandoks-dev` AWS SSO, and verifies Pulumi
+state access (idempotent). Shared AWS profiles live in `.aws/config` (wired via `mise`; override
+`AWS_CONFIG_FILE` in gitignored `mise.local.toml` for custom profiles). Developers only need an IAM
+Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS credentials.
 
 > [!NOTE]
-> AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh.
+> AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh. Always-on or agent machines
+> can use [`./scripts/setup.sh --device`](#device-login) instead of SSO.
 
 ## Local Kubernetes
 
@@ -92,8 +96,9 @@ More docs: [scripts/cluster/README.md](./scripts/cluster/README.md) ·
 
 ## Infrastructure
 
-`infra/` is a Pulumi program backed by Cloudflare R2 state (`Pulumi.yaml`), with each stack's
-secrets KMS-encrypted and pinned to its AWS account via `aws:allowedAccountIds`:
+`infra/` is a Pulumi program (generic helpers in `packages/infra/`) backed by Cloudflare R2 state
+(`Pulumi.yaml`), with each stack's secrets KMS-encrypted and pinned to its AWS account via
+`aws:allowedAccountIds`:
 
 - **`production`** (`pandoks-production`, committed) — full prod infra, deployed only by GitHub
   Actions on `main`.
@@ -123,25 +128,40 @@ AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Na
 
 ## Bootstrap
 
-**Admin-only** one-time setup for the production (`pandoks-production`) and non-production
-(`pandoks-dev`) AWS accounts (idempotent — rerun anytime; developers use `./scripts/setup.sh`
-instead):
+**Admin-only** (idempotent — rerun anytime; needs OpenSSL 3.5+; developers use `./scripts/setup.sh`,
+always-on hosts use [`./scripts/setup.sh --device`](#device-login)). New orgs: complete
+[Initial AWS Setup](#1-initial-aws-setup-once) first:
 
 ```sh
-pnpm bootstrap
+# Installs tools & deps; prompts for AWS SSO, GitHub, Cloudflare, and 3 R2 API tokens
+./scripts/bootstrap.sh
+
+# Set every infra/secrets.ts secret (--raw < <file> for multiline keys; missing fails deploy)
+pulumi config set --secret --stack dev <Name>
+AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
+
+# PR & merge .aws/config, Pulumi.yaml & Pulumi.{production,dev}.yaml (main deploys production), then deploy dev
+pulumi up --stack dev
 ```
+
+`./scripts/bootstrap.sh` provisions:
 
 - **`pandoks-production`** (production)
   - Cloudflare R2 state bucket (`pandoks-pulumi-state`)
   - KMS key `alias/pulumi-production`
-  - SSM R2 tokens (`/pulumi/r2-state-credentials`, `/pulumi/r2-state-read-credentials`)
+  - SSM R2 tokens (`/pulumi/r2-state-credentials`, `/pulumi/r2-state-read-credentials`) and
+    device-login CA key (`/device-login/ca-key`, ML-DSA-65 seed)
+  - Pulumi `production` stack (initialized if missing)
   - GitHub OIDC provider, `PandoksGithubActions` CI role, and repo vars (`AWS_ROLE_ARN`,
     `AWS_REGION`)
 - **`pandoks-dev`** (non-production)
   - KMS key `alias/pulumi-nonproduction`
   - SSM R2 token (`/pulumi/r2-state-credentials`)
-- **Local**
-  - `~/.aws/config` profile `pandoks-pulumi-state`
+  - Pulumi `dev` stack (initialized if missing)
+- **Repo**
+  - `DeviceLoginCaCertificate` in `Pulumi.dev.yaml`
+  - `secretsprovider` and `encryptedkey` in `Pulumi.<stack>.yaml`, when `production` or `dev` is
+    initialized without them
 
 <details>
 <summary><strong>AWS Organizations &amp; IAM Identity Center (SSO) setup</strong></summary>
@@ -160,11 +180,17 @@ pnpm bootstrap
 #### 1. Initial AWS Setup (once)
 
 1. Create an AWS **management account**, open **AWS Organizations → AWS accounts**, and create two
-   member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each).
-2. Enable **IAM Identity Center** in `us-west-1` and create the `AdministratorAccess` permission set
-   (plus `ReadOnlyAccess` if needed).
-3. Put each member account's 12-digit ID in `aws:allowedAccountIds` in `Pulumi.production.yaml` and
-   `Pulumi.dev.yaml`, then run `pnpm bootstrap`.
+   member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each). Also
+   required: a Cloudflare account with R2 and the `pandoks.com` zone, plus GitHub repo admin.
+2. Enable **IAM Identity Center** in `us-west-1`, create the `AdministratorAccess` permission set
+   (plus `ReadOnlyAccess` if needed), create your SSO user (**Users → Add user**), and assign it
+   `AdministratorAccess` on **both** accounts.
+3. Update `.aws/config` (`sso_start_url`, both account IDs), `Pulumi.yaml` (`backend.url` bucket &
+   Cloudflare account ID), and `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`). Delete the
+   previous org's `secretsprovider`, `encryptedkey`, and every key with a `secure:` value from both
+   stack files, plus `DeviceLoginCaCertificate` from `Pulumi.dev.yaml` (otherwise stack init fails
+   trying to decrypt the old key and bootstrap rejects the old CA), then run
+   [Bootstrap](#bootstrap).
 
 #### 2. Add a Developer (SSO user)
 
@@ -172,8 +198,57 @@ pnpm bootstrap
 2. Assign their user `AdministratorAccess` on **`pandoks-dev`** (no access on `pandoks-production`,
    or `ReadOnlyAccess` for logs; admins get `AdministratorAccess` on both).
 3. Add them to the GitHub repo (and Tailscale if they need cloud `dev` cluster access).
-4. On their laptop, they run `./scripts/setup.sh` — it writes the `pandoks-dev` AWS SSO profile
-   automatically and prompts only for the browser SSO sign-in.
+4. On their laptop, they run `./scripts/setup.sh` — the `pandoks-dev` SSO profile is committed in
+   `.aws/config`, so it prompts only for the browser SSO sign-in.
+
+---
+
+</details>
+
+## Device Login
+
+Always-on AWS `dev` login via
+[IAM Roles Anywhere](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html)
+(`dev` only; developers use SSO). Issues a 1-year `ML-DSA-65` cert in `~/.pandoks/device-login/`
+that mints 1-hour sessions on demand.
+
+**Prerequisites:** `mise`, OpenSSL 3.5+ (`ML-DSA-65`; Homebrew `openssl` first on `PATH` on macOS),
+[`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
+v1.8.0+, admin SSO on `pandoks-production`.
+
+```sh
+# 1. Admin, once: create CA, commit Pulumi.dev.yaml, deploy dev
+./scripts/bootstrap.sh
+pulumi up --stack dev
+
+# 2. Target host: enroll, then commit Pulumi.dev.yaml
+./scripts/setup.sh --device [<name>]
+```
+
+`mise.toml` auto-loads `~/.pandoks/device-login/profile` across worktrees. Defaults to
+`AdministratorAccess` in `dev`; set `DeviceLoginPolicyArns` in `Pulumi.dev.yaml` to narrow it.
+
+<details>
+<summary><strong>Renew, revoke &amp; rotate</strong></summary>
+
+---
+
+- **Renew:** Rerun `./scripts/setup.sh --device` (delete `~/.pandoks/device-login/<name>.pem` first
+  if not yet expired).
+- **Revoke:** Move `<name>` from `DeviceLoginDeviceNames` to `DeviceLoginRevokedDeviceNames` in
+  `Pulumi.dev.yaml`, PR, and run `pulumi up --stack dev`.
+- **Emergency disable** (IDs from `pulumi stack output --stack dev`; re-enable via
+  `pulumi up --refresh --stack dev`):
+
+  ```sh
+  aws rolesanywhere disable-profile --profile-id <id>
+  aws rolesanywhere disable-trust-anchor --trust-anchor-id <id>
+  ```
+
+- **Rotate leaked CA:** Disable anchor, delete SSM `/device-login/ca-key` (`pandoks-production`),
+  `pulumi config rm --stack dev DeviceLoginCaCertificate`, rerun `./scripts/bootstrap.sh`, PR,
+  `pulumi up --refresh --stack dev`, then rerun `./scripts/setup.sh --device` per host (and rotate
+  dev `/pulumi/r2-state-credentials` if using `AdministratorAccess`).
 
 ---
 
@@ -181,224 +256,212 @@ pnpm bootstrap
 
 ## If a production secret leaks
 
-A leak exposes every production Pulumi secret (`infra/secrets.ts`), so rotate every credential among
-them. Do these steps in order: GitHub accounts and keys come out with the PATs and other footholds
-after **Close the source**, all before **Rotate**, so the attacker can't watch or undo the rotation,
-and only what needs the new values waits for **Deploy**.
+A leak exposes every production secret in `infra/secrets.ts`; rotate every credential among them.
+Run these steps in order: step 1 removes GitHub access, step 2 closes the source, and step 3 strips
+every other foothold before step 4 rotates anything, so an attacker can't watch or undo the
+rotation. Only what needs the new values waits for step 5.
 
-1. **Delete the PATs.** Delete the tokens in `GithubPersonalAccessToken` and
-   `GithubPackageManagementToken` (GitHub → Settings → Developer settings → Personal access tokens)
-   before anything else, and make no new ones until **Rotate**. Pulumi manages this repo with the
-   first and writes it as `GH_TOKEN`, so anyone holding it can open the `production` environment to
-   another branch and read its secrets. Renovate, the internet-facing `NotionWebhookHandler` Lambda,
-   the cluster's `ghcr-auth` Secrets, and SSM's `/runners/prod/github-cloning-pat`, which any runner
-   job can read, hold it too. The second can delete GHCR package versions. Then remove
-   collaborators, invitations, deploy keys, webhooks, self-hosted runners, and account SSH and GPG
-   keys you didn't add, since any of them can merge to `main` or push. Cancel every run that isn't
-   finished, and repeat until the loop prints nothing: a running `id-token: write` job can keep
-   assuming the AWS role.
-
-   ```sh
-   for run_status in requested queued pending waiting in_progress; do
-     gh run list --status "${run_status}" --limit 1000 --json databaseId --jq '.[].databaseId'
-   done
-   gh run cancel <id>
-   ```
-
-2. **Close the source.** Before any new value exists:
-   - Review `main`'s merged commits and PRs since the leak, and its Activity view for force pushes.
-     The `main` ruleset requires no approvals, so a PAT holder can merge.
-   - Remove the leaking dependency or input from `main` by PR and merge it, dispatching nothing
-     before then: `deploy-pulumi` installs it beside every secret. Deploys fail until **Rotate**,
-     since the GitHub provider looks up `GH_TOKEN`'s user and gets 401 for the deleted PAT, so
-     **Deploy**'s is the first that lands.
-   - If this machine ever installed the bad version, it may have persisted outside `node_modules`
-     (shell rc files, `~/.aws/config`, git hooks, mise config), so run every later step from a clean
-     machine.
-   - In a new terminal, which every later step uses, update to the fixed `main` and run
-     `pnpm install --frozen-lockfile`. A leftover dependency's `node` or `pulumi` binary on `PATH`
-     would otherwise intercept secrets during **Rotate**.
-
-3. **Remove access.** Remove what the attacker can still act through, back to the leak's start:
-   - **AWS:** first rerun step 1's cancel, since a workflow scheduled on `main` before step 2's
-     merge can start a run, then close access to production's Pulumi stack and KMS key:
-     - IAM → Roles → `PandoksGithubActions` → Revoke sessions: undoing its trust policy leaves
-       credentials it already issued valid.
-     - IAM → Users → `argo-cmp` → Security credentials: delete its access key, which reads
-       `/pulumi/r2-state-read-credentials` and decrypts stack outputs with
-       `alias/pulumi-production`. **Deploy** makes a new one. Argo can't render prod until then.
-     - SSM Parameter Store → replace `/pulumi/r2-state-credentials` and
-       `/pulumi/r2-state-read-credentials` with new R2 API tokens, then delete the old R2 tokens in
-       Cloudflare (note: if `pandoks-dev` was also exposed, rotate `/pulumi/r2-state-credentials`
-       there too).
-
-     Then, in CloudTrail →
-     [Event history](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/view-cloudtrail-events.html)
-     (90 days, per Region), check every enabled Region, not just those in use, since
-     `PandoksGithubActions` has `AdministratorAccess`. If the leak is older than 90 days and no
-     trail kept its events, treat every IAM principal and resource you can't account for as the
-     attacker's. Undo every write you didn't make: IAM users, keys, roles, identity providers, that
-     role's trust policy, bucket policies, instances, functions, and anything else, and revoke the
-     role's sessions again if its trust policy changed. Because Pulumi state lives in Cloudflare R2
-     (`pandoks-pulumi-state`, object `.pulumi/stacks/pandoks.com/production.json`), also check
-     Cloudflare Audit Logs for unexpected R2 token or bucket activity and inspect state if
-     `PandoksGithubActions` or R2 tokens were abused.
-
-   - **GitHub:** check the repo's Actions secrets and variables (a changed `AWS_ROLE_ARN` would send
-     **Deploy**'s credentials to another account), the `main` ruleset, and GHCR package versions
-     pushed or deleted since the leak, above all the tags prod pulls on every start:
-     `argocd-pulumi-plugin:main`, beside the AWS key, and the example app's `:latest` images, beside
-     the database and backup keys. Republish any that changed from trusted `main` and check their
-     digests; **Deploy** restarts what runs them. Check `production`'s branch policy: the first
-     command must print `{"custom_branch_policies":true,"protected_branches":false}`, and the second
-     only `branch main`.
+1. **Delete the PATs.**
+   - Delete `GithubPersonalAccessToken` and `GithubPackageManagementToken` (**GitHub → Settings →
+     Developer settings → Personal access tokens**); create no replacements until **Rotate**. The
+     first manages the repo (copied to `GH_TOKEN`, Renovate, `NotionWebhookHandler`, cluster
+     `ghcr-auth` Secrets, and SSM `/runners/prod/github-cloning-pat`, readable by any runner job)
+     and can open `production` to another branch; the second can delete GHCR versions.
+   - Remove unrecognized collaborators, invitations, deploy keys, webhooks, self-hosted runners, and
+     account SSH/GPG keys.
+   - Cancel unfinished workflow runs, repeating until output is empty (running `id-token: write`
+     jobs can keep assuming the AWS role):
 
      ```sh
-     gh api 'repos/{owner}/{repo}/environments/production' --jq .deployment_branch_policy
-     gh api --paginate 'repos/{owner}/{repo}/environments/production/deployment-branch-policies' \
-       --jq '.branch_policies[] | "\(.type) \(.name)"'
+     for run_status in requested queued pending waiting in_progress; do
+       gh run list --status "${run_status}" --limit 1000 --json databaseId --jq '.[].databaseId'
+     done | xargs -r -n1 gh run cancel
      ```
 
-   - **Servers:** review each server's actions since the leak: Hetzner's `/servers/{id}/actions`
-     (`create_image`, `enable_rescue`, `reset_password`, `request_console`, `attach_iso`,
-     `rebuild_server`) and OVH's `/vps/{serviceName}/tasks` (`createSnapshot`, `setNetboot`,
-     `reinstallVm`, `openConsoleAccess`, `getConsoleUrl`, `changeRootPassword`,
-     `restoreVeeamBackup`, `restoreFullVeeamBackup`). A snapshot download and a mounted backup leave
-     no task, so also check OVH's `…/snapshot` and `…/veeam/restoredBackup`. Isolate or power off
-     any server with an action you didn't run, and treat its data, and any snapshotted or backed-up
-     disk's, as read. Delete every Hetzner project resource you didn't make (servers, networks,
-     firewalls, load balancers, volumes, IPs, placement groups, snapshots, and `/ssh_keys`), and OVH
-     snapshots and `/me/sshKey` entries. Production has no Hetzner nodes; its one server is the
-     imported OVH `OvhDevVps`, `vps-54c42746.vps.ovh.us`.
-   - **OVH account:** the leaked consumer key can create access that outlives **Rotate**. In the
-     signed-in [API console](https://api.us.ovhcloud.com/console), delete each of these you didn't
-     make by its `DELETE` route: OAuth2 clients (`/me/api/oauth2/client/{clientId}`, beta), IAM
-     users and their tokens (`/me/identity/user/{user}` and `…/token/{name}`), the SAML identity
-     provider (`/me/identity/provider`), IAM policies (v2 `/iam/policy/{policyId}`), and
-     applications (`/me/api/application/{applicationId}`, listed by `GET /me/api/application`).
-   - **Tailscale:** the root OAuth client in `TailscaleOauthClient*` can make credentials and
-     devices that reach every tailnet node, so revoke it first; **Rotate** makes its replacement.
-     Then, under
-     [Settings → Trust credentials](https://console.tailscale.com/admin/settings/trust-credentials),
-     revoke every other OAuth client or federated identity you didn't make, and Pulumi's
-     `prod github ci` and `prod k8s operator`, whose secrets leaked too: a `tag:ci` node reaches the
-     prod cluster API as `argocd-deployer`, which can patch Argo `Application`s. **Deploy** makes
-     new ones, and CI's Argo refresh fails until then. Revoking a client leaves the auth keys and
-     child credentials it made, which configuration audit logs list with its client ID as the actor,
-     so revoke those under [Settings → Keys](https://console.tailscale.com/admin/settings/keys).
-     Revoking a key leaves its devices, so remove the ones you didn't add under
-     [Machines](https://console.tailscale.com/admin/machines). Pulumi doesn't manage DNS
-     nameservers, webhooks, or log streaming, so undo changes there.
-   - **Cloudflare:** delete API tokens and R2 tokens you didn't make, found in the account's
+2. **Close the source.** Before any new value exists:
+   - Audit `main` commits, merged PRs, and Activity view for force pushes (`main` requires no
+     approvals, so a PAT holder can merge).
+   - PR and merge the fix removing the leaking dependency or input without dispatching workflows
+     (`deploy-pulumi` installs it beside every secret). Deploys fail with 401 until **Rotate** (the
+     GitHub provider uses `GithubPersonalAccessToken` from `Pulumi.production.yaml`), so
+     **Deploy**'s is the first that lands.
+   - If this machine installed the bad version, it may have persisted outside `node_modules` (shell
+     rc, `~/.aws/config`, git hooks, mise config) — run later steps from a clean machine.
+   - In a new terminal (used for all later steps), pull fixed `main` and run
+     `pnpm install --frozen-lockfile` so no leftover `node` or `pulumi` on `PATH` intercepts secrets
+     during **Rotate**.
+
+3. **Remove access.** Strip every foothold back to the leak's start:
+   - **AWS:**
+     - Rerun step 1's cancel (a scheduled run from before step 2 merged can still start).
+     - **IAM → Roles → `PandoksGithubActions` → Revoke sessions** (fixing trust policy leaves
+       already-issued credentials valid).
+     - **IAM → Users → `argo-cmp` → Security credentials:** delete its access key (reads
+       `/pulumi/r2-state-read-credentials` and decrypts with `alias/pulumi-production`; **Deploy**
+       recreates it; Argo can't render prod until then).
+     - **SSM Parameter Store:** replace `/pulumi/r2-state-credentials` and
+       `/pulumi/r2-state-read-credentials` with new R2 API tokens, then delete the old tokens in
+       Cloudflare (also rotate `pandoks-dev`'s `/pulumi/r2-state-credentials` if exposed).
+     - **SSM `/device-login/ca-key`:** ML-DSA-65 root CA seed in `pandoks-production`, readable by
+       `PandoksGithubActions`, which can forge `pandoks-dev` IAM Roles Anywhere certs — follow
+       [Device Login](#device-login) (**Rotate leaked CA**).
+     - **CloudTrail →
+       [Event history](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/view-cloudtrail-events.html)**
+       (90 days, per Region): audit **every enabled Region** (`PandoksGithubActions` has
+       `AdministratorAccess`; past 90 days with no trail, treat unaccounted principals/resources as
+       compromised). Undo unrecognized IAM users, keys, roles, IdPs, trust policies (re-revoke
+       sessions if changed), bucket policies, instances, and functions.
+     - **Pulumi R2 state (`pandoks-pulumi-state`, `.pulumi/stacks/pandoks.com/production.json`):**
+       check Cloudflare Audit Logs for R2 token/bucket changes, noting
+       [R2 Audit Logs](https://developers.cloudflare.com/r2/platform/audit-logs/) exclude
+       object/data-plane writes (`PutObject`). If `PandoksGithubActions` or R2 write tokens were
+       abused, compare and restore `production.json` from an externally trusted checkpoint (not R2
+       backups the same token can alter) or reconcile every provider resource before running
+       `pulumi up --refresh --run-program`.
+   - **GitHub:**
+     - Audit Actions secrets/variables (`AWS_ROLE_ARN` tampering redirects **Deploy**'s credentials)
+       and the `main` ruleset.
+     - Check GHCR versions pushed or deleted since the leak, especially start-pulled tags:
+       `argocd-pulumi-plugin:main` (beside AWS key) and example app `:latest` images (beside
+       database/backup keys). Republish tampered tags from trusted `main` and verify digests
+       (**Deploy** restarts workloads).
+     - Confirm `production`'s branch policy prints
+       `{"custom_branch_policies":true,"protected_branches":false}` then only `branch main`:
+
+       ```sh
+       gh api 'repos/{owner}/{repo}/environments/production' --jq .deployment_branch_policy
+       gh api --paginate 'repos/{owner}/{repo}/environments/production/deployment-branch-policies' \
+         --jq '.branch_policies[] | "\(.type) \(.name)"'
+       ```
+
+   - **Servers** (no Hetzner nodes in prod; only imported OVH `OvhDevVps`,
+     `vps-54c42746.vps.ovh.us`):
+     - Audit actions since leak: Hetzner `/servers/{id}/actions` (`create_image`, `enable_rescue`,
+       `reset_password`, `request_console`, `attach_iso`, `rebuild_server`) and OVH
+       `/vps/{serviceName}/tasks` (`createSnapshot`, `setNetboot`, `reinstallVm`,
+       `openConsoleAccess`, `getConsoleUrl`, `changeRootPassword`, `restoreVeeamBackup`,
+       `restoreFullVeeamBackup`), plus OVH `…/snapshot` and `…/veeam/restoredBackup`
+       (downloads/mounted backups leave no task).
+     - Isolate or power off any server with unrecognized actions; treat its data and
+       snapshots/backups as read.
+     - Delete unrecognized Hetzner resources (servers, networks, firewalls, load balancers, volumes,
+       IPs, placement groups, snapshots, `/ssh_keys`) and OVH snapshots and `/me/sshKey` entries.
+   - **OVH account:** Leaked consumer key can create persistent access. In the signed-in
+     [API console](https://api.us.ovhcloud.com/console), `DELETE` unrecognized OAuth2 clients
+     (`/me/api/oauth2/client/{clientId}`, beta), IAM users/tokens (`/me/identity/user/{user}`,
+     `…/token/{name}`), SAML IdP (`/me/identity/provider`), IAM policies (v2
+     `/iam/policy/{policyId}`), and applications (`/me/api/application/{applicationId}` via
+     `GET /me/api/application`).
+   - **Tailscale:**
+     - Revoke `TailscaleOauthClient*` first (mints credentials/devices reaching every node;
+       **Rotate** replaces it).
+     - In
+       [Settings → Trust credentials](https://console.tailscale.com/admin/settings/trust-credentials),
+       revoke unrecognized OAuth clients/federated identities plus Pulumi's `prod github ci` and
+       `prod k8s operator` (`tag:ci` reaches prod cluster API as `argocd-deployer` and can patch
+       Argo `Application`s; **Deploy** replaces them; CI Argo refresh fails until then).
+     - In [Settings → Keys](https://console.tailscale.com/admin/settings/keys), revoke auth keys and
+       child credentials created by those clients (find by client ID in configuration audit logs).
+     - In [Machines](https://console.tailscale.com/admin/machines), remove unrecognized devices
+       (revoking keys leaves devices).
+     - Revert unmanaged DNS nameservers, webhooks, and log streaming.
+   - **Cloudflare:** Delete unrecognized API and R2 tokens in
      [Audit Logs](https://developers.cloudflare.com/fundamentals/account/account-security/review-audit-logs/)
      (18 months).
-   - **Twilio:** `TwilioAuthToken` can make API keys and subaccounts that keep working after
-     **Rotate**. Under View Subaccounts, close any subaccount you didn't make, and rotate the Auth
-     Token of each you keep
-     ([contain](https://www.twilio.com/docs/usage/fraud-response-guide/contain)). In the main
-     account and each kept subaccount, open Settings → Account settings → API keys & auth tokens →
-     API keys, and delete each key you didn't make: its name → Delete this key → Delete
-     ([API keys](https://www.twilio.com/docs/iam/api-keys/keys-in-console)). Check that the phone
-     number's and the messaging service's webhook URLs are still yours.
+   - **Twilio:** `TwilioAuthToken` can create API keys and subaccounts that outlive **Rotate**.
+     - Under **View Subaccounts**, close unrecognized subaccounts and rotate Auth Tokens of kept
+       ones ([contain](https://www.twilio.com/docs/usage/fraud-response-guide/contain)).
+     - In main and kept subaccounts (**Settings → Account settings → API keys & auth tokens → API
+       keys**), delete unrecognized keys
+       ([API keys](https://www.twilio.com/docs/iam/api-keys/keys-in-console)).
+     - Verify phone number and messaging service webhook URLs.
 
-4. **Rotate.** First list `PandoksGithubActions`'s `AssumeRoleWithWebIdentity` events since you
-   revoked its sessions; the rest of **Remove access** gave CloudTrail time to deliver them. One
-   from a run you didn't start used an OIDC token fetched before the cancel, which works until it
-   expires, so revoke again, undo what that session wrote, and repeat this check. Then set a new PAT
-   in `GithubPersonalAccessToken` and `GithubPackageManagementToken`, and rotate every other secret
-   in `infra/secrets.ts` (except the provider-generated items below) into `Pulumi.production.yaml`:
+4. **Rotate.**
+   - **Check for late OIDC sessions:** List `PandoksGithubActions` `AssumeRoleWithWebIdentity`
+     events since revoking sessions (CloudTrail has now caught up). Any unrecognized run used a
+     pre-cancel OIDC token: re-revoke sessions, undo its writes, and recheck.
+   - **Write replacement credentials to `Pulumi.production.yaml`:** Start with new PATs in
+     `GithubPersonalAccessToken` and `GithubPackageManagementToken`, then rotate every other
+     credential in `infra/secrets.ts` — excluding fixed identifiers/phone numbers
+     (`TwilioAccountSid`, `TwilioPhoneNumber`, `TwilioNotionMessagingServiceSid`, `KwokPhoneNumber`,
+     `MichellePhoneNumber`) and special cases below:
 
-   ```sh
-   AWS_PROFILE=pandoks-production pulumi config set --secret --raw --stack production <Name> < <secret-file>
-   ```
+     ```sh
+     AWS_PROFILE=pandoks-production pulumi config set --secret --raw --stack production <Name> < <secret-file>
+     ```
 
-   Commit the updated `Pulumi.production.yaml` to the **Rotate** PR (do not run `pulumi up` locally;
-   **Deploy** merges it on `main`), then revoke each old credential at its provider. `deploy-pulumi`
-   authenticates to AWS via OIDC (`AWS_ROLE_ARN` / `AWS_REGION`), decrypts `Pulumi.production.yaml`
-   with KMS, and updates GitHub Actions secrets (`GH_TOKEN`, `GH_PACKAGE_MANAGEMENT_TOKEN`,
-   `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_DEFAULT_ACCOUNT_ID`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`)
-   automatically during the deploy.
-
-   - **The OVH application:** OVH can't rotate one, so make a new one. In the API console, read the
-     old consumer key's `rules` (`GET /me/api/credential?applicationId=<id>`, then
-     `GET /me/api/credential/{credentialId}`). Create the new application and its consumer key
-     together at [createToken](https://api.us.ovhcloud.com/createToken/), signed in, with the same
-     or narrower **Rights** and the longest **Validity**. Set `OvhApplicationSecret` and
+   - **Open Rotate PR & revoke old credentials:** Commit `Pulumi.production.yaml` to the **Rotate**
+     PR (don't run `pulumi up` locally; **Deploy** merges on `main`), then revoke old credentials at
+     each provider. `deploy-pulumi` uses OIDC (`AWS_ROLE_ARN` / `AWS_REGION`), decrypts
+     `Pulumi.production.yaml` with KMS, and updates GitHub Actions secrets (`GH_TOKEN`,
+     `GH_PACKAGE_MANAGEMENT_TOKEN`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_DEFAULT_ACCOUNT_ID`,
+     `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`).
+   - **OVH application:** Can't rotate in place. Read old `rules`
+     (`GET /me/api/credential?applicationId=<id>`, then `GET /me/api/credential/{credentialId}`),
+     create a new app + consumer key at [createToken](https://api.us.ovhcloud.com/createToken/) with
+     same/narrower **Rights** and longest **Validity**, set `OvhApplicationSecret` and
      `OvhConsumerKey` in `Pulumi.production.yaml`, update `applicationKey` in `infra/providers.ts`
-     in the **Rotate** PR (every deploy fails until it merges, because the OVH provider checks that
-     key against the new secrets), and delete the old application
-     (`DELETE /me/api/application/{applicationId}`), which revokes all its credentials.
-   - **Made by Pulumi:** **Remove access** deleted `argo-cmp`'s key and the two Tailscale clients;
-     `deploy-pulumi` runs `pulumi up --yes --refresh --stack production`, which refreshes them out
-     and creates replacements copied into `KubernetesArgocd*`, `KubernetesTailscaleOauthClient*`,
-     and `TS_OAUTH_*`.
-   - **Notion:** regenerate the integration's secret in its settings and set it as `NotionApiKey`.
-     For `NotionWebhookVerificationToken`, recreate the webhook subscription; the Lambda writes
-     Notion's new token to SSM `/tmp/notion-verification-token`. Anyone can post one there, so set
-     it only once Notion's Verify accepts it.
-   - **Not covered yet:** these need a procedure that these steps don't have, so leave them out of
-     the pass above.
+     in the **Rotate** PR (deploys fail until merged), and delete the old app
+     (`DELETE /me/api/application/{applicationId}`).
+   - **Made by Pulumi:** **Remove access** deleted `argo-cmp`'s key and both Tailscale clients;
+     `deploy-pulumi` runs `pulumi up --yes --refresh --run-program --stack production`, configuring
+     providers with new tokens, refreshing deleted resources out, and recreating
+     `KubernetesArgocd*`, `KubernetesTailscaleOauthClient*`, and `TS_OAUTH_*`.
+   - **Notion:** Regenerate the integration secret for `NotionApiKey`. For
+     `NotionWebhookVerificationToken`, recreate the webhook subscription; the Lambda writes the
+     token to SSM `/tmp/notion-verification-token` (anyone can post there, so set it only after
+     Notion's Verify succeeds).
+   - **Not covered yet** (skip in this pass):
      - `HetznerOriginTlsKey` and its Cloudflare origin certificate.
-     - The `MainMain*Password`s and `KubernetesGrafanaAdminPassword`. Setting one changes only the
-       stored config value: Postgres's `cluster-init.sh` skips roles that exist, and Valkey,
-       ClickHouse, and Grafana keep the password they started with, so each needs it changed in the
-       service.
-     - `HetznerK3sToken`: nodes keep accepting the old token until `k3s token rotate`, and
-       production's `ignoreChanges: ['userData']` keeps a deploy from passing the new one.
-     - The K3s servers' copy of the `CloudflareBackup*Key`s: `cloud-config.yaml` passes them as
-       `--etcd-s3-*` flags once, so etcd snapshots fail once the old key is revoked, until each
-       server's flags change and K3s restarts.
-     - Secrets the cluster made, which the backup keys could read in the unencrypted etcd snapshots,
-       such as cert-manager's `internal-root-ca-secret` (10 years, `rotationPolicy: Never`).
+     - `MainMain*Password` and `KubernetesGrafanaAdminPassword` (config changes don't update live
+       passwords: Postgres `cluster-init.sh` skips existing roles; Valkey, ClickHouse, and Grafana
+       keep startup passwords).
+     - `HetznerK3sToken` (nodes accept old token until `k3s token rotate`;
+       `ignoreChanges: ['userData']` blocks deploys from passing a new one).
+     - K3s servers' `CloudflareBackup*Key` copy (`cloud-config.yaml` sets `--etcd-s3-*` once; etcd
+       snapshots fail after revocation until flags change and K3s restarts).
+     - Cluster-generated secrets exposed via unencrypted etcd snapshots (e.g. cert-manager's
+       `internal-root-ca-secret`, 10-year `rotationPolicy: Never`).
 
-5. **Deploy.** Merge **Rotate**'s PR, which runs `deploy-pulumi`, then run
-   `gh workflow run deploy-infra.yaml -f deploy=pulumi` once more if any copied output
-   (`KubernetesArgocd*`, `TS_OAUTH_*`) needs a second pass after refresh. Wait for each run to
-   succeed (`gh run watch <id> --exit-status`). Then, if production has cluster nodes
-   (`infra/vps/vps.ts`), do these; if `prod-cluster` is missing from `tailscale status`, stop and
-   restore access or rebuild the cluster first:
-   1. Switch to it with `tailscale configure kubeconfig prod-cluster`.
-   2. Before any new value reaches it, check that the `prod-cluster` Application's `spec.source` is
-      `main`'s `k3s/overlays/prod` and it has no `spec.sources`, and delete workloads you didn't
-      deploy and anything Argo marks as requiring pruning: `prune: false` keeps what a patched
-      source or a reverted commit added. If you found either, its pods could write to the nodes, so
-      stop and rebuild the cluster first.
-   3. Run `pnpm cluster deploy prod`. It reads outputs from the last deploy's state, so running it
-      earlier would re-apply old values, including the revoked PAT in `ghcr-auth` (`argocd`
-      namespace). Argo can't fix `ghcr-auth` itself because it fetches `main` with that PAT.
-   4. Restart what reads rotated Secrets as env vars only at start, starting with
-      `kubectl -n argocd rollout restart deployment argocd-repo-server`, whose renderer holds the
-      AWS key, and the Postgres pods, whose pgBackRest holds the backup keys. Also restart every
-      workload running an image **Remove access** republished, and check each new pod's `imageID` is
-      the trusted digest.
+5. **Deploy.** Merge **Rotate**'s PR (runs `deploy-pulumi`, updating `KubernetesArgocd*` and
+   `TS_OAUTH_*` in one pass) and wait (`gh run watch <id> --exit-status`). If production has cluster
+   nodes (`infra/vps/vps.ts`), run these (if `prod-cluster` is missing from `tailscale status`,
+   restore access or rebuild first):
+   1. `tailscale configure kubeconfig prod-cluster`.
+   2. Before sending new values, verify `prod-cluster` Application's `spec.source` is `main`'s
+      `k3s/overlays/prod` with no `spec.sources`, and delete unrecognized workloads and resources
+      Argo marks for pruning (`prune: false` retains items from patched sources or reverted
+      commits). If found, pods may have written to nodes — stop and rebuild first.
+   3. `pnpm cluster deploy prod` (reads last deploy's outputs; running earlier re-applies old
+      values, including revoked PAT in `ghcr-auth` in `argocd` namespace, which Argo can't
+      self-heal).
+   4. Restart workloads reading rotated Secrets only at start:
+      `kubectl -n argocd rollout restart deployment argocd-repo-server` (AWS key), Postgres pods
+      (`pgBackRest` backup keys), and any workload running a republished image (verify `imageID`
+      digest).
 
-   Run these yourself: they're the intended recovery paths that AGENTS.md hazard 1 keeps agents from
+   Run these yourself: they are the intended recovery paths `AGENTS.md` hazard 1 blocks agents from
    running.
 
-6. **After the deploy.** Fix what needed the new values:
-   - **Servers isolated in Remove access:** Pulumi can't re-create `OvhDevVps`, which is imported
-     with `protect`, `retainOnDelete`, and `ignoreChanges` on plan fields. Rebuild or reinstall its
-     OS in OVH and re-provision it by hand, or order a new VPS and change its `import` in
-     `infra/dev.ts` by PR. While production has Hetzner nodes, re-create them from Pulumi;
-     production's `protect` and `ignoreChanges: ['userData']` keep a plain deploy from replacing
-     one.
-   - **Tailscale:** remove Pulumi's old OAuth clients if any are left, and the auth keys and child
-     credentials they made, as in **Remove access**.
+6. **After the deploy.**
+   - **Isolated servers:** Pulumi can't recreate `OvhDevVps` (`protect`, `retainOnDelete`,
+     `ignoreChanges` on plan fields) — reinstall OS in OVH and re-provision by hand, or order a new
+     VPS and update `import` in `infra/dev.ts` via PR. For Hetzner prod nodes, recreate from Pulumi
+     (`protect` and `ignoreChanges: ['userData']` block plain deploy replacement).
+   - **Tailscale:** Remove any remaining old Pulumi OAuth clients and their auth keys/child
+     credentials as in **Remove access**.
 
-7. **Audit.** The Cloudflare, Hetzner, OVH, and Twilio credentials stayed live until **Rotate**.
-   Repeat **Remove access** for anything created or changed since it began. A server action you
-   didn't run means that node may have read **Deploy**'s new values, so isolate it and repeat
-   **Rotate** and **Deploy**. Then:
-   - **Cloudflare:** review every write in the Audit Logs since the leak: DNS records, Workers, zone
-     rules and Snippets, Email Routing, Pages domains and settings, and R2 bucket access. Pulumi
-     resets none it doesn't manage, so undo them.
-   - **Backups:** the backup keys can read, overwrite, and delete the backup bucket. Treat its
-     contents as read, check for objects deleted or replaced since the leak, and restore the latest
-     Postgres and ClickHouse backups somewhere disposable before relying on them.
-   - **Twilio:** review Monitor Events since the leak
-     ([analyze](https://www.twilio.com/docs/usage/fraud-response-guide/analyze)) and undo changes
-     you didn't make, such as geo permissions, phone numbers, and messaging services.
-   - **Usage:** review Twilio's message and call logs, and Oxylabs' and every provider's usage and
-     billing, since the leak for traffic you didn't send. Treat the pages shared with the Notion
-     integration, the `KwokPhoneNumber` and `MichellePhoneNumber` secrets, and Twilio's retained
-     messages and media as read.
+7. **Audit.** Cloudflare, Hetzner, OVH, and Twilio stayed live until **Rotate**. Repeat **Remove
+   access** for changes since it started; any unrecognized server action means the node may have
+   read **Deploy**'s new values — isolate it and repeat **Rotate** and **Deploy**. Then:
+   - **Cloudflare:** Undo unmanaged Audit Log writes since the leak (DNS, Workers, zone
+     rules/Snippets, Email Routing, Pages domains/settings, R2 bucket access).
+   - **Backups:** Backup keys can read, overwrite, and delete the backup bucket. Treat contents as
+     read, check for deleted/replaced objects, and test-restore latest Postgres and ClickHouse
+     backups somewhere disposable before trusting them.
+   - **Twilio:** Undo unrecognized Monitor Events since the leak
+     ([analyze](https://www.twilio.com/docs/usage/fraud-response-guide/analyze)) — geo permissions,
+     phone numbers, messaging services.
+   - **Usage:** Audit Twilio message/call logs, Oxylabs, and all provider usage/billing since the
+     leak. Treat Notion-shared pages, `KwokPhoneNumber`, `MichellePhoneNumber`, and retained Twilio
+     messages/media as read.
