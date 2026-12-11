@@ -37,6 +37,20 @@ jobs:
       - name: Install Playwright browsers
         run: pnpm --filter @pandoks.com/desktop exec playwright install --with-deps chromium
 
+      - name: Cache the Electron download
+        id: electron-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/electron/package.json') }}
+
+      # NOTE: GitHub's release CDN sometimes fails a download (Response code 618, jwt:expired), so a cache miss gets three tries.
+      - name: Download Electron
+        if: steps.electron-cache.outputs.cache-hit != 'true'
+        run: |
+          install_electron() { pnpm --filter @pandoks.com/desktop exec install-electron; }
+          install_electron || install_electron || install_electron
+
       - name: Run desktop template tests
         run: xvfb-run -a pnpm --filter @pandoks.com/desktop test
 

@@ -6,13 +6,16 @@ import { MakerRpm } from '@electron-forge/maker-rpm';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { FuseV1Options, FuseVersion } from '@electron/fuses';
+import checksums from 'electron/checksums.json' with { type: 'json' };
 import { cp } from 'node:fs/promises';
 import path from 'node:path';
 import { createBuilder } from 'vite';
 
 const config: ForgeConfig = {
   packagerConfig: {
-    asar: true
+    asar: true,
+    // NOTE: without these, packaging downloads SHASUMS256.txt on every run, even with the Electron zip cached.
+    download: { checksums }
   },
   outDir: 'build',
   rebuildConfig: {},
