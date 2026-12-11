@@ -80,6 +80,9 @@ kubectl --context <tailscale-context> get pods
 
 For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
 
+`deploy prod` reads the `production` stack's outputs, so it requires production AWS credentials (see
+the production profile note in [README.md](../README.md#infrastructure)).
+
 ### ArgoCD (prod)
 
 `bootstrap/prod` installs ArgoCD, and `overlays/prod/argocd.yaml` adds the `prod-cluster`

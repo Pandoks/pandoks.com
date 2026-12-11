@@ -102,6 +102,9 @@ pnpm local:build && pnpm local:push
 
 ### Cloud Cluster (Hetzner via Tailscale)
 
+`deploy prod` reads the `production` stack's outputs, so it requires production AWS credentials (see
+the production profile note in [README.md](../../README.md#infrastructure)).
+
 ```sh
 # Switch to the prod cluster context in your tailnet
 tailscale configure kubeconfig prod-cluster
