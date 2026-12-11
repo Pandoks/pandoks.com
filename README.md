@@ -140,13 +140,17 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
 
 **Admin-only** (needs OpenSSL 3.5+ for CA generation).
 
-> [!WARNING]
-> **New-account EC2 GPU quota:** Both core stacks (`production`, `dev`) bake GPU runner AMIs in
-> `us-west-2` (`infra/runner/ami.ts`). New accounts start at `0` for **Running On-Demand G and VT
-> instances** (`L-DB2E81BA`), so the first deploy fails in `RunInstances` (`PendingVerification`
-> while AWS is still verifying the account, or `VcpuLimitExceeded`). Request the increase on both
-> accounts before step 4 and wait for approval (if a deploy already failed, re-run the failed
-> `deploy-infra.yaml` job for `production`, or `pulumi up --stack dev` for `dev`):
+<details>
+<summary><strong>Setup steps</strong></summary>
+
+---
+
+> **Warning: new-account EC2 GPU quota.** Both core stacks (`production`, `dev`) bake GPU runner
+> AMIs in `us-west-2` (`infra/runner/ami.ts`). New accounts start at `0` for **Running On-Demand G
+> and VT instances** (`L-DB2E81BA`), so the first deploy fails in `RunInstances`
+> (`PendingVerification` while AWS is still verifying the account, or `VcpuLimitExceeded`). Request
+> the increase on both accounts before step 4 and wait for approval (if a deploy already failed,
+> re-run the failed `deploy-infra.yaml` job for `production`, or `pulumi up --stack dev` for `dev`):
 >
 > ```sh
 > for profile in pandoks-production pandoks-dev; do
@@ -203,6 +207,10 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
    tailscale configure kubeconfig dev-cluster
    pnpm cluster deploy dev --bootstrap && pnpm cluster deploy dev
    ```
+
+---
+
+</details>
 
 <details>
 <summary><strong>What <code>./scripts/bootstrap.sh</code> provisions</strong></summary>
@@ -283,6 +291,11 @@ Always-on AWS `dev` login via
 (`dev` only; developers use SSO). Issues a 1-year `ML-DSA-65` cert in `~/.pandoks/device-login/`
 that mints 1-hour sessions on demand.
 
+<details>
+<summary><strong>Enroll a host</strong></summary>
+
+---
+
 **Prerequisites:** `mise`, OpenSSL 3.5+ (`ML-DSA-65`; Homebrew `openssl` first on `PATH` on macOS),
 [`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
 v1.8.0+, admin SSO on `pandoks-production`.
@@ -298,6 +311,10 @@ pulumi up --stack dev
 
 `mise.toml` auto-loads `~/.pandoks/device-login/profile` across worktrees. Defaults to
 `AdministratorAccess` in `dev`; set `DeviceLoginPolicyArns` in `Pulumi.dev.yaml` to narrow it.
+
+---
+
+</details>
 
 <details>
 <summary><strong>Renew, revoke &amp; rotate</strong></summary>
