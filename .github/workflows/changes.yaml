@@ -237,6 +237,7 @@ jobs:
               - 'packages/sandbox/**'
               - 'k3s/overlays/sandbox/**'
               - 'k3s/bootstrap/local/**'
+              - 'k3s/bootstrap/sandbox/**'
               - 'k3s/overlays/local/sandbox-patch.yaml'
               - *needs-e2e-setup
 

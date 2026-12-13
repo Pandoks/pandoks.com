@@ -5,9 +5,6 @@ metadata:
   namespace: sandbox
 spec:
   networkPolicyManagement: Unmanaged
-  envVarsInjectionPolicy: Disallowed
-  volumeClaimTemplatesPolicy: Disallowed
-  service: false
   podTemplate:
     metadata:
       labels:
@@ -33,12 +30,9 @@ spec:
         - name: sandbox
           image: ${ImageRegistry}/sandbox:${ImageTag}
           imagePullPolicy: Always
-          workingDir: /workspace
           env:
             - name: HOME
               value: /home/sandbox
-            - name: TMPDIR
-              value: /tmp
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
