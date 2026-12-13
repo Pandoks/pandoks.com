@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -63,28 +64,19 @@ func newLLMProxy(upstreamRaw, dialAddr, apiKey string) (*llmProxy, error) {
 		return nil, fmt.Errorf("llm upstream %q must be an http or https URL with a host", upstreamRaw)
 	}
 
-	dialer := &net.Dialer{
-		Timeout:   15 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	transport.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
-		if dialAddr != "" {
-			addr = dialAddr
-		}
-		return dialer.DialContext(ctx, "tcp4", addr)
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "tcp4", dialAddr)
 	}
 
 	proxy.reverseProxy = &httputil.ReverseProxy{
-		Transport:     transport,
-		FlushInterval: -1,
+		Transport: transport,
 		Rewrite: func(preq *httputil.ProxyRequest) {
 			routeKind := allowedLLMRoutes[preq.In.URL.Path]
 
 			preq.SetURL(upstream)
-			preq.Out.URL.RawQuery = filterQuery(routeKind, preq.In.URL.Query())
-			preq.Out.URL.Fragment = ""
+			preq.Out.URL.RawQuery = ""
 
 			headers := make(http.Header)
 			for _, name := range allowedLLMRequestHeaders {
@@ -92,13 +84,11 @@ func newLLMProxy(upstreamRaw, dialAddr, apiKey string) (*llmProxy, error) {
 					headers.Add(name, value)
 				}
 			}
-			if headers.Get("Content-Type") == "" {
-				headers.Set("Content-Type", "application/json")
-			}
 			headers.Set("User-Agent", "sandbox-gateway")
 
 			switch routeKind {
 			case llmRouteAnthropic:
+				preq.Out.URL.RawQuery = url.Values{"beta": preq.In.URL.Query()["beta"]}.Encode()
 				headers.Set("X-Api-Key", apiKey)
 			case llmRouteOpenAI:
 				headers.Set("Authorization", "Bearer "+apiKey)
@@ -168,28 +158,19 @@ func (proxy *llmProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func extractModel(body []byte) (string, error) {
 	var payload struct {
-		Model *string `json:"model"`
+		Model   *string                   `json:"model"`
+		Unknown map[string]jsontext.Value `json:",embed"`
 	}
-	if err := json.Unmarshal(body, &payload, json.MatchCaseInsensitiveNames(true)); err != nil {
+	if err := json.Unmarshal(body, &payload); err != nil {
 		return "", err
+	}
+	for name := range payload.Unknown {
+		if strings.EqualFold(name, "model") {
+			return "", errors.New("model field must be lowercase")
+		}
 	}
 	if payload.Model == nil {
 		return "", errors.New("missing model field")
 	}
 	return *payload.Model, nil
-}
-
-func filterQuery(routeKind llmRouteKind, query url.Values) string {
-	if routeKind != llmRouteAnthropic {
-		return ""
-	}
-	betaValues, ok := query["beta"]
-	if !ok || len(betaValues) == 0 {
-		return ""
-	}
-	filtered := url.Values{}
-	for _, value := range betaValues {
-		filtered.Add("beta", value)
-	}
-	return filtered.Encode()
 }
