@@ -234,7 +234,7 @@
       ]
     },
     {
-      "description": "Every gVisor copy moves in one PR and needs its pinned SHA-256 checksums updated by hand from the release's SHA256SUMS.",
+      "description": "Renovate can't bump gVisor's pinned SHA-256 checksums.",
       "matchPackageNames": ["gvisor/gvisor"],
       "groupName": "gvisor",
       "dependencyDashboardApproval": true,
