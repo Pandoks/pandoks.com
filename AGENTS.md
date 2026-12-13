@@ -225,7 +225,7 @@ that can't happen, or for compatibility code for old data or deploy order during
   `pnpm cluster deploy prod` recovery paths are intended; new callers of them aren't, except local
   `--dry-run` previews, tests that stub Pulumi and `kubectl`, and Argo Applications in the `prod`
   overlay that render `main`. Safe path: `isProduction` in `infra/` and the `prod` overlay in
-  `k3s/`.
+  `k3s/`; a node loses `protect` only through its cluster's `retiring` list (`k3s/README.md`).
 - A new pin (a version or digest added where none was, not a bump) that Renovate can't update, or a
   new third-party download or image with no version (`releases/latest`, `:latest`). Exceptions: a
   chart's own `version:` in `Chart.yaml` and an `appVersion` that sets no image tag or download,

@@ -75,10 +75,10 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
 - **Add a pool:** add a key under `pools` with its `role`, `machines` (rows of
   `{ machine, nodes }`), and optional `labels` and `taints`, which apply when a node first
   registers.
-- **Add a cluster:** add a key in `CLUSTERS` with `network: ovh.vrack({ cidr, vlan, region })`. A
-  cluster's nodes share one region. Give each cluster its own VLAN and `/16` outside the k3s ranges
-  (`10.42` and `10.43`). It gets its own join token, etcd snapshots (`kubernetes/<cluster>/etcd`),
-  and API proxy (`<stage>-<cluster>`).
+- **Add a cluster:** add a one-word key in `CLUSTERS` with
+  `network: ovh.vrack({ cidr, vlan, region })`. A cluster's nodes share one region. Give each
+  cluster its own VLAN and `/16` outside the k3s ranges (`10.42` and `10.43`). It gets its own join
+  token, etcd snapshots (`kubernetes/<cluster>/etcd`), and API proxy (`<stage>-<cluster>`).
 - **Add a provider:** follow `infra/vps/ovh.ts` for the machine and network constructors,
   `createNetwork`, and `createMachine`. In `infra/vps/vps.ts`, add its type to the `Provider` union
   and its module to `PROVIDERS`. Register the explicit Pulumi provider in `infra/providers.ts`, add
@@ -86,14 +86,40 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
   `Pulumi.yaml`. Add `tag:<provider>` to `tagOwners` and the SSH rule in `infra/tailscale.ts` for
   the node keys.
 
-Pulumi protects each node, so removing its number or replacing its machine fails the deploy. Before
-a stack's first node, attach its Public Cloud project to a vRack and set the project ID.
+Before a stack's first node, attach its Public Cloud project to a vRack and set the project ID.
 
 ```sh
 pulumi config set --stack dev OvhCloudProjectId <project-id>
 # Only the owner sets the production project ID
 AWS_PROFILE=pandoks-production pulumi config set --stack production OvhCloudProjectId <project-id>
 ```
+
+Pulumi protects each node, so removing its number or replacing its machine fails the deploy.
+Removing a node takes two deploys, the same in every stage:
+
+1. Add its number to the cluster's `retiring` and deploy. Nothing is deleted; the node loses its
+   protection and gains its delete hooks.
+2. Remove the number from its `nodes` row and from `retiring`, and deploy. Through the cluster's API
+   proxy, Pulumi drains the node, waiting up to 15 minutes on PodDisruptionBudgets, and deletes its
+   `Node`, which makes k3s remove its etcd member. Then it deletes the machine, with any data on its
+   local volumes, and its Tailscale device.
+
+The second deploy needs `kubectl` and a tailnet identity that may drain nodes: a cluster admin for
+`pulumi up --stack dev`, and in production the deploy job, which joins as `tag:ci-production` and
+gets the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A failed drain or an unreachable
+API fails the deploy with the machine untouched; fix the cause and deploy again. If only the
+Tailscale device removal fails, the machine is already gone, so delete the device in the Tailscale
+admin console.
+
+- **Control-plane nodes:** change one per deploy, and add a replacement before retiring the node it
+  replaces, so etcd keeps a majority throughout.
+- **A dead node:** retire it the same way. A `NotReady` node is not drained; its `Node` is deleted
+  and k3s removes its etcd member, as long as a majority of servers is still up.
+- **A whole cluster:** retire every node, then empty the `nodes` lists. With no control-plane node
+  left in `CLUSTERS`, the machines are deleted without contacting the cluster.
+- **After quorum loss** (most servers dead, the API down), the drain cannot run. First restore etcd
+  to one member on a surviving server with `k3s server --cluster-reset`
+  ([k3s docs](https://docs.k3s.io/cli/server)), then retire the dead servers.
 
 Nodes accept nothing new on their public interface except Tailscale's UDP port and ICMPv6, NodePorts
 included, so the API is reachable only through the Tailscale operator:

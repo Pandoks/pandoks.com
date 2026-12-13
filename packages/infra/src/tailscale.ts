@@ -1,5 +1,3 @@
-import * as pulumi from '@pulumi/pulumi';
-
 async function tailscaleApiToken({
   clientId,
   clientSecret
@@ -25,42 +23,38 @@ async function tailscaleApiToken({
   return accessToken;
 }
 
-export function deleteTailscaleDevices({
+export async function deleteTailscaleDevices({
   clientId,
   clientSecret,
-  devices
+  hostname
 }: {
-  clientId: pulumi.Input<string>;
-  clientSecret: pulumi.Input<string>;
-  devices: { nodeId: string; name: string }[];
+  clientId: string;
+  clientSecret: string;
+  hostname: string;
 }) {
-  return pulumi.all([clientId, clientSecret]).apply(async ([clientId, clientSecret]) => {
-    const accessToken = await tailscaleApiToken({ clientId, clientSecret });
-    const deleted = await Promise.all(
-      devices.map(async (device) => {
-        try {
-          const response = await fetch(`https://api.tailscale.com/api/v2/device/${device.nodeId}`, {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${accessToken}` }
-          });
-          return response.ok;
-        } catch {
-          return false;
+  const accessToken = await tailscaleApiToken({ clientId, clientSecret });
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  const response = await fetch('https://api.tailscale.com/api/v2/tailnet/-/devices', { headers });
+  if (!response.ok) {
+    throw new Error(`Listing Tailscale devices failed: ${response.status} ${response.statusText}`);
+  }
+  const { devices } = (await response.json()) as {
+    devices: { nodeId: string; hostname: string }[];
+  };
+
+  await Promise.all(
+    devices
+      .filter((device) => device.hostname === hostname)
+      .map(async ({ nodeId }) => {
+        const response = await fetch(`https://api.tailscale.com/api/v2/device/${nodeId}`, {
+          method: 'DELETE',
+          headers
+        });
+        if (!response.ok) {
+          throw new Error(
+            `Deleting Tailscale device ${hostname} failed: ${response.status} ${response.statusText}`
+          );
         }
       })
-    );
-
-    const deletedDevices = devices.filter((_, i) => deleted[i]);
-    const failedDevices = devices.filter((_, i) => !deleted[i]);
-    if (deletedDevices.length) {
-      console.log(
-        `Deleted Tailscale devices:\n${deletedDevices.map((device) => device.name).join('\n')}`
-      );
-    }
-    if (failedDevices.length) {
-      console.log(
-        `Failed to delete Tailscale devices:\n${failedDevices.map((device) => device.name).join('\n')}`
-      );
-    }
-  });
+  );
 }

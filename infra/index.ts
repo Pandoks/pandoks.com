@@ -4,7 +4,7 @@ import { outputs as secretOutputs } from './secrets.ts';
 import { outputs as dnsOutputs } from './dns.ts';
 import { outputs as awsOutputs } from './aws.ts';
 import { outputs as apiOutputs } from './api.ts';
-import './github.ts';
+import { outputs as githubOutputs } from './github.ts';
 import './website.ts';
 import { outputs as tailscaleOutputs } from './tailscale.ts';
 import { outputs as kubernetesOutputs } from './kubernetes.ts';
@@ -29,6 +29,7 @@ export default {
   ...dnsOutputs,
   ...awsOutputs,
   ...apiOutputs,
+  ...githubOutputs,
   ...tailscaleOutputs,
   ...kubernetesOutputs,
   ...coreOutputs

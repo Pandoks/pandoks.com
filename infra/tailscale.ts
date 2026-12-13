@@ -26,6 +26,8 @@ export const hubTailscaleServices = [
   }
 ];
 
+export const TAILNET_DNS_NAME = 'tailb2c81d.ts.net';
+
 // NOTE: the ACL and settings span the whole tailnet, so production owns them for every stack.
 export let tailscaleAcl: tailscale.Acl | undefined;
 if (isProduction) {
@@ -62,6 +64,17 @@ if (isProduction) {
               'tailscale.com/cap/kubernetes': [
                 {
                   impersonate: { groups: ['argocd-deployer'] }
+                }
+              ]
+            }
+          },
+          {
+            src: ['tag:ci-production'],
+            dst: ['tag:k8s-operator'],
+            app: {
+              'tailscale.com/cap/kubernetes': [
+                {
+                  impersonate: { groups: ['node-drainer'] }
                 }
               ]
             }
@@ -105,6 +118,7 @@ if (isProduction) {
           'tag:dev': ['pandoks@github', 'tag:k8s-operator'],
           'tag:prod': ['pandoks@github', 'tag:k8s-operator'],
           'tag:ci': ['pandoks@github'],
+          'tag:ci-production': ['pandoks@github'],
           'tag:hub': ['pandoks@github'],
           'tag:ssh': ['pandoks@github']
         }

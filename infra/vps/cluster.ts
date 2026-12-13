@@ -8,6 +8,7 @@ type Role = 'control-plane' | 'worker';
 export type Cluster<P extends Hardware> = {
   network: P['network'];
   initialize?: number;
+  retiring?: number[];
   pools: Record<
     string,
     {
@@ -26,6 +27,7 @@ export type Node<M> = {
   machine: M;
   privateIp: string;
   initialize: boolean;
+  retiring: boolean;
   servers: string[];
   labels: Record<string, string>;
   taints: string[];
@@ -40,7 +42,11 @@ export function planCluster<P extends Hardware>({
   name: string;
   cluster: Cluster<P>;
 }): Node<P['machine']>[] {
+  if (name.includes('-')) {
+    throw new Error(`Cluster ${name} must be one word, so a node's name starts with its cluster`);
+  }
   const ipPrefix = cluster.network.cidr.split('.').slice(0, 2).join('.');
+  const retiring = cluster.retiring ?? [];
   const numbers = new Set<number>();
 
   const nodes = Object.entries(cluster.pools).flatMap(([poolName, pool]) =>
@@ -71,6 +77,7 @@ export function planCluster<P extends Hardware>({
           machine,
           privateIp: `${ipPrefix}.1.${number}`,
           initialize: number === cluster.initialize,
+          retiring: retiring.includes(number),
           labels: pool.labels ?? {},
           taints: pool.taints ?? []
         };
@@ -86,6 +93,12 @@ export function planCluster<P extends Hardware>({
   }
   if (cluster.initialize !== undefined && (servers.length !== 1 || !servers[0].initialize)) {
     throw new Error(`Cluster ${name}'s initialize must name its only control-plane node`);
+  }
+  const removed = retiring.filter((number) => !numbers.has(number));
+  if (removed.length > 0) {
+    throw new Error(
+      `Cluster ${name}'s retiring lists ${removed.join(', ')}, which it has no node for; remove a number from retiring when you remove its node`
+    );
   }
 
   return nodes.map(({ number, ...node }) => ({

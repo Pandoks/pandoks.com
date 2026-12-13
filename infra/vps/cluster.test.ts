@@ -157,6 +157,21 @@ const refusals: [string, () => unknown, RegExp][] = [
     /only control-plane node/
   ],
   [
+    'a retiring number that has no node',
+    () => plan({ network: NETWORK, retiring: [11], pools: { server: servers([10]) } }),
+    /retiring lists 11, which it has no node for/
+  ],
+  [
+    'a cluster name of more than one word',
+    () =>
+      planCluster({
+        stage: 'dev',
+        name: 'us-east',
+        cluster: { network: NETWORK, pools: { server: servers([10]) } }
+      }),
+    /us-east must be one word/
+  ],
+  [
     'a machine from another provider than the network',
     () =>
       plan({

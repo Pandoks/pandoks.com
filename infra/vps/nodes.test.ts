@@ -20,6 +20,8 @@ type Registration = {
   protect: boolean;
   ignoreChanges: string[];
   replaceOnChanges: string[];
+  beforeDelete: string[];
+  afterDelete: string[];
 };
 
 class RecordingMonitor extends MockMonitor {
@@ -34,7 +36,9 @@ class RecordingMonitor extends MockMonitor {
       inputs: request.getObject()?.toJavaScript() ?? {},
       protect: request.getProtect() === true,
       ignoreChanges: request.getIgnorechangesList(),
-      replaceOnChanges: request.getReplaceonchangesList()
+      replaceOnChanges: request.getReplaceonchangesList(),
+      beforeDelete: request.getHooks()?.getBeforeDeleteList() ?? [],
+      afterDelete: request.getHooks()?.getAfterDeleteList() ?? []
     });
     return super.registerResource(request, callback);
   }
@@ -69,6 +73,11 @@ const ENVIRONMENT = {
   S3_SECRET_KEY: 'secret-key'
 };
 
+// NOTE: Pulumi mocks cannot register a ResourceHook, so these carry the SDK's mark of a registered one
+const RETIREMENT_HOOKS = {
+  beforeDelete: [{ name: 'leave-cluster', __pulumiResourceHook: true }],
+  afterDelete: [{ name: 'leave-tailnet', __pulumiResourceHook: true }]
+} as unknown as pulumi.ResourceHookBinding;
 const SMALL = ovh.vm({ flavor: 'd2-4' });
 const LARGE = ovh.vm({ flavor: 'b2-7' });
 
@@ -76,16 +85,19 @@ function cluster({
   servers,
   workers = [],
   initialize,
+  retiring,
   network = ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11, region: 'US-EAST-VA-1' })
 }: {
   servers: number[];
   workers?: Cluster<ovh.Ovh>['pools'][string]['machines'];
   initialize?: number;
+  retiring?: number[];
   network?: Cluster<ovh.Ovh>['network'];
 }): Cluster<ovh.Ovh> {
   return {
     network,
     initialize,
+    retiring,
     pools: {
       'control-plane': {
         role: 'control-plane',
@@ -115,7 +127,8 @@ function deployOvh(
         cluster,
         providers: { ovh },
         k3sToken: 'stage-token',
-        environment: ENVIRONMENT
+        environment: ENVIRONMENT,
+        retirementHooks: RETIREMENT_HOOKS
       });
     }
   }, config);
@@ -162,6 +175,37 @@ void test('every resource of a node is protected', async () => {
     'cluster-worker-20-tailnet-key'
   ]);
   assert.ok(nodeResources.every(([, { protect }]) => protect));
+});
+
+void test('retiring unprotects one node and binds its delete hooks, changing nothing else', async () => {
+  const nodes = { servers: [10, 11], workers: [{ machine: SMALL, nodes: [20, 21] }] };
+  const before = await deployOvh({ cluster: cluster(nodes) });
+  const after = await deployOvh({ cluster: cluster({ ...nodes, retiring: [21] }) });
+  const comparable = (registrations: Map<string, Registration>) =>
+    new Map(
+      [...registrations].map(([name, registration]) => [
+        name,
+        { ...registration, inputs: { ...registration.inputs, imageId: undefined } }
+      ])
+    );
+
+  assert.ok(
+    [...before.values()].every(
+      ({ beforeDelete, afterDelete }) => beforeDelete.length + afterDelete.length === 0
+    )
+  );
+  const expected = comparable(before);
+  expected.set('cluster-worker-21-tailnet-key', {
+    ...expected.get('cluster-worker-21-tailnet-key')!,
+    protect: false
+  });
+  expected.set('cluster-worker-21', {
+    ...expected.get('cluster-worker-21')!,
+    protect: false,
+    beforeDelete: ['leave-cluster'],
+    afterDelete: ['leave-tailnet']
+  });
+  assert.deepEqual(comparable(after), expected);
 });
 
 void test('adding a server registers only that server and changes nothing the engine diffs', async () => {
@@ -426,7 +470,8 @@ void test('a provider outside this repository gets its nodes through the same cl
       },
       providers,
       k3sToken: 'stage-token',
-      environment: ENVIRONMENT
+      environment: ENVIRONMENT,
+      retirementHooks: RETIREMENT_HOOKS
     })
   );
 
