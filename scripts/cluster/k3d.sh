@@ -31,12 +31,10 @@ ensure_gvisor() {
     printf '%s  %s\n' "${ensure_gvisor_sha256}" "${ensure_gvisor_tarball}" | sha256sum -c --strict --quiet -
 
     tar -xjf "${ensure_gvisor_tarball}" -C "${ensure_gvisor_staging_dir}"
-    # NOTE: gVisor Sentry re-execs from gvisor-bin/ as an unprivileged user
-    chmod -R a+rX "${ensure_gvisor_staging_dir}"
-
-    rm -rf "${GVISOR_BIN_DIR}"
-    mv "${ensure_gvisor_staging_dir}" "${GVISOR_BIN_DIR}"
     rm -f "${ensure_gvisor_tarball}"
+
+    rm -rf "${GVISOR_BIN_DIR}" "${GVISOR_CONFIG_FILE}"
+    mv "${ensure_gvisor_staging_dir}" "${GVISOR_BIN_DIR}"
     log_ok "gVisor ${GVISOR_VERSION} (${ensure_gvisor_arch}) cached"
   fi
 
