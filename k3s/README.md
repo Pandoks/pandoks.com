@@ -81,9 +81,8 @@ kubectl --context <tailscale-context> get pods
 ```
 
 For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Neither `sandbox`
-nor `sandbox-system` carries a GHCR pull secret so a sandbox node's kubelet cannot read a GitHub
-token; make both `ghcr.io/pandoks/sandbox` and `ghcr.io/pandoks/sandbox-gateway` public once in
-GitHub Packages settings before deploying `dev`.
+nor `sandbox-system` carries a GHCR pull secret. Make both `ghcr.io/pandoks/sandbox` and
+`ghcr.io/pandoks/sandbox-gateway` public once in GitHub Packages settings before deploying `dev`.
 
 ### ArgoCD (prod)
 

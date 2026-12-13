@@ -46,11 +46,6 @@ spec:
               port: egress
             initialDelaySeconds: 2
             periodSeconds: 5
-          livenessProbe:
-            tcpSocket:
-              port: egress
-            initialDelaySeconds: 5
-            periodSeconds: 10
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

@@ -23,7 +23,6 @@ var (
 	blockedIPv4Prefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),
 		netip.MustParsePrefix("100.64.0.0/10"),
-		netip.MustParsePrefix("169.254.0.0/16"),
 		netip.MustParsePrefix("192.0.0.0/24"),
 		netip.MustParsePrefix("192.0.2.0/24"),
 		netip.MustParsePrefix("198.18.0.0/15"),
@@ -34,16 +33,7 @@ var (
 )
 
 func isAllowedRemoteAddr(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	if !addr.Is4() || !addr.IsGlobalUnicast() {
-		return false
-	}
-	if addr.IsPrivate() ||
-		addr.IsLoopback() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsUnspecified() {
+	if !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
 		return false
 	}
 	for _, prefix := range blockedIPv4Prefixes {
@@ -72,9 +62,8 @@ func newEgressProxy(allowlist map[string]struct{}) *egressProxy {
 	return &egressProxy{
 		allowlist: allowlist,
 		dialer: &net.Dialer{
-			Timeout:   egressDialTimeout,
-			KeepAlive: 30 * time.Second,
-			Control:   egressDialControl,
+			Timeout: egressDialTimeout,
+			Control: egressDialControl,
 		},
 		sem: make(chan struct{}, maxConcurrentTunnels),
 	}
