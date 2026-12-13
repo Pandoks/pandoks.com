@@ -37,9 +37,37 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
     && printf '%s  /usr/local/bin/claude\n' "${claude_sha}" | sha256sum -c - \
     && chmod 0755 /usr/local/bin/claude \
     && corepack enable pnpm \
+    && git config --system credential.https://github.com.helper /usr/local/bin/sandbox-github-token \
     && groupmod -n sandbox node \
     && usermod -l sandbox -d /home/sandbox -m node \
     && install -d -o 1000 -g 1000 /workspace
+
+COPY --chmod=755 <<'SCRIPT' /usr/local/bin/sandbox-github-token
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+  store | erase) exit 0 ;;
+esac
+
+token=$(
+  curl -sS --fail-with-body -X POST -H @- http://10.43.0.50:8080/github/token << EOF
+Authorization: Bearer $(cat /var/run/secrets/sandbox-gateway/token)
+EOF
+) || {
+  status=$?
+  if [ "${status}" -eq 22 ]; then
+    printf '%s\n' "${token}" >&2
+  fi
+  exit "${status}"
+}
+
+if [ "${1:-}" = get ]; then
+  printf 'username=x-access-token\npassword=%s\n' "${token}"
+else
+  printf '%s\n' "${token}"
+fi
+SCRIPT
 
 ENV NODE_USE_ENV_PROXY=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 

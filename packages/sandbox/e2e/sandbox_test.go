@@ -17,6 +17,9 @@ const (
 	sandboxNamespace       = "sandbox"
 	sandboxSystemNamespace = "sandbox-system"
 	gatewayClusterIP       = "10.43.0.50"
+	githubTokenURL         = "http://" + gatewayClusterIP + ":8080/github/token"
+	githubTokenStatus      = `printf 'Authorization: Bearer %s\n' "$(cat /var/run/secrets/sandbox-gateway/token)" |
+  curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X POST -H @- ` + githubTokenURL
 )
 
 func uniqueName(prefix string) string {
@@ -532,6 +535,18 @@ spec:
 			Expect(gitOutput).To(ContainSubstring("HEAD"))
 		})
 
+		It("requires a projected token for GitHub access", func() {
+			output, err := sandboxExec(sandboxPod, "curl", "-sS", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", githubTokenURL)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(output).To(Equal("401"))
+		})
+
+		It("denies GitHub access to a claim without repositories", func() {
+			output, err := sandboxExec(sandboxPod, "sh", "-c", githubTokenStatus)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(output).To(Equal("403"))
+		})
+
 		It("routes sandbox LLM env URLs to the gateway", func() {
 			checkScript := `
 set -eu
@@ -622,6 +637,13 @@ Promise.all(targets.map(t => new Promise(resolve => {
 	})
 
 	Context("cli", func() {
+		It("resolves --repo claims before reporting the unconfigured local GitHub App", func() {
+			output, err := exec.Command("../../../scripts/cluster/main.sh", "sandbox", "local", "run",
+				"--repo", "example", "--", "sh", "-c", githubTokenStatus).CombinedOutput()
+			Expect(err).NotTo(HaveOccurred(), "%s", output)
+			Expect(string(output)).To(Equal("503"))
+		})
+
 		It("refuses prod and supports run, create, list, exec, and delete through the real CLI", func() {
 			runCLI := func(stdin string, arguments ...string) (string, error) {
 				command := exec.Command("../../../scripts/cluster/main.sh", append([]string{"sandbox"}, arguments...)...)
@@ -661,7 +683,7 @@ Promise.all(targets.map(t => new Promise(resolve => {
 
 			Expect(claimNames()).To(ConsistOf(claimsBefore), "sandbox run leaked a claim")
 
-			createStdout, err := runCLI("", "local", "create", "--ttl", "5m")
+			createStdout, err := runCLI("", "local", "create", "--repo", "one", "--ttl", "5m", "--repo", "two")
 			Expect(err).NotTo(HaveOccurred())
 			claimName := strings.TrimSpace(createStdout)
 			Expect(claimName).NotTo(BeEmpty())
@@ -670,6 +692,10 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			DeferCleanup(func() {
 				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
 			})
+
+			repositories := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claimName,
+				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}`)
+			Expect(repositories).To(Equal("one,two"))
 
 			listStdout, err := runCLI("", "local", "list")
 			Expect(err).NotTo(HaveOccurred())

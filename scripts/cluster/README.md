@@ -95,9 +95,14 @@ pnpm cluster sandbox <local|dev> <subcommand> [options] [args...]
 | `list`     | Print active claims (`NAME`, `READY`, `CREATED`, `EXPIRES`).                                            |
 | `delete`   | Delete a claim and wait until its backing pod is gone.                                                  |
 
-| Option  | Subcommands     | Description                              |
-| ------- | --------------- | ---------------------------------------- |
-| `--ttl` | `create`, `run` | Lifetime (`<N><s\|m\|h>`, default `1h`). |
+| Option   | Subcommands     | Description                                                           |
+| -------- | --------------- | --------------------------------------------------------------------- |
+| `--ttl`  | `create`, `run` | Lifetime (`<N><s\|m\|h>`, default `1h`).                              |
+| `--repo` | `create`, `run` | GitHub repository name without the owner. Repeat for each repository. |
+
+On dev, `--repo` grants every process in the sandbox read access to the named repositories in the
+GitHub App installation. Git over HTTPS uses the [gateway](../../packages/sandbox/README.md#gateway)
+automatically. Local records the names but has no GitHub App.
 
 `exec` and `run` always forward stdin. They allocate a TTY only when stdin and stdout are both
 terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal and
@@ -110,6 +115,7 @@ is deleted when its `--ttl` expires.
 
 ```sh
 pnpm cluster sandbox local run --ttl 15m -- sh -c 'uname -a && git clone --depth 1 https://github.com/octocat/Hello-World.git /workspace/hello && ls /workspace/hello'
+pnpm cluster sandbox dev run --repo example -- git clone https://github.com/OWNER/example.git
 ```
 
 ## Examples

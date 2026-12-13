@@ -1,4 +1,5 @@
 import * as pulumi from '@pulumi/pulumi';
+import { isDev } from '@pandoks.com/infra/stack';
 
 // NOTE: keyed by name, so `pnpm cluster deploy` and Argo substitute them as `${Name}`.
 export const outputs: Record<string, pulumi.Output<string>> = {};
@@ -9,6 +10,14 @@ function requireSecret(name: string) {
   const value = config.requireSecret(name);
   outputs[name] = value;
   return value;
+}
+
+if (isDev) {
+  outputs.SandboxGithubAppId = pulumi.output(config.require('SandboxGithubAppId'));
+  outputs.SandboxGithubInstallationId = pulumi.output(
+    config.require('SandboxGithubInstallationId')
+  );
+  requireSecret('SandboxGithubPrivateKey');
 }
 
 export const secrets = {

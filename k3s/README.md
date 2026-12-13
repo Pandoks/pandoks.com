@@ -25,7 +25,7 @@ k3s/
     local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
     sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, gateway, template, warm pool
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
-    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, CLIProxyAPI egress Service)
+    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, CLIProxyAPI egress Service, GitHub App)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
 ```
 
@@ -83,6 +83,11 @@ kubectl --context <tailscale-context> get pods
 For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Neither `sandbox`
 nor `sandbox-system` carries a GHCR pull secret. Make both `ghcr.io/pandoks/sandbox` and
 `ghcr.io/pandoks/sandbox-gateway` public once in GitHub Packages settings before deploying `dev`.
+
+Only the `dev` stack requires `SandboxGithubAppId`, `SandboxGithubInstallationId` and the secret
+`SandboxGithubPrivateKey` (PEM). Install a GitHub App with read-only Contents permission on the
+chosen repositories. Only the gateway mounts its key. Sandbox pods receive a projected token for the
+gateway and keep Kubernetes API token automount disabled.
 
 ### ArgoCD (prod)
 

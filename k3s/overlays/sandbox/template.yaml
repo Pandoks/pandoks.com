@@ -60,6 +60,9 @@ spec:
               memory: 2Gi
               ephemeral-storage: 4Gi
           volumeMounts:
+            - name: gateway
+              mountPath: /var/run/secrets/sandbox-gateway
+              readOnly: true
             - name: workspace
               mountPath: /workspace
             - name: home
@@ -67,6 +70,12 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
+        - name: gateway
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: sandbox-gateway
+                  path: token
         - name: workspace
           emptyDir: {}
         - name: home

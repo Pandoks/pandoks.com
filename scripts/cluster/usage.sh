@@ -139,14 +139,14 @@ usage_sandbox() {
   printf "  %bdev%b             Dev cluster via Tailscale (context: dev-cluster.tailb2c81d.ts.net)\n\n" "${GREEN}" "${NORMAL}" >&2
 
   printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  %bcreate%b [--ttl <dur>]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bcreate%b [--ttl <dur>] [--repo <name>]...\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Create a SandboxClaim against the warm pool, wait until Ready,\n" >&2
   printf "      and print its name to stdout.\n\n" >&2
 
   printf "  %bexec%b <name> [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Run a command inside a sandbox and return its exit code.\n\n" >&2
 
-  printf "  %brun%b [--ttl <dur>] [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %brun%b [--ttl <dur>] [--repo <name>]... [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      One-shot: create a sandbox, run the command (or interactive\n" >&2
   printf "      shell), delete the sandbox on any outcome, and exit with the\n" >&2
   printf "      command's exit code.\n\n" >&2
@@ -164,6 +164,8 @@ usage_sandbox() {
   printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %b--ttl%b <dur>\n" "${YELLOW}" "${NORMAL}" >&2
   printf "      Sandbox lifetime (<N><s|m|h>, default: 1h)\n\n" >&2
+  printf "  %b--repo%b <name>\n" "${YELLOW}" "${NORMAL}" >&2
+  printf "      Request read-only GitHub access (repeatable, name without owner, dev only).\n\n" >&2
 
   printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %s sandbox local run -- uname -a\n" "$0" >&2

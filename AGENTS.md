@@ -114,8 +114,8 @@ checkout.
   `pnpm local:build && pnpm local:push`, then hazard 4's deploy, once with `--bootstrap` on a fresh
   cluster and again without. `pnpm local:destroy` tears it down. See `scripts/cluster/README.md` and
   `k3s/README.md`.
-- Sandboxes: `pnpm cluster sandbox <local|dev> <create|exec|run|list|delete>` (see
-  `scripts/cluster/README.md`).
+- Sandboxes: `pnpm cluster sandbox <local|dev> <create|exec|run|list|delete>`. For GitHub reads on
+  dev, repeat `--repo <name>` on `create` or `run` (see `scripts/cluster/README.md`).
 
 ## Verifying
 

@@ -78,6 +78,14 @@ spec:
           port: 53
     - to:
         - ipBlock:
+            cidr: 172.30.0.0/16
+        - ipBlock:
+            cidr: 10.0.1.0/24
+      ports:
+        - protocol: TCP
+          port: 6443
+    - to:
+        - ipBlock:
             cidr: 0.0.0.0/0
             except:
               - 0.0.0.0/8
