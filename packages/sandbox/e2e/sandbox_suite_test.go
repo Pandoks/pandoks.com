@@ -32,10 +32,9 @@ var _ = SynchronizedBeforeSuite(func() {
 
 	renderedSandbox := e2e.MustRun("", "kubectl", "kustomize", "../../../k3s/overlays/sandbox")
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox:${ImageTag}", sandboxImage)
+	renderedSandbox = strings.Replace(renderedSandbox, "replicas: 2", "replicas: 1", 1)
 
 	e2e.MustRun(renderedSandbox, "kubectl", "apply", "--server-side", "--force-conflicts", "-f", "-")
-	e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "patch", "sandboxwarmpool", "sandbox",
-		"--type=merge", "--patch-file", "../../../k3s/overlays/local/sandbox-patch.yaml")
 
 	Eventually(func(g Gomega) {
 		readyReplicas, err := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxwarmpool", "sandbox", "-o", "jsonpath={.status.readyReplicas}")

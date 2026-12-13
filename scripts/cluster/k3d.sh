@@ -33,7 +33,7 @@ ensure_gvisor() {
     tar -xjf "${ensure_gvisor_tarball}" -C "${ensure_gvisor_staging_dir}"
     rm -f "${ensure_gvisor_tarball}"
 
-    rm -rf "${GVISOR_BIN_DIR}" "${GVISOR_CONFIG_FILE}" "${SANDBOX_FIREWALL_ENTRYPOINT_FILE}"
+    rm -rf "${GVISOR_BIN_DIR}" "${GVISOR_CONFIG_FILE}"
     mv "${ensure_gvisor_staging_dir}" "${GVISOR_BIN_DIR}"
     log_ok "gVisor ${GVISOR_VERSION} (${ensure_gvisor_arch}) cached"
   fi

@@ -80,10 +80,10 @@ kubectl --context <tailscale-context> get pods
 ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. The `sandbox`
-namespace carries no GHCR pull secret so a sandbox node's kubelet cannot read a GitHub token; make
-the `ghcr.io/pandoks/sandbox` package public once in GitHub Packages settings before deploying
-`dev`.
+For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Make
+`ghcr.io/pandoks/sandbox` public in GitHub Packages settings right after its first publish on
+`main`. `maintenance.yaml` pulls every package anonymously, the sandbox e2e suite defaults to
+`ghcr.io/pandoks/sandbox:latest` without an image flag, and dev pulls it without a pull secret.
 
 ### ArgoCD (prod)
 
