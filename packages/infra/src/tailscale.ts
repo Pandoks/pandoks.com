@@ -32,7 +32,7 @@ export async function deleteTailscaleDevices({
 }: {
   clientId: string;
   clientSecret: string;
-  matches: (device: Device) => boolean | undefined;
+  matches: (device: Device) => unknown;
 }) {
   const accessToken = await tailscaleApiToken({ clientId, clientSecret });
   const headers = { Authorization: `Bearer ${accessToken}` };

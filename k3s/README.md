@@ -117,8 +117,8 @@ removal fails, the machine is already gone, so delete the devices in the Tailsca
   replaces, so etcd keeps a majority throughout.
 - **A dead node:** retire it the same way. A `NotReady` node is not drained; its `Node` is deleted
   and k3s removes its etcd member, as long as a majority of servers is still up.
-- **A whole cluster or stage:** retire every node, then clear both `nodes` and `retiring` in each
-  affected cluster. Use normal deploys for both steps. `pulumi destroy` still sees the configured
+- **A whole cluster or stage:** retire every node, then clear `nodes`, `retiring`, and `initialize`
+  in each affected cluster. Deploy normally both times. `pulumi destroy` still sees the configured
   servers, and the last server cannot leave its own etcd cluster. Empty a cluster this way before
   replacing its only server with a new initializer. With no control-plane node left in a cluster,
   the hooks skip its API and remove its `<stage>-<cluster>` proxy from the tailnet. When no cluster

@@ -11,13 +11,10 @@ type Retirement = {
   clusters: Record<string, Cluster>;
 };
 
-function hasServers(cluster: Cluster | undefined) {
-  return (
-    cluster &&
-    Object.values(cluster.pools).some(
-      ({ role, machines }) =>
-        role === 'control-plane' && machines.some(({ nodes }) => nodes.length > 0)
-    )
+function hasServers(cluster?: Cluster) {
+  return Object.values(cluster?.pools ?? {}).some(
+    ({ role, machines }) =>
+      role === 'control-plane' && machines.some(({ nodes }) => nodes.length > 0)
   );
 }
 

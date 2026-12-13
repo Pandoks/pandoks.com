@@ -6,17 +6,24 @@ import test, { type TestContext } from 'node:test';
 import type { Cluster } from './cluster.ts';
 import { removeNodeFromCluster, removeNodeFromTailnet } from './retire.ts';
 
-const NODE = 'dev-east-worker-2';
-const RETIREMENT = { stage: 'dev', name: 'east-worker-2' };
+const NODE = 'dev-east-control-plane-2';
+const RETIREMENT = { stage: 'dev', name: 'east-control-plane-2' };
 const TAILNET = { ...RETIREMENT, clientId: 'id', clientSecret: 'secret' };
 
 function cluster(servers: number[]): Cluster {
   return {
     network: { provider: 'ovh', cidr: '10.0.0.0/16' },
     pools: {
-      server: {
+      'control-plane': {
         role: 'control-plane',
-        machines: [{ machine: { provider: 'ovh' }, nodes: servers }]
+        machines: [
+          { machine: { provider: 'ovh' }, nodes: [] },
+          { machine: { provider: 'ovh' }, nodes: servers }
+        ]
+      },
+      worker: {
+        role: 'worker',
+        machines: [{ machine: { provider: 'ovh' }, nodes: [20] }]
       }
     }
   };
@@ -108,6 +115,14 @@ for (const [state, clusters] of Object.entries<Record<string, Cluster>>({
   void test(`an API is not contacted when its cluster is ${state}`, async () => {
     assert.deepEqual(await retire({ ready: 'True', clusters }), { outcome: 'removed', steps: [] });
   });
+
+  void test(`the node and its proxy leave the tailnet when the cluster is ${state}`, async (context) => {
+    const deleted = stubTailscale(context);
+
+    await removeNodeFromTailnet({ ...TAILNET, clusters });
+
+    assert.deepEqual(deleted.sort(), ['proxy', 'retired', 'retired-duplicate']);
+  });
 }
 
 void test('an unreachable API fails before anything is drained or deleted', async () => {
@@ -150,8 +165,11 @@ function stubTailscale(context: TestContext, { token = 200, list = 200, deletion
           { nodeId: 'retired', hostname: NODE },
           { nodeId: 'neighbor', hostname: `${NODE}0`, tags: ['tag:dev'] },
           { nodeId: 'retired-duplicate', hostname: NODE },
-          { nodeId: 'proxy', hostname: 'dev-east', tags: ['tag:k8s-operator'] },
-          { nodeId: 'west', hostname: 'dev-west', tags: ['tag:k8s-operator'] },
+          { nodeId: 'prefix', hostname: 'dev' },
+          { nodeId: 'prod-node', hostname: 'prod-east-control-plane-2' },
+          { nodeId: 'prod-proxy', hostname: 'prod-east' },
+          { nodeId: 'proxy', hostname: 'dev-east', tags: ['tag:k8s-operator', 'tag:dev'] },
+          { nodeId: 'west', hostname: 'dev-west', tags: ['tag:k8s-operator', 'tag:dev'] },
           { nodeId: 'worker', hostname: 'dev-west-worker-2', tags: ['tag:dev'] },
           { nodeId: 'grafana', hostname: 'dev-grafana', tags: ['tag:k8s', 'tag:dev'] },
           { nodeId: 'argocd', hostname: 'dev-argocd', tags: ['tag:dev', 'tag:k8s'] },
@@ -170,14 +188,6 @@ void test("only the retired node's Tailscale devices are deleted", async (contex
   await removeNodeFromTailnet({ ...TAILNET, clusters: { east: cluster([10]) } });
 
   assert.deepEqual(deleted.sort(), ['retired', 'retired-duplicate']);
-});
-
-void test('removing a cluster also deletes its API proxy', async (context) => {
-  const deleted = stubTailscale(context);
-
-  await removeNodeFromTailnet({ ...TAILNET, clusters: { west: cluster([10]) } });
-
-  assert.deepEqual(deleted.sort(), ['proxy', 'retired', 'retired-duplicate']);
 });
 
 void test("emptying the last cluster deletes the stage's service proxies", async (context) => {
@@ -199,7 +209,7 @@ void test('a device already deleted by another hook succeeds', async (context) =
 for (const [failure, message] of [
   [{ token: 401 }, /Tailscale OAuth token exchange failed: 401/],
   [{ list: 404 }, /Listing Tailscale devices failed: 404/],
-  [{ deletion: 500 }, /Deleting Tailscale device dev-east-worker-2 failed: 500/]
+  [{ deletion: 500 }, /Deleting Tailscale device dev-east-control-plane-2 failed: 500/]
 ] as const) {
   void test(`Tailscale failure: ${message.source}`, async (context) => {
     stubTailscale(context, failure);
