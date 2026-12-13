@@ -88,6 +88,14 @@
     },
     {
       "customType": "regex",
+      "managerFilePatterns": ["/^scripts/cluster/k3d\\.sh$/"],
+      "matchStrings": ["(?<currentValue>release-\\d{8}\\.\\d+)"],
+      "depNameTemplate": "gvisor/gvisor",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "regex:^release-(?<major>\\d{4})(?<minor>\\d{2})(?<patch>\\d{2})\\.(?<build>\\d+)$"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": [
         "/^k3s/.+/kustomization\\.ya?ml$/",
         "/^packages/e2e/kustomization\\.yaml$/"
@@ -219,6 +227,15 @@
       "dependencyDashboardApproval": true,
       "prBodyNotes": [
         "Check that k3s's [stable channel](https://update.k3s.io/v1-release/channels) has reached this minor, and read its [upgrade notes](https://docs.k3s.io/upgrades/manual). The Plans upgrade servers first, then agents."
+      ]
+    },
+    {
+      "description": "Every gVisor copy moves in one PR and needs its pinned SHA-256 checksums updated by hand from the release's SHA256SUMS.",
+      "matchPackageNames": ["gvisor/gvisor"],
+      "groupName": "gvisor",
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "Update the pinned SHA-256 checksums in `scripts/cluster/k3d.sh` from the release's `SHA256SUMS`."
       ]
     },
     {
