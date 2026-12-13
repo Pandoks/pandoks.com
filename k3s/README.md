@@ -83,7 +83,7 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
   have no network after install.
 
   Set the stack's plain `OvhVrackId` to the Public Cloud project's vRack service name (`pn-…`) and
-  use a tagged VLAN from 1 to 4000. The consumer key needs the following permissions.
+  use a tagged VLAN from 1 to 4000. The consumer key needs these permissions:
 
   - Under `/dedicated/server/<serviceName>`, GET the server, `/ips`, `/virtualNetworkInterface`,
     `/virtualNetworkInterface/*` and `/task/*`, and POST `/reinstall`.
