@@ -100,7 +100,7 @@ pnpm local:build && pnpm local:push
 ./scripts/cluster/main.sh k3d deps destroy
 ```
 
-### Cloud Cluster (Hetzner via Tailscale)
+### Cloud Cluster via Tailscale
 
 ```sh
 # Switch to the prod cluster context in your tailnet

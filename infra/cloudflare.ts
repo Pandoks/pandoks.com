@@ -1,34 +1,8 @@
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import * as cloudflare from '@pulumi/cloudflare';
-import { isProduction, STAGE_NAME } from '@pandoks.com/infra/stack';
-import { EXAMPLE_DOMAIN, cloudflareZoneId } from './dns.ts';
-import { controlPlaneLoadBalancers, workerLoadBalancers } from './vps/vps.ts';
-
-const publicLoadBalancers = [...workerLoadBalancers, ...controlPlaneLoadBalancers];
-
-if (publicLoadBalancers.length && !isProduction) {
-  for (const [i, loadBalancer] of publicLoadBalancers.entries()) {
-    new cloudflare.DnsRecord(`ExampleDomainLoadBalancer${i}Ipv4`, {
-      name: EXAMPLE_DOMAIN,
-      zoneId: cloudflareZoneId,
-      type: 'A',
-      proxied: true,
-      ttl: 1,
-      comment: 'hetzner k3s',
-      content: loadBalancer.loadbalancer.ipv4
-    });
-    new cloudflare.DnsRecord(`ExampleDomainLoadBalancer${i}Ipv6`, {
-      name: EXAMPLE_DOMAIN,
-      zoneId: cloudflareZoneId,
-      type: 'AAAA',
-      proxied: true,
-      ttl: 1,
-      comment: 'hetzner k3s',
-      content: loadBalancer.loadbalancer.ipv6
-    });
-  }
-}
+import { STAGE_NAME } from '@pandoks.com/infra/stack';
+import { EXAMPLE_DOMAIN } from './dns.ts';
 
 // NOTE: a new stage or key needs a new CSR here and its key set as secret HetznerOriginTlsKey:
 // openssl req -new -newkey rsa:2048 -nodes -keyout <key> \

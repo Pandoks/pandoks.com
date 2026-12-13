@@ -1,10 +1,10 @@
 # Pandoks.com
 
 Personal monorepo. Pulumi (`Pulumi.yaml`, `infra/`) manages all infrastructure: AWS and Cloudflare
-for what needs high availability, rented machines (Hetzner in `infra/vps/`, moving to OVH) for raw
-compute; the cluster is K3s with Kustomize and ArgoCD. `templates/` holds starters that are never
-deployed; `apps/example` is an example app whose `kube/` is in every overlay, prod included. Apps
-import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it, use `#lib`.
+for what needs high availability, rented machines for raw compute. The cluster uses K3s with
+Kustomize and ArgoCD. Starters in `templates/` are never deployed; `apps/example` is an example app
+whose `kube/` is in every overlay, prod included. Apps import `packages/svelte` by package name
+(`@pandoks.com/svelte/...`); inside it, use `#lib`.
 
 ## Principles
 
@@ -41,11 +41,10 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    `sudo`; if doctor prints a `warn` or `fail` line (it exits 0 on a stopped proxy), give me its fix
    instead of starting the proxy or working around it with `PORTLESS=0`, `--force`, or `sudo`. If
    portless says the host is already registered, use `pnpm exec portless get web` only if that
-   process runs from this checkout; otherwise tell me. `pulumi preview` changes nothing, but
-   `pulumi up` on `dev` with zero nodes deletes Tailscale devices tagged for `dev`. Run `pulumi up`,
-   `refresh`, `destroy`, or `stack init` only when I ask. If AWS credentials are missing or expired,
-   ask me to run `pnpm sso` (on device-login hosts: `./scripts/setup.sh --device [<device-name>]` to
-   renew the cert, or `pnpm sso --profile pandoks-production` for prod).
+   process runs from this checkout; otherwise tell me. Run `pulumi up`, `refresh`, `destroy`, or
+   `stack init` only when I ask. If AWS credentials are missing or expired, ask me to run `pnpm sso`
+   (on device-login hosts: `./scripts/setup.sh --device [<device-name>]` to renew the cert, or
+   `pnpm sso --profile pandoks-production` for prod).
 3. **Editing my checkout from an experiment.** Use absolute paths in experiment copies;
    `mise exec -C <dir>` runs inside `<dir>`, so never point it at my checkout. Leave my staged and
    unstaged changes alone.
@@ -78,8 +77,8 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
   `infra/website.ts`. Argo auto-syncs everything `k3s/overlays/prod` renders but never prunes:
   deleted resources stay until pruned.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.
-  `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
-  get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
+  `production` and `dev` are shared stages (runners, backups, GitHub env); personal stacks get
+  `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
 - Labeled PR previews are planned (#115), not built. Keep two cloud clusters, prod and dev: no
   staging tier, promotion step, or per-PR cluster.
 - PRs get no infra diff: `pulumi preview` decrypts every secret, so never run it with production
