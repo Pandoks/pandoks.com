@@ -195,6 +195,8 @@ jobs:
               - 'packages/clickhouse/keeper/**'
             clickhouse-backup:
               - 'packages/clickhouse/backup/**'
+            sandbox:
+              - 'packages/sandbox/Dockerfile'
 
       - id: chart-changes
         if: github.event_name != 'workflow_dispatch'
@@ -231,6 +233,12 @@ jobs:
               - 'packages/valkey/**'
               - 'k3s/base/core/valkey.yaml'
               - *needs-e2e-setup
+            sandbox:
+              - 'packages/sandbox/**'
+              - 'k3s/overlays/sandbox/**'
+              - 'k3s/bootstrap/sandbox/**'
+              - 'k3s/overlays/local/sandbox-patch.yaml'
+              - *needs-e2e-setup
 
       - id: set-checks-matrix
         run: |
@@ -258,7 +266,8 @@ jobs:
             {"name":"argocd-pulumi-plugin","package":"argocd","path":"./packages/argocd/Dockerfile"},
             {"name":"clickhouse","package":"clickhouse","path":"./packages/clickhouse/clickhouse/Dockerfile"},
             {"name":"clickhouse-keeper","package":"clickhouse","path":"./packages/clickhouse/keeper/Dockerfile"},
-            {"name":"clickhouse-backup","package":"clickhouse","path":"./packages/clickhouse/backup/Dockerfile"}
+            {"name":"clickhouse-backup","package":"clickhouse","path":"./packages/clickhouse/backup/Dockerfile"},
+            {"name":"sandbox","package":"sandbox","path":"./packages/sandbox/Dockerfile"}
           ]'
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             selected=$(jq -c 'to_entries | map(select(.value == true) | .key)' <<<"${DISPATCH}")
@@ -290,7 +299,7 @@ jobs:
           DISPATCH: ${{ inputs.dispatch }}
           IMAGES: ${{ steps.set-image-matrix.outputs.images }}
         run: |
-          suites='["valkey"]'
+          suites='["valkey","sandbox"]'
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             selected=$(jq -c --argjson images "${IMAGES}" '[(to_entries[] | select(.value == true and (.key | endswith("-chart"))) | .key | sub("-chart$"; "")), $images[].package]' <<<"${DISPATCH}")
           else

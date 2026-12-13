@@ -110,6 +110,14 @@ deploy_wait_for_crds() {
     wait_for_rollout argocd argocd-repo-server 300
     wait_for_rollout argocd argocd-server 300
     printf "%b  ArgoCD established%b\n" "${GREEN}" "${NORMAL}"
+  else
+    echo "Waiting for agent-sandbox CRDs..."
+    for deploy_wait_for_crds_crd in \
+      sandboxtemplates.extensions.agents.x-k8s.io \
+      sandboxwarmpools.extensions.agents.x-k8s.io; do
+      wait_for_crd "${deploy_wait_for_crds_crd}" 180
+    done
+    printf "%b  agent-sandbox CRDs established%b\n" "${GREEN}" "${NORMAL}"
   fi
 
   [ "${deploy_wait_for_crds_env}" = "local" ] && return 0

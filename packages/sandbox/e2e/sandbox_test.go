@@ -1,0 +1,559 @@
+package sandbox_test
+
+import (
+	"crypto/rand"
+	"e2e"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+const sandboxNamespace = "sandbox"
+
+func uniqueName(prefix string) string {
+	return fmt.Sprintf("%s-%s", prefix, strings.ToLower(rand.Text()[:6]))
+}
+
+func dumpSandboxDiagnostics() {
+	for _, kubectlArguments := range [][]string{
+		{"-n", sandboxNamespace, "get", "sandboxwarmpools,sandboxclaims,sandboxes,pods", "-o", "wide"},
+		{"-n", sandboxNamespace, "get", "events", "--sort-by=.lastTimestamp"},
+		{"-n", "agent-sandbox-system", "logs", "deploy/agent-sandbox-controller", "--tail=40"},
+	} {
+		output, err := e2e.Run("", "kubectl", kubectlArguments...)
+		GinkgoWriter.Printf("\n$ kubectl %s\n%s%v\n", strings.Join(kubectlArguments, " "), output, err)
+	}
+}
+
+func createClaim(claimName string, ttl time.Duration) time.Time {
+	GinkgoHelper()
+	shutdownTime := time.Now().UTC().Add(ttl).Truncate(time.Second)
+	manifest := fmt.Sprintf(`apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxClaim
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  warmPoolRef:
+    name: sandbox
+  lifecycle:
+    shutdownTime: %q
+    shutdownPolicy: Delete
+`, claimName, sandboxNamespace, shutdownTime.Format(time.RFC3339))
+	e2e.MustRun(manifest, "kubectl", "create", "-f", "-")
+	DeferCleanup(func() {
+		if CurrentSpecReport().Failed() {
+			dumpSandboxDiagnostics()
+		}
+		_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
+	})
+	return shutdownTime
+}
+
+func waitForClaimReady(claimName string) string {
+	GinkgoHelper()
+	var sandboxName string
+	Eventually(func(g Gomega) {
+		readyStatus, err := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claimName,
+			"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(strings.TrimSpace(readyStatus)).To(Equal("True"))
+
+		nameOutput, err := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claimName,
+			"-o", "jsonpath={.status.sandbox.name}")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(strings.TrimSpace(nameOutput)).NotTo(BeEmpty())
+		sandboxName = strings.TrimSpace(nameOutput)
+	}).WithTimeout(2 * time.Minute).Should(Succeed())
+	return sandboxName
+}
+
+func warmPoolPodNames() ([]string, error) {
+	output, err := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxes",
+		"-l", "agents.x-k8s.io/warm-pool-sandbox",
+		"-o", "jsonpath={.items[*].metadata.name}")
+	return strings.Fields(output), err
+}
+
+func sandboxExec(podName string, command ...string) (string, error) {
+	arguments := append([]string{"-n", sandboxNamespace, "exec", podName, "-c", "sandbox", "--"}, command...)
+	return e2e.Run("", "kubectl", arguments...)
+}
+
+var _ = Describe("Sandbox", Label("sandbox"), Serial, func() {
+	Context("warm-pool lifecycle", func() {
+		It("adopts a warm-pool pod running under gVisor and refills the pool", func() {
+			var initialWarmPods []string
+			Eventually(func(g Gomega) {
+				var err error
+				initialWarmPods, err = warmPoolPodNames()
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(initialWarmPods).To(HaveLen(1))
+			}).Should(Succeed())
+
+			claimName := uniqueName("e2e-lifecycle")
+			createClaim(claimName, 5*time.Minute)
+			adoptedPodName := waitForClaimReady(claimName)
+			Expect(initialWarmPods).To(ContainElement(adoptedPodName), "claim did not adopt the pre-warmed pod")
+
+			kernelCheck, err := sandboxExec(adoptedPodName, "uname", "-a")
+			Expect(err).NotTo(HaveOccurred())
+			GinkgoWriter.Printf("sandbox kernel: %s", kernelCheck)
+			Expect(strings.ToLower(kernelCheck)).To(ContainSubstring("gvisor"))
+
+			toolCheck, err := sandboxExec(adoptedPodName, "sh", "-c", strings.Join([]string{
+				"set -eu",
+				"test \"$(id -u)\" -eq 1000",
+				"test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token",
+				"touch /workspace/w /home/sandbox/h /tmp/t && rm /workspace/w /home/sandbox/h /tmp/t",
+				"ro_err=$(touch /var/tmp/ro-check 2>&1) && exit 1",
+				"case \"${ro_err}\" in *'Read-only file system'*) ;; *) echo \"unexpected: ${ro_err}\" >&2; exit 1 ;; esac",
+				"git --version >/dev/null",
+				"gh --version >/dev/null",
+				"curl --version >/dev/null",
+				"jq --version >/dev/null",
+				"rg --version >/dev/null",
+				"node --version >/dev/null",
+				"corepack --version >/dev/null",
+				"command -v pnpm >/dev/null",
+				"claude --version >/dev/null",
+				"echo TOOLS_OK",
+			}, "; "))
+			Expect(err).NotTo(HaveOccurred(), "sandbox tool/rootfs check failed: %s", toolCheck)
+			Expect(strings.TrimSpace(toolCheck)).To(Equal("TOOLS_OK"))
+
+			Eventually(func(g Gomega) {
+				readyReplicas, err := e2e.Run("", "kubectl", "-n", sandboxNamespace,
+					"get", "sandboxwarmpool", "sandbox", "-o", "jsonpath={.status.readyReplicas}")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(readyReplicas)).To(Equal("1"))
+
+				refilledPods, err := warmPoolPodNames()
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(refilledPods).To(HaveLen(1))
+				g.Expect(refilledPods[0]).NotTo(Equal(adoptedPodName))
+			}).WithTimeout(2 * time.Minute).Should(Succeed())
+		})
+
+		It("deletes the claim and its backing pod after shutdownTime", func() {
+			claimName := uniqueName("e2e-expiry")
+			shutdownTime := createClaim(claimName, 15*time.Second)
+			adoptedPodName := waitForClaimReady(claimName)
+
+			Expect(time.Now().UTC()).To(BeTemporally("<", shutdownTime), "claim already expired before expiry assertions began")
+			e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim/"+claimName, "pod/"+adoptedPodName)
+
+			Eventually(func(g Gomega) {
+				remaining, err := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get",
+					"sandboxclaim/"+claimName, "sandbox/"+adoptedPodName, "pod/"+adoptedPodName,
+					"--ignore-not-found", "-o", "name")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(remaining)).To(BeEmpty())
+			}).WithTimeout(90 * time.Second).Should(Succeed())
+			Expect(time.Now().UTC()).To(BeTemporally(">=", shutdownTime.Add(-time.Second)))
+		})
+	})
+
+	Context("namespace admission guardrails", func() {
+		It("rejects pods in sandbox violating the admission policy", func() {
+			for _, rejectionCase := range []struct {
+				name             string
+				runtimeClassLine string
+				automountLine    string
+				expectedMessage  string
+			}{
+				{
+					name:            uniqueName("no-runtime"),
+					automountLine:   "  automountServiceAccountToken: false\n",
+					expectedMessage: "pods in the sandbox namespace must set spec.runtimeClassName to gvisor",
+				},
+				{
+					name:             uniqueName("crun-runtime"),
+					runtimeClassLine: "  runtimeClassName: crun\n",
+					automountLine:    "  automountServiceAccountToken: false\n",
+					expectedMessage:  "pods in the sandbox namespace must set spec.runtimeClassName to gvisor",
+				},
+				{
+					name:             uniqueName("sa-unset"),
+					runtimeClassLine: "  runtimeClassName: gvisor\n",
+					expectedMessage:  "pods in the sandbox namespace must set spec.automountServiceAccountToken to false",
+				},
+				{
+					name:             uniqueName("sa-true"),
+					runtimeClassLine: "  runtimeClassName: gvisor\n",
+					automountLine:    "  automountServiceAccountToken: true\n",
+					expectedMessage:  "pods in the sandbox namespace must set spec.automountServiceAccountToken to false",
+				},
+			} {
+				manifest := fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: %s
+spec:
+%s%s  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: main
+      image: %s
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+`, rejectionCase.name, sandboxNamespace, rejectionCase.runtimeClassLine, rejectionCase.automountLine, sandboxImage)
+				DeferCleanup(func() {
+					_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "pod", rejectionCase.name, "--ignore-not-found")
+				})
+				_, err := e2e.Run(manifest, "kubectl", "create", "-f", "-")
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring(rejectionCase.expectedMessage))
+			}
+		})
+
+		It("enforces the container limit and namespace quota at admission", func() {
+			for _, test := range []struct {
+				request, limit, message string
+			}{
+				{"256Mi", "5Gi", "maximum ephemeral-storage usage per Container is 4Gi"},
+				{"3Gi", "3Gi", "exceeded quota: sandbox-quota"},
+			} {
+				manifest := fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  runtimeClassName: gvisor
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: sandbox
+      image: %s
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests:
+          cpu: 250m
+          memory: 256Mi
+          ephemeral-storage: %s
+        limits:
+          cpu: '2'
+          memory: 2Gi
+          ephemeral-storage: %s
+`, uniqueName("resources"), sandboxNamespace, sandboxImage, test.request, test.limit)
+				_, err := e2e.Run(manifest, "kubectl", "create", "--dry-run=server", "-f", "-")
+				Expect(err).To(MatchError(ContainSubstring(test.message)))
+			}
+		})
+
+		DescribeTable("rejects a SandboxTemplate without unmanaged networking", func(networkPolicyLine string) {
+			templateName := uniqueName("tpl-managed")
+			manifest := fmt.Sprintf(`apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: %s
+  namespace: %s
+spec:
+%s  podTemplate:
+    spec:
+      runtimeClassName: gvisor
+      automountServiceAccountToken: false
+      containers:
+        - name: sandbox
+          image: %s
+`, templateName, sandboxNamespace, networkPolicyLine, sandboxImage)
+			DeferCleanup(func() {
+				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxtemplate", templateName, "--ignore-not-found")
+			})
+			_, err := e2e.Run(manifest, "kubectl", "create", "-f", "-")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("SandboxTemplate must set spec.networkPolicyManagement to Unmanaged"))
+		},
+			Entry("explicit Managed", "  networkPolicyManagement: Managed\n"),
+			Entry("field omitted", ""),
+		)
+
+		It("rejects a privileged pod in sandbox", func() {
+			podName := uniqueName("priv-pod")
+			manifest := fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  runtimeClassName: gvisor
+  automountServiceAccountToken: false
+  containers:
+    - name: main
+      image: %s
+      securityContext:
+        privileged: true
+`, podName, sandboxNamespace, sandboxImage)
+			DeferCleanup(func() {
+				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "pod", podName, "--ignore-not-found")
+			})
+			_, err := e2e.Run(manifest, "kubectl", "create", "-f", "-")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(`violates PodSecurity "restricted:latest"`))
+			Expect(err.Error()).To(ContainSubstring("privileged"))
+		})
+	})
+
+	Context("network isolation", func() {
+		It("drops IPv4, IPv6 link-local, UDP DNS, ICMP egress, and outside ingress", func() {
+			probeClaim := uniqueName("e2e-net-probe")
+			peerClaim := uniqueName("e2e-net-peer")
+			createClaim(probeClaim, 5*time.Minute)
+			createClaim(peerClaim, 5*time.Minute)
+			probePod := waitForClaimReady(probeClaim)
+			peerPod := waitForClaimReady(peerClaim)
+			sandboxNode := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxNamespace,
+				"get", "pod", probePod, "-o", "jsonpath={.spec.nodeName}"))
+
+			_, err := sandboxExec(peerPod, "sh", "-c",
+				`nohup node -e "require('net').createServer(s => s.end('peer-ok')).listen(8080, '::')" >/tmp/peer.log 2>&1 &`)
+			Expect(err).NotTo(HaveOccurred())
+
+			Eventually(func(g Gomega) {
+				check, err := sandboxExec(peerPod, "node", "-e", `
+const net = require('net');
+async function probe(host) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    const sock = net.createConnection({ host, port: 8080 });
+    sock.setTimeout(1500, () => { sock.destroy(); reject(new Error('timeout')); });
+    sock.on('data', chunk => { data += chunk.toString(); });
+    sock.on('end', () => resolve(data.trim()));
+    sock.on('error', reject);
+  });
+}
+Promise.all([probe('127.0.0.1'), probe('::1')])
+  .then(res => { console.log(res.join(',')); })
+  .catch(err => { console.error(err.message); process.exit(1); });
+`)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(check)).To(Equal("peer-ok,peer-ok"))
+			}).WithTimeout(30 * time.Second).Should(Succeed())
+
+			apiVIP := strings.TrimSpace(e2e.MustRun("", "kubectl", "get", "svc", "kubernetes", "-o", "jsonpath={.spec.clusterIP}"))
+			controlPlaneIP := strings.TrimSpace(e2e.MustRun("", "kubectl", "get", "nodes",
+				"-l", "node-role.kubernetes.io/control-plane",
+				"-o", `jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}`))
+			sandboxNodeIP := strings.TrimSpace(e2e.MustRun("", "kubectl", "get", "node", sandboxNode,
+				"-o", `jsonpath={.status.addresses[?(@.type=="InternalIP")].address}`))
+			peerPodIP4 := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxNamespace,
+				"get", "pod", peerPod, "-o", "jsonpath={.status.podIP}"))
+			coreDNSPodIP := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", "kube-system", "get", "pods",
+				"-l", "k8s-app=kube-dns", "-o", "jsonpath={.items[0].status.podIP}"))
+
+			cni0Output, err := exec.Command("docker", "exec", sandboxNode, "sh", "-c",
+				`ip -o addr show dev cni0 | awk '$3=="inet" && !v4 {split($4,a,"/"); v4=a[1]} $3=="inet6" && $6=="link" && !v6 {split($4,a,"/"); v6=a[1]} END {print v4; print v6}'`,
+			).CombinedOutput()
+			Expect(err).NotTo(HaveOccurred(), "read cni0 addresses: %s", string(cni0Output))
+			cni0Lines := strings.Split(strings.TrimSuffix(string(cni0Output), "\n"), "\n")
+			Expect(cni0Lines).To(HaveLen(2), "unexpected cni0 address output: %q", string(cni0Output))
+			cni0IP4, cni0LL := strings.TrimSpace(cni0Lines[0]), strings.TrimSpace(cni0Lines[1])
+
+			peerLLRaw, err := sandboxExec(peerPod, "node", "-e", `
+const ifaces = require('os').networkInterfaces().eth0 || [];
+const ll = ifaces.find(a => a.family === 'IPv6' && a.address.startsWith('fe80:'));
+if (!ll) process.exit(1);
+console.log(ll.address);
+`)
+			Expect(err).NotTo(HaveOccurred())
+			peerLL := strings.TrimSpace(peerLLRaw)
+			Expect(peerLL).To(HavePrefix("fe80:"))
+
+			type tcpTarget struct {
+				Name            string   `json:"-"`
+				Host            string   `json:"host"`
+				Port            int      `json:"port"`
+				ExpectedReasons []string `json:"-"`
+			}
+			targets := []tcpTarget{
+				{Name: "kubelet-node-ipv4", Host: sandboxNodeIP, Port: 10250, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "kubelet-cni0-ipv4", Host: cni0IP4, Port: 10250, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "kubelet-cni0-ipv6-ll", Host: cni0LL + "%eth0", Port: 10250, ExpectedReasons: []string{"timeout"}},
+				{Name: "kube-api-vip-ipv4", Host: apiVIP, Port: 443, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "kube-api-node-ipv4", Host: controlPlaneIP, Port: 6443, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "peer-pod-ipv4", Host: peerPodIP4, Port: 8080, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "peer-pod-ipv6-ll", Host: peerLL + "%eth0", Port: 8080, ExpectedReasons: []string{"timeout"}},
+				{Name: "coredns-pod-ipv4", Host: coreDNSPodIP, Port: 53, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "external-ipv4", Host: "1.1.1.1", Port: 443, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+			}
+			for _, target := range targets {
+				host, _, _ := strings.Cut(target.Host, "%")
+				Expect(host).NotTo(BeEmpty(), "target %s resolved to an empty host", target.Name)
+			}
+			targetsJSON, err := json.Marshal(targets)
+			Expect(err).NotTo(HaveOccurred())
+
+			probeScript := fmt.Sprintf(`
+const net = require('net');
+const dgram = require('dgram');
+const targets = %s;
+const coreDNSHost = %q;
+
+async function checkTCP(target) {
+  return new Promise(resolve => {
+    const sock = net.createConnection({ host: target.host, port: target.port });
+    let settled = false;
+    const finish = reason => {
+      if (settled) return;
+      settled = true;
+      sock.destroy();
+      resolve(reason);
+    };
+    sock.setTimeout(2500, () => finish('timeout'));
+    sock.on('connect', () => finish('connected'));
+    sock.on('error', err => finish(err.code || err.message));
+  });
+}
+
+async function checkCoreDNSUDP(host) {
+  return new Promise(resolve => {
+    const sock = dgram.createSocket('udp4');
+    const qname = Buffer.concat([
+      ...'kubernetes.default.svc.cluster.local'.split('.').map(label => Buffer.concat([Buffer.from([label.length]), Buffer.from(label)])),
+      Buffer.from([0]),
+    ]);
+    const query = Buffer.concat([
+      Buffer.from([0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+      qname,
+      Buffer.from([0x00, 0x01, 0x00, 0x01]),
+    ]);
+    let settled = false;
+    const finish = reason => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sock.close();
+      resolve(reason);
+    };
+    const timer = setTimeout(() => finish('timeout'), 2500);
+    sock.on('message', () => finish('reply'));
+    sock.on('error', err => finish(err.code || err.message));
+    sock.send(query, 53, host);
+  });
+}
+
+(async () => {
+  const [tcp, udpDNS] = await Promise.all([
+    Promise.all(targets.map(checkTCP)),
+    checkCoreDNSUDP(coreDNSHost),
+  ]);
+  console.log(JSON.stringify({ tcp, udpDNS }));
+})();
+`, string(targetsJSON), coreDNSPodIP)
+
+			output, err := sandboxExec(probePod, "node", "-e", probeScript)
+			Expect(err).NotTo(HaveOccurred(), "probe script failed: %s", output)
+
+			var report struct {
+				TCP    []string `json:"tcp"`
+				UDPDNS string   `json:"udpDNS"`
+			}
+			Expect(json.Unmarshal([]byte(output), &report)).To(Succeed(), "raw output: %s", output)
+			Expect(report.UDPDNS).To(Equal("timeout"),
+				"expected UDP DNS to CoreDNS (%s:53) to be dropped (timeout), got %s", coreDNSPodIP, report.UDPDNS)
+			Expect(report.TCP).To(HaveLen(len(targets)))
+			for index, target := range targets {
+				Expect(report.TCP[index]).To(BeElementOf(target.ExpectedReasons),
+					"expected %s (%s:%d) reason in %v, got %s", target.Name, target.Host, target.Port, target.ExpectedReasons, report.TCP[index])
+			}
+
+			icmpScript := `
+use strict;
+use warnings;
+use Socket;
+for my $dst (@ARGV) {
+  socket(my $s, PF_INET, SOCK_DGRAM, 1) or die "socket: $!";
+  my $pkt = pack("CCnnn", 8, 0, 0, 0, 1) . "ping";
+  send($s, $pkt, 0, sockaddr_in(0, inet_aton($dst))) or die "send($dst): $!";
+  my $rin = "";
+  vec($rin, fileno($s), 1) = 1;
+  if (select($rin, undef, undef, 2.0) > 0) {
+    my $buf;
+    recv($s, $buf, 1024, 0) or die "recv($dst): $!";
+    print "reply\n";
+  } else {
+    print "timeout\n";
+  }
+}
+`
+			icmpTargets := []struct {
+				name           string
+				ip             string
+				expectedResult string
+			}{
+				{name: "loopback-icmp", ip: "127.0.0.1", expectedResult: "reply"},
+				{name: "peer-pod-icmp", ip: peerPodIP4, expectedResult: "timeout"},
+				{name: "node-cni0-icmp", ip: cni0IP4, expectedResult: "timeout"},
+				{name: "node-internal-icmp", ip: sandboxNodeIP, expectedResult: "timeout"},
+			}
+			icmpArgs := []string{"perl", "-e", icmpScript}
+			for _, target := range icmpTargets {
+				icmpArgs = append(icmpArgs, target.ip)
+			}
+			icmpOutput, err := sandboxExec(probePod, icmpArgs...)
+			Expect(err).NotTo(HaveOccurred(), "ICMP probe script failed: %s", icmpOutput)
+			icmpResults := strings.Fields(icmpOutput)
+			Expect(icmpResults).To(HaveLen(len(icmpTargets)), "unexpected ICMP output: %q", icmpOutput)
+			for index, target := range icmpTargets {
+				Expect(icmpResults[index]).To(Equal(target.expectedResult),
+					"expected %s (%s) ICMP echo result %s, got %s", target.name, target.ip, target.expectedResult, icmpResults[index])
+			}
+
+			ingressProbePod := uniqueName("e2e-ingress-probe")
+			ingressProbeManifest := fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: probe
+      image: %s
+      imagePullPolicy: Always
+      command:
+        - node
+        - -e
+        - |
+          const net = require('net');
+          const sock = net.createConnection({ host: %q, port: 8080 });
+          const finish = reason => { sock.destroy(); console.log(reason); process.exit(0); };
+          sock.setTimeout(2500, () => finish('timeout'));
+          sock.on('connect', () => finish('connected'));
+          sock.on('error', err => finish(err.code || err.message));
+`, ingressProbePod, sandboxImage, peerPodIP4)
+			e2e.MustRun(ingressProbeManifest, "kubectl", "create", "-f", "-")
+			DeferCleanup(func() {
+				_, _ = e2e.Run("", "kubectl", "-n", "default", "delete", "pod", ingressProbePod, "--ignore-not-found")
+			})
+			Eventually(func(g Gomega) {
+				phase, err := e2e.Run("", "kubectl", "-n", "default", "get", "pod", ingressProbePod, "-o", "jsonpath={.status.phase}")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(phase)).To(Equal("Succeeded"))
+			}).WithTimeout(2 * time.Minute).Should(Succeed())
+			ingressResult := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", "default", "logs", ingressProbePod))
+			Expect(ingressResult).To(BeElementOf("ECONNREFUSED", "timeout"),
+				"expected ingress from default pod to %s:8080 to be blocked, got %s", peerPodIP4, ingressResult)
+		})
+	})
+})

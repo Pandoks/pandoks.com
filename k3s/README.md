@@ -13,18 +13,19 @@ As it stands, the dev and prod clusters are hosted on Hetzner VPS's.
 k3s/
   bootstrap/                 # Helm charts + CRD providers (deploy <env> --bootstrap)
     core/                    # MetalLB, cert-manager, kube-prometheus-stack, HAProxy ingress
-    local/                   # core
-    dev/                     # core + system-upgrade-controller CRDs
+    sandbox/                 # agent-sandbox controller (shared by local + dev)
+    local/                   # core + sandbox
+    dev/                     # core + system-upgrade-controller CRDs + sandbox
     prod/                    # core + ArgoCD + system-upgrade-controller CRDs
   base/                      # Shared resources for every environment
     core/                    # MetalLB pool, cert-manager issuers, shared ClusterRoles, Tailscale credentials
     apps/                    # References to apps/*/kube
     monitoring/              # HAProxy Grafana dashboards
   overlays/                  # deploy <env> (includes base + bootstrap/<env>)
-    local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox, apps/*/kube/dev-patch.yaml
-    sandbox/                 # Shared by local + dev: gVisor RuntimeClass
+    local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
+    sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, template, warm pool
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
-    dev/                     # cluster + bootstrap/dev + sandbox
+    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
 ```
 
@@ -79,7 +80,10 @@ kubectl --context <tailscale-context> get pods
 ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
+For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Make
+`ghcr.io/pandoks/sandbox` public in GitHub Packages settings right after its first publish on
+`main`. `maintenance.yaml` pulls every package anonymously, the sandbox e2e suite defaults to
+`ghcr.io/pandoks/sandbox:latest` without an image flag, and dev pulls it without a pull secret.
 
 ### ArgoCD (prod)
 
