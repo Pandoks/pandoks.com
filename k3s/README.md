@@ -81,9 +81,10 @@ kubectl --context <tailscale-context> get pods
 ```
 
 For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Make
-`ghcr.io/pandoks/sandbox` public in GitHub Packages settings right after its first publish on
-`main`. `maintenance.yaml` pulls every package anonymously, the sandbox e2e suite defaults to
-`ghcr.io/pandoks/sandbox:latest` without an image flag, and dev pulls it without a pull secret.
+`ghcr.io/pandoks/sandbox` and `ghcr.io/pandoks/sandbox-gateway` public in GitHub Packages settings
+right after each package’s first publish on `main`. `maintenance.yaml` pulls every package
+anonymously, the sandbox e2e suite defaults to each package’s `:latest` image without its image
+flag, and dev pulls both without a pull secret.
 
 ### ArgoCD (prod)
 
