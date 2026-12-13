@@ -103,7 +103,7 @@ More docs: [scripts/cluster/README.md](./scripts/cluster/README.md) ·
 - **`production`** (`pandoks-production`, committed) — full prod infra, deployed only by GitHub
   Actions on `main`.
 - **`dev`** (`pandoks-dev`, committed) — shared by personal stacks, PR previews, and local clusters
-  (EC2 runner AMIs, R2 backups, `dev` GitHub environment).
+  (dev K3s cluster, EC2 runner AMIs, R2 backups, `dev` GitHub environment).
 - **Personal stacks `<name>`** (`pandoks-dev`, gitignored) — isolated per-dev app resources
   (`<name>-*`, `api.<name>.pandoks.com`) on top of `dev`'s shared infra.
 

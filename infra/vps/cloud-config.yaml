@@ -1,11 +1,15 @@
 #cloud-config
 # env variables:
 # PRIVATE_IP_RANGE
+# PRIVATE_INTERFACE
+# PRIVATE_NETPLAN (base64 netplan for the private interface)
 # STAGE_NAME
-# ROLE
+# CLUSTER_NAME
+# ROLE (bootstrap for the node that initializes the cluster, server, or worker)
 # K3S_TOKEN
-# SERVER_API
+# SERVERS (the other control-plane nodes' IPs, space-separated)
 # NODE_IP
+# K3S_NODE_ARGS (the pool's --node-label and --node-taint flags)
 # TAILSCALE_HOSTNAME
 # REGISTRATION_TAILNET_AUTH_KEY
 # KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID (for bootstrap)
@@ -15,12 +19,11 @@
 # BACKUP_BUCKET (for control-plane)
 # S3_ACCESS_KEY (for control-plane)
 # S3_SECRET_KEY (for control-plane)
+hostname: ${TAILSCALE_HOSTNAME}
 package_update: true
 package_upgrade: true
 ssh_pwauth: false
 disable_root: true
-
-bootcmd: []
 
 users:
   - name: pandoks
@@ -54,6 +57,18 @@ write_files:
       flush ruleset
 
       table inet filter {
+        # NOTE: k3s redirects NodePorts and hostPorts here, before the input chain sees them
+        chain prerouting {
+          type filter hook prerouting priority dstnat - 10; policy accept;
+
+          ct state established,related accept comment "Return traffic"
+          iifname { "lo", "tailscale0", "cni0", "${PRIVATE_INTERFACE}" } accept comment "Internal interfaces"
+          iifname "flannel*" accept comment "K3s Flannel"
+          udp dport 41641 accept comment "Tailscale"
+
+          meta l4proto { tcp, udp, sctp } counter drop comment "Public traffic"
+        }
+
         chain input {
           type filter hook input priority -100; policy drop;
 
@@ -64,7 +79,7 @@ write_files:
           iifname "tailscale0" accept comment "Tailscale interface"
           iifname "cni0" accept comment "K3s CNI bridge"
           iifname "flannel.1" accept comment "K3s Flannel"
-          iifname "enp7s0" ip saddr ${PRIVATE_IP_RANGE} accept comment "Private network"
+          iifname "${PRIVATE_INTERFACE}" ip saddr ${PRIVATE_IP_RANGE} accept comment "Private network"
 
           udp dport 41641 accept comment "Tailscale"
 
@@ -82,8 +97,14 @@ write_files:
           type filter hook output priority filter; policy accept;
         }
       }
+  - path: /etc/netplan/60-private.yaml
+    owner: root:root
+    permissions: '0600'
+    encoding: b64
+    content: ${PRIVATE_NETPLAN}
 
 runcmd:
+  - netplan apply
   - systemctl enable nftables
   - nft -f /etc/nftables.conf
   - curl -fsSL https://tailscale.com/install.sh | sh
@@ -94,6 +115,17 @@ runcmd:
       --accept-dns=false
   - |
     set -eu
+    # NOTE: only the bootstrap node starts a cluster; the rest wait for a server to answer
+    server_api=""
+    until [ "${ROLE}" = "bootstrap" ] || [ -n "$server_api" ]; do
+      for server in ${SERVERS}; do
+        if curl -ksf --max-time 5 -o /dev/null "https://$server:6443/ping"; then
+          server_api="https://$server:6443"
+          break
+        fi
+      done
+      [ -n "$server_api" ] || sleep 5
+    done
     if [ "${ROLE}" = "bootstrap" ]; then
       curl -sfL https://get.k3s.io | \
         INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_TOKEN}" sh -s - server \
@@ -103,16 +135,16 @@ runcmd:
           --node-ip="${NODE_IP}" \
           --advertise-address="${NODE_IP}" \
           --tls-san="${NODE_IP}" \
-          --flannel-iface=enp7s0 \
+          --flannel-iface="${PRIVATE_INTERFACE}" \
           --etcd-expose-metrics \
           --etcd-s3 \
           --etcd-s3-endpoint="${S3_HOST}" \
           --etcd-s3-bucket="${BACKUP_BUCKET}" \
           --etcd-s3-access-key="${S3_ACCESS_KEY}" \
           --etcd-s3-secret-key="${S3_SECRET_KEY}" \
-          --etcd-s3-folder=kubernetes/etcd \
+          --etcd-s3-folder="kubernetes/${CLUSTER_NAME}/etcd" \
           --etcd-snapshot-schedule-cron="0 */6 * * *" \
-          --etcd-snapshot-retention=5
+          --etcd-snapshot-retention=5 ${K3S_NODE_ARGS}
 
       export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 
@@ -165,26 +197,26 @@ runcmd:
     elif [ "${ROLE}" = "server" ]; then
       curl -sfL https://get.k3s.io | \
         INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_TOKEN}" sh -s - server \
-          --server="${SERVER_API}" \
+          --server="$server_api" \
           --disable=traefik \
           --disable=servicelb \
           --node-ip="${NODE_IP}" \
           --advertise-address="${NODE_IP}" \
           --tls-san="${NODE_IP}" \
-          --flannel-iface=enp7s0 \
+          --flannel-iface="${PRIVATE_INTERFACE}" \
           --etcd-expose-metrics \
           --etcd-s3 \
           --etcd-s3-endpoint="${S3_HOST}" \
           --etcd-s3-bucket="${BACKUP_BUCKET}" \
           --etcd-s3-access-key="${S3_ACCESS_KEY}" \
           --etcd-s3-secret-key="${S3_SECRET_KEY}" \
-          --etcd-s3-folder=kubernetes/etcd \
+          --etcd-s3-folder="kubernetes/${CLUSTER_NAME}/etcd" \
           --etcd-snapshot-schedule-cron="0 */6 * * *" \
-          --etcd-snapshot-retention=5
+          --etcd-snapshot-retention=5 ${K3S_NODE_ARGS}
     else
       curl -sfL https://get.k3s.io | \
         INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_TOKEN}" sh -s - agent \
-          --server="${SERVER_API}" \
+          --server="$server_api" \
           --node-ip="${NODE_IP}" \
-          --flannel-iface=enp7s0
+          --flannel-iface="${PRIVATE_INTERFACE}" ${K3S_NODE_ARGS}
     fi

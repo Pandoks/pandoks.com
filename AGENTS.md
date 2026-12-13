@@ -1,10 +1,10 @@
 # Pandoks.com
 
 Personal monorepo. Pulumi (`Pulumi.yaml`, `infra/`) manages all infrastructure: AWS and Cloudflare
-for what needs high availability, rented machines for raw compute; the cluster is K3s with Kustomize
-and ArgoCD. `templates/` holds starters that are never deployed; `apps/example` is an example app
-whose `kube/` is in every overlay, prod included. Apps import `packages/svelte` by package name
-(`@pandoks.com/svelte/...`); inside it, use `#lib`.
+for what needs high availability, rented machines (OVHcloud in `infra/vps/`) for raw compute; the
+cluster is K3s with Kustomize and ArgoCD. `templates/` holds starters that are never deployed;
+`apps/example` is an example app whose `kube/` is in every overlay, prod included. Apps import
+`packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it, use `#lib`.
 
 ## Principles
 
@@ -77,8 +77,8 @@ whose `kube/` is in every overlay, prod included. Apps import `packages/svelte` 
   `infra/website.ts`. Argo auto-syncs everything `k3s/overlays/prod` renders but never prunes:
   deleted resources stay until pruned.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.
-  `production` and `dev` are shared stages (runners, backups, GitHub env); personal stacks get
-  `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
+  `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
+  get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
 - Labeled PR previews are planned (#115), not built. Keep two cloud clusters, prod and dev: no
   staging tier, promotion step, or per-PR cluster.
 - PRs get no infra diff: `pulumi preview` decrypts every secret, so never run it with production
@@ -100,7 +100,7 @@ checkout.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
 - Tests: `pnpm --filter "...<package>" test:unit` for `web`, `svelte`, `desktop`, and `mobile`;
-  `pnpm --filter <package> test` for `prettier` and `valkey`;
+  `pnpm --filter <package> test` for `prettier` and `valkey`; `pnpm test:infra` for `infra/`;
   `go tool ginkgo -p ./packages/<pkg>/e2e` for a package's e2e suite on local k3d
   (`packages/e2e/README.md`).
 - Scoped: `pnpm exec prettier --check <files>`, `pnpm exec eslint [--fix] <files>`, `shellcheck`,
@@ -124,8 +124,8 @@ checkout.
     suite if it has one.
   - `scripts/`: run the real CLI for each result and failure path you touched, argument errors
     included.
-  - `infra/`, `packages/infra/`, or `Pulumi.yaml`: full `pnpm check` plus scoped lint after the last
-    edit and before every commit or push; narrower checks don't replace it.
+  - `infra/`, `packages/infra/`, or `Pulumi.yaml`: full `pnpm check`, `pnpm test:infra`, and scoped
+    lint after the last edit and before every commit or push; narrower checks don't replace it.
   - `apps/web`: `CI=1 pnpm --filter web test:e2e` (skips portless) for user-visible changes.
   - `templates/mobile`: `pnpm ios` and `pnpm android` from the app, then `pnpm test:e2e`.
   - Workflows: the PR's CI once a PR exists; check that the intended jobs ran on its head.

@@ -60,8 +60,33 @@ pnpm local:build && pnpm local:push
 
 ## Cloud Clusters
 
-Pulumi provisions no dev or prod nodes. These commands require a running cluster with the Tailscale
-operator exposing its API.
+Pulumi provisions the dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/vps.ts`, and
+`infra/vps/cloud-config.yaml` installs k3s and Tailscale on them. Every node list ships empty, so
+nothing exists until a number is added. A node is its number: `12` in pool `control-plane` of
+cluster `cluster` on `dev` is `dev-cluster-control-plane-12` (hostname, Kubernetes node, Tailscale
+device) at private IP `10.0.1.12`.
+
+- **Add a node:** add an unused number from 2 to 99 to a row's `nodes`. Control-plane nodes of
+  `cluster` take 10 to 19 (Prometheus scrapes etcd at `10.0.1.10-12`, MetalLB owns `.100-.200`).
+- **Start a cluster:** set its `initialize` to its only control-plane number and deploy, then remove
+  `initialize` in the change that adds more servers. Every other node waits for a server to answer.
+- **Change hardware:** add a row with the new machine and new numbers. Never edit a row that has
+  nodes; Pulumi refuses to replace them.
+- **Add a pool:** a key under `pools` with its `role`, rows, and optional `labels` and `taints`,
+  which apply when a node first registers.
+- **Add a cluster:** a key in `CLUSTERS` with its own VLAN and `/16` (not `10.42` or `10.43`, which
+  k3s uses). It gets its own join token, etcd snapshots (`kubernetes/<cluster>/etcd`), and API proxy
+  (`<stage>-<cluster>`).
+- **Add a provider:** a module like `infra/vps/ovh.ts` exporting its machine and network
+  constructors, `createNetwork`, and `createMachine`, added to `PROVIDERS` and to `Machine` and
+  `Network` in `infra/vps/cluster.ts`.
+
+Nodes can't be removed yet: each is protected, so deleting a number fails the deploy. Before a
+stack's first node, attach its Public Cloud project to a vRack and set
+`pulumi config set --stack <stack> OvhCloudProjectId <project-id>`.
+
+Nodes accept nothing new on their public interface except Tailscale's UDP port and ICMPv6, NodePorts
+included, so the API is reachable only through the Tailscale operator:
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)
@@ -119,7 +144,8 @@ kubectl --context <tailscale-context> get pods
 ### HAProxy Ingress Controller
 
 `bootstrap/core/haproxy-ingress.yaml` installs the HAProxy ingress controller and exposes HTTP and
-HTTPS on node ports `30080` and `30443`.
+HTTPS on node ports `30080` and `30443`. Cloud nodes answer those only on the private network and
+the tailnet.
 
 Example `Ingress` resource:
 
