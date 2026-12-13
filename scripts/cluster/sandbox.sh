@@ -156,7 +156,8 @@ cmd_sandbox_exec() {
     die "Sandbox '${cmd_sandbox_exec_name}' is not ready (no backing pod)"
   fi
 
-  sandbox_kubectl exec "${cmd_sandbox_exec_flags}" "${cmd_sandbox_exec_pod}" -- "$@"
+  exec kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" \
+    exec "${cmd_sandbox_exec_flags}" "${cmd_sandbox_exec_pod}" -- "$@"
 }
 
 cmd_sandbox_run() {
