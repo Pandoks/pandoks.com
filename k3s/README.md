@@ -72,6 +72,42 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
 - **Change hardware:** add a row to `machines` with a new `machine` (e.g.
   `ovh.vm({ flavor: 'b2-7' })`) and new numbers. Keep the row's `machine` unchanged while it has
   nodes.
+- **Add bare metal** in the same pool as VMs with a row like the one below. Pick a server with one
+  enabled private vRack interface and Bring Your Own Image support. Check the plan and the four
+  required option codes in the US
+  [Eco](https://api.us.ovhcloud.com/1.0/order/catalog/public/eco?ovhSubsidiary=US) or
+  [standard](https://api.us.ovhcloud.com/1.0/order/catalog/public/baremetalServers?ovhSubsidiary=US)
+  catalog. Use `vin` for Virginia or `hil` for Oregon.
+
+  ```ts
+  {
+    machine: ovh.metal({
+      range: 'eco',
+      planCode: '24sys01-v1-us',
+      datacenter: 'vin',
+      memory: 'ram-32g-ecc-2666-24sys01-v1-us',
+      storage: 'softraid-2x512nvme-24sys01-v1-us',
+      bandwidth: 'bandwidth-1000-24sys-us',
+      vrack: 'vrack-bandwidth-500-24sys-us'
+    }),
+    nodes: [40]
+  }
+  ```
+
+  Set the stack's plain `OvhVrackId` to the Public Cloud project's vRack service name (`pn-…`). Use
+  a tagged VLAN from 1 to 4000. Pulumi attaches the private interface and installs Ubuntu 24.04 on
+  one disk without software RAID. The consumer key needs
+  [order, payment and termination access](https://github.com/ovh/terraform-provider-ovh/blob/v2.22.0/docs/guides/order_consumer_key_access_rules.md)
+  including order status and notification email history, dedicated server read, update and reinstall
+  access, and vRack interface attach, read, detach and task read access.
+
+  Each number buys a monthly service using the default payment method. Delivery can take hours. The
+  deploy holds the stack lock while waiting up to two hours for delivery. If it times out, the order
+  continues. Check the order and Pulumi state before deploying again to avoid buying twice. On metal
+  the drain and Tailscale removal run before detaching the interface and confirming service
+  termination. A failed hook can leave the server running. Verify cancellation and renewal status in
+  OVHcloud.
+
 - **Add a pool:** add a key under `pools` with its `role`, `machines` (rows of
   `{ machine, nodes }`), and optional `labels` and `taints`, which apply when a node first
   registers.

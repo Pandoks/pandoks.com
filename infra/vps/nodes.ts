@@ -16,6 +16,8 @@ export type MachineArgs<P extends ProviderSpec> = {
   renderUserData: (install: {
     privateInterface: string;
     netplan: pulumi.Input<Record<string, unknown>>;
+    dependsOn?: pulumi.Resource;
+    installTimeoutSeconds?: number;
   }) => pulumi.Output<string>;
   options: pulumi.CustomResourceOptions;
 };
@@ -60,24 +62,27 @@ export function createCluster<P extends ProviderSpec>({
 
   for (const node of nodes) {
     const options = { protect: !node.retiring };
-    const registrationTailnetAuthKey = new tailscale.TailnetKey(
-      `${node.name}-tailnet-key`,
-      {
-        reusable: false,
-        expiry: 30 * 60,
-        preauthorized: true,
-        tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
-      },
-      { ...options, dependsOn }
-    );
-
     provider.createMachine({
       node,
       network,
       // NOTE: Pulumi runs beforeDelete before it checks protect, so only a retiring node gets hooks
       options: node.retiring ? { ...options, hooks: retirementHooks } : options,
-      renderUserData: (install) =>
-        pulumi
+      renderUserData: (install) => {
+        const registrationTailnetAuthKey = new tailscale.TailnetKey(
+          `${node.name}-tailnet-key`,
+          {
+            reusable: false,
+            expiry: 30 * 60 + (install.installTimeoutSeconds ?? 0),
+            preauthorized: true,
+            tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
+          },
+          {
+            ...options,
+            dependsOn: [dependsOn, install.dependsOn].filter((resource) => resource !== undefined)
+          }
+        );
+
+        return pulumi
           .all({
             ...environment,
             STAGE_NAME: stage,
@@ -107,7 +112,8 @@ export function createCluster<P extends ProviderSpec>({
             REGISTRATION_TAILNET_AUTH_KEY: registrationTailnetAuthKey.key,
             KUBERNETES_TAILSCALE_HOSTNAME: `${stage}-${name}`
           })
-          .apply((environment) => renderCloudInit({ config: cloudInitConfig, environment }))
+          .apply((environment) => renderCloudInit({ config: cloudInitConfig, environment }));
+      }
     });
   }
 }

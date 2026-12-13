@@ -2,7 +2,18 @@ import * as pulumi from '@pulumi/pulumi';
 import * as ovh from '@ovhcloud/pulumi-ovh';
 import type { MachineArgs } from './nodes.ts';
 
-type OvhMachine = { provider: 'ovh'; flavor: string };
+type Metal = {
+  range: 'standard' | 'eco';
+  planCode: string;
+  datacenter: 'vin' | 'hil';
+  memory: string;
+  storage: string;
+  bandwidth: string;
+  vrack: string;
+};
+type OvhMachine =
+  | { provider: 'ovh'; kind: 'vm'; flavor: string }
+  | ({ provider: 'ovh'; kind: 'metal' } & Metal);
 type OvhVrack = {
   provider: 'ovh';
   cidr: string;
@@ -20,7 +31,16 @@ const VM_IMAGE = 'Ubuntu 24.04';
 const VM_PRIVATE_INTERFACE = 'ens4';
 
 export function vm({ flavor }: { flavor: string }): OvhMachine {
-  return { provider: 'ovh', flavor };
+  return { provider: 'ovh', kind: 'vm', flavor };
+}
+
+export function metal({ range, datacenter, ...codes }: Metal): OvhMachine {
+  for (const code of Object.values(codes)) {
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(code)) {
+      throw new Error(`Invalid OVHcloud plan code: ${code}`);
+    }
+  }
+  return { provider: 'ovh', kind: 'metal', range, datacenter, ...codes };
 }
 
 export function vrack({ cidr, vlan, region }: Omit<OvhVrack, 'provider'>): OvhVrack {
@@ -63,6 +83,7 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
   return {
     serviceName,
     region,
+    vlan: privateNetwork.vlanId,
     networkId: privateNetwork.id,
     subnetId: subnet.id,
     imageId,
@@ -71,6 +92,82 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
 }
 
 export function createMachine({ node, network, renderUserData, options }: MachineArgs<Ovh>) {
+  if (node.machine.kind === 'metal') {
+    const { range, planCode, datacenter, memory, storage, bandwidth, vrack } = node.machine;
+    const vrackId = new pulumi.Config().require('OvhVrackId');
+    const { protect } = options;
+    const monthly = { duration: 'P1M', pricingMode: 'default', quantity: 1 };
+    const server = new ovh.dedicated.Server(
+      `${node.name}-server`,
+      {
+        ovhSubsidiary: 'US',
+        range,
+        plans: [
+          {
+            ...monthly,
+            planCode,
+            configurations: [
+              { label: 'dedicated_datacenter', value: datacenter },
+              { label: 'dedicated_os', value: 'none_64.en' },
+              { label: 'region', value: 'united_states' }
+            ]
+          }
+        ],
+        planOptions: [memory, storage, bandwidth, vrack].map((planCode) => ({
+          ...monthly,
+          planCode
+        })),
+        preventInstallOnCreate: true,
+        keepServiceAfterDestroy: false
+      },
+      { protect, replaceOnChanges: ['range', 'plans', 'planOptions'] }
+    );
+
+    const privateInterface = ovh
+      .getServerOutput({ serviceName: server.serviceName })
+      .vnis.apply((interfaces) => {
+        const vni = interfaces.find(({ enabled, mode }) => enabled && mode === 'vrack');
+        if (!vni || vni.nics.length !== 1) {
+          throw new Error(`No single-NIC vRack interface on ${node.name}`);
+        }
+        return vni;
+      });
+    const attachment = new ovh.vrack.DedicatedServerInterface(
+      `${node.name}-vrack`,
+      { serviceName: vrackId, interfaceId: privateInterface.uuid },
+      { protect }
+    );
+
+    const userData = renderUserData({
+      privateInterface: 'vrack',
+      netplan: {
+        ethernets: { private: { match: { macaddress: privateInterface.nics[0] } } },
+        vlans: { vrack: { id: network.vlan, link: 'private', addresses: [`${node.privateIp}/16`] } }
+      },
+      dependsOn: attachment,
+      installTimeoutSeconds: 60 * 60
+    });
+    new ovh.dedicated.ServerReinstallTask(
+      node.name,
+      {
+        serviceName: server.serviceName,
+        os: 'byoi_64',
+        customizations: {
+          hostname: node.hostname,
+          imageUrl:
+            'https://cloud-images.ubuntu.com/releases/24.04/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img',
+          imageCheckSum: '04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94',
+          imageCheckSumType: 'sha256',
+          imageType: 'qcow2',
+          efiBootloaderPath: '\\efi\\ubuntu\\grubx64.efi',
+          configDriveUserData: userData.apply((data) => Buffer.from(data).toString('base64'))
+        }
+      },
+      { ...options, ignoreChanges: ['os', 'customizations'] }
+    );
+    return;
+  }
+
   const { serviceName, region, networkId, subnetId, imageId } = network;
   const { flavor } = node.machine;
   const flavorId = network.flavors.apply((flavors) => {

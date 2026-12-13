@@ -25,7 +25,25 @@
       "/^packages/[^/]+/chart/templates/.+\\.ya?ml$/"
     ]
   },
+  "customDatasources": {
+    "ubuntu-cloud": {
+      "defaultRegistryUrlTemplate": "https://cloud-images.ubuntu.com/releases/streams/v1/com.ubuntu.cloud:released:download.json",
+      "transformTemplates": [
+        "{\"releases\": $each(products.`com.ubuntu.cloud:server:24.04:amd64`.versions, function($build, $date) { {\"version\": $date, \"digest\": $build.items.`disk1.img`.sha256} })}"
+      ]
+    }
+  },
   "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^infra/vps/ovh\\.ts$/"],
+      "matchStrings": [
+        "release-(?<currentValue>\\d{8})/ubuntu-24\\.04-server-cloudimg-amd64\\.img',\\s+imageCheckSum:\\s*'(?<currentDigest>[a-f0-9]{64})'"
+      ],
+      "depNameTemplate": "ubuntu-24.04-server-cloudimg-amd64",
+      "datasourceTemplate": "custom.ubuntu-cloud",
+      "versioningTemplate": "loose"
+    },
     {
       "customType": "regex",
       "managerFilePatterns": ["/(^|/)go\\.work$/"],
