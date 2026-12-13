@@ -25,8 +25,9 @@ func TestSandbox(t *testing.T) {
 	e2e.RunSuite(t, "Sandbox e2e")
 }
 
-func runLocal(executable string, arguments ...string) (string, error) {
+func runLocal(stdin, executable string, arguments ...string) (string, error) {
 	command := exec.Command(executable, arguments...)
+	command.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	if err := command.Run(); err != nil {

@@ -87,22 +87,17 @@ The `deploy` command renders templates with these substitutions before applying:
 pnpm cluster sandbox <local|dev> <subcommand> [options] [args...]
 ```
 
-`prod` is always refused. Every `kubectl` call passes `--context` explicitly (`k3d-local-cluster`
-for `local`, `dev-cluster.tailb2c81d.ts.net` for `dev` after
-`tailscale configure kubeconfig dev-cluster`) and never changes your current kube context.
-
 | Subcommand | Description                                                                                             |
 | ---------- | ------------------------------------------------------------------------------------------------------- |
 | `create`   | Claim a sandbox from the warm pool, wait until Ready, and print only its name to stdout.                |
 | `exec`     | Run a command in a sandbox (streaming stdout/stderr and exit code), or open `bash` on an attached TTY.  |
 | `run`      | One-shot: create, run command (or interactive shell), delete on any outcome/signal, exit with its code. |
-| `list`     | Print active claims (`NAME`, `READY`, `AGE`, `EXPIRES`).                                                |
+| `list`     | Print active claims (`NAME`, `READY`, `CREATED`, `EXPIRES`).                                            |
 | `delete`   | Delete a claim and wait until its backing pod is gone.                                                  |
 
-| Option      | Subcommands     | Description                                          |
-| ----------- | --------------- | ---------------------------------------------------- |
-| `--ttl`     | `create`, `run` | Lifetime (`<N><s\|m\|h>`, default `1h`).             |
-| `--timeout` | `create`, `run` | Ready wait timeout (`<N><s\|m\|h>`, default `120s`). |
+| Option  | Subcommands     | Description                              |
+| ------- | --------------- | ---------------------------------------- |
+| `--ttl` | `create`, `run` | Lifetime (`<N><s\|m\|h>`, default `1h`). |
 
 ### One-Shot Example
 

@@ -1,7 +1,8 @@
 # Sandbox
 
 First-party container images, gateway, and e2e suite for coding-agent sandboxes running under gVisor
-(`runsc`).
+(`runsc`). Manage sandboxes with `pnpm cluster sandbox` (see
+[scripts/cluster/README.md](../../scripts/cluster/README.md)).
 
 ```sh
 pnpm --filter @pandoks.com/sandbox local:build

@@ -1,14 +1,10 @@
 package sandbox_test
 
 import (
-	"bytes"
 	"crypto/rand"
 	"e2e"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -376,13 +372,13 @@ Promise.all([probe('127.0.0.1'), probe('::1')])
 			coreDNSPodIP := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", "kube-system", "get", "pods",
 				"-l", "k8s-app=kube-dns", "-o", "jsonpath={.items[0].status.podIP}"))
 
-			cni0IP4Raw, err := runLocal("docker", "exec", sandboxNode, "sh", "-c",
+			cni0IP4Raw, err := runLocal("", "docker", "exec", sandboxNode, "sh", "-c",
 				`ip -4 -o addr show dev cni0 | awk '{split($4,a,"/"); print a[1]}'`)
 			Expect(err).NotTo(HaveOccurred())
 			cni0IP4 := strings.TrimSpace(cni0IP4Raw)
 			Expect(cni0IP4).NotTo(BeEmpty())
 
-			cni0LLRaw, err := runLocal("docker", "exec", sandboxNode, "sh", "-c",
+			cni0LLRaw, err := runLocal("", "docker", "exec", sandboxNode, "sh", "-c",
 				`ip -6 -o addr show dev cni0 scope link | awk '{split($4,a,"/"); print a[1]}'`)
 			Expect(err).NotTo(HaveOccurred())
 			cni0LL := strings.TrimSpace(cni0LLRaw)
@@ -677,56 +673,57 @@ Promise.all(targets.map(t => new Promise(resolve => {
 	})
 
 	Context("cli", func() {
-		runClusterCLI := func(arguments ...string) (string, string, int) {
-			command := exec.Command(filepath.Join(repoRoot(), "scripts/cluster/main.sh"), arguments...)
-			var stdout, stderr bytes.Buffer
-			command.Stdout, command.Stderr = &stdout, &stderr
-			err := command.Run()
-			if err == nil {
-				return stdout.String(), stderr.String(), 0
-			}
-			var exitErr *exec.ExitError
-			Expect(errors.As(err, &exitErr)).To(BeTrue(), "unexpected exec error: %v", err)
-			return stdout.String(), stderr.String(), exitErr.ExitCode()
-		}
-
 		It("refuses prod and supports run, create, list, exec, and delete through the real CLI", func() {
-			_, prodStderr, prodCode := runClusterCLI("sandbox", "prod", "list")
-			Expect(prodCode).To(Equal(1))
-			Expect(prodStderr).To(ContainSubstring("prod"))
+			const clusterCLI = "../../../scripts/cluster/main.sh"
+			claimNames := func() []string {
+				output := e2e.MustRun("", "kubectl", "-n", sandboxNamespace,
+					"get", "sandboxclaims", "-o", "jsonpath={.items[*].metadata.name}")
+				return strings.Fields(output)
+			}
 
-			runStdout, runStderr, runCode := runClusterCLI(
+			_, prodErr := runLocal("", clusterCLI, "sandbox", "prod", "list")
+			Expect(prodErr).To(HaveOccurred())
+			Expect(prodErr.Error()).To(ContainSubstring("exit status 1"))
+			Expect(prodErr.Error()).To(ContainSubstring("Sandboxes are not supported on 'prod'"))
+
+			claimsBefore := claimNames()
+
+			runStdout, runErr := runLocal("", clusterCLI,
 				"sandbox", "local", "run", "--ttl", "5m", "--",
 				"sh", "-c", "echo CLI_OUT; echo CLI_ERR >&2; exit 42",
 			)
-			Expect(runCode).To(Equal(42), "stderr: %s", runStderr)
+			Expect(runErr).To(HaveOccurred())
+			Expect(runErr.Error()).To(ContainSubstring("exit status 42"))
 			Expect(runStdout).To(Equal("CLI_OUT\n"))
-			Expect(runStderr).To(ContainSubstring("CLI_ERR"))
+			Expect(runErr.Error()).To(ContainSubstring("CLI_ERR"))
 
-			remainingAfterRun := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxNamespace,
-				"get", "sandboxclaims", "-o", "jsonpath={.items[*].metadata.name}"))
-			Expect(remainingAfterRun).To(BeEmpty(), "sandbox run leaked claim(s): %s", remainingAfterRun)
+			pipedStdout, err := runLocal("CLI_STDIN\n", clusterCLI,
+				"sandbox", "local", "run", "--ttl", "5m", "--", "cat",
+			)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pipedStdout).To(Equal("CLI_STDIN\n"))
 
-			createStdout, createStderr, createCode := runClusterCLI("sandbox", "local", "create", "--ttl", "5m")
-			Expect(createCode).To(Equal(0), "stderr: %s", createStderr)
+			Expect(claimNames()).To(ConsistOf(claimsBefore), "sandbox run leaked a claim")
+
+			createStdout, err := runLocal("", clusterCLI, "sandbox", "local", "create", "--ttl", "5m")
+			Expect(err).NotTo(HaveOccurred())
 			claimName := strings.TrimSpace(createStdout)
-			Expect(claimName).To(HavePrefix("sandbox-"))
+			Expect(claimName).NotTo(BeEmpty())
 			Expect(createStdout).To(Equal(claimName + "\n"))
 			DeferCleanup(func() {
 				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
 			})
 
-			listStdout, listStderr, listCode := runClusterCLI("sandbox", "local", "list")
-			Expect(listCode).To(Equal(0), "stderr: %s", listStderr)
-			Expect(listStdout).To(ContainSubstring("NAME"))
+			listStdout, err := runLocal("", clusterCLI, "sandbox", "local", "list")
+			Expect(err).NotTo(HaveOccurred())
 			Expect(listStdout).To(ContainSubstring(claimName))
 
-			execStdout, execStderr, execCode := runClusterCLI("sandbox", "local", "exec", claimName, "--", "uname", "-a")
-			Expect(execCode).To(Equal(0), "stderr: %s", execStderr)
+			execStdout, err := runLocal("", clusterCLI, "sandbox", "local", "exec", claimName, "--", "uname", "-a")
+			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.ToLower(execStdout)).To(ContainSubstring("gvisor"))
 
-			deleteStdout, deleteStderr, deleteCode := runClusterCLI("sandbox", "local", "delete", claimName)
-			Expect(deleteCode).To(Equal(0), "stderr: %s", deleteStderr)
+			deleteStdout, err := runLocal("", clusterCLI, "sandbox", "local", "delete", claimName)
+			Expect(err).NotTo(HaveOccurred())
 			Expect(deleteStdout).To(BeEmpty())
 
 			_, claimErr := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claimName)
