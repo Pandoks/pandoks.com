@@ -82,7 +82,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
     // TODO: order servers through Pulumi once https://github.com/ovh/pulumi-ovh/issues/425 is fixed
     const { serviceName } = node.machine;
     const vrackId = new pulumi.Config().require('OvhVrackId');
-    const privateInterface = ovh.getServerOutput({ serviceName }).vnis.apply((interfaces) => {
+    const vrackInterface = ovh.getServerOutput({ serviceName }).vnis.apply((interfaces) => {
       const vrackInterfaces = interfaces.filter(({ enabled, mode }) => enabled && mode === 'vrack');
       if (vrackInterfaces.length !== 1 || vrackInterfaces[0].nics.length !== 1) {
         throw new Error(`Expected one enabled vRack interface with one NIC on ${node.name}`);
@@ -91,14 +91,14 @@ export function createMachine({ node, network, renderUserData, options }: Machin
     });
     const attachment = new ovh.vrack.DedicatedServerInterface(
       `${node.name}-vrack`,
-      { serviceName: vrackId, interfaceId: privateInterface.uuid },
+      { serviceName: vrackId, interfaceId: vrackInterface.uuid },
       { protect: options.protect, replaceOnChanges: ['interfaceId'] }
     );
 
     const userData = renderUserData({
       privateInterface: 'vrack',
       netplan: {
-        ethernets: { private: { match: { macaddress: privateInterface.nics[0] } } },
+        ethernets: { private: { match: { macaddress: vrackInterface.nics[0] } } },
         vlans: { vrack: { id: network.vlan, link: 'private', addresses: [`${node.privateIp}/16`] } }
       },
       dependsOn: attachment,
