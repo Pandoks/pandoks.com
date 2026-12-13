@@ -80,13 +80,20 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
   and `10.43`). It gets its own join token, etcd snapshots (`kubernetes/<cluster>/etcd`), and API
   proxy (`<stage>-<cluster>`).
 - **Add a provider:** follow `infra/vps/ovh.ts` for the machine and network constructors,
-  `createNetwork`, and `createMachine`. Add its type to the `Provider` union in
-  `infra/vps/cluster.ts` and its module to `PROVIDERS` in `infra/vps/vps.ts`. Add `tag:<provider>`
-  to `tagOwners` and the SSH rule in `infra/tailscale.ts` for the node keys.
+  `createNetwork`, and `createMachine`. In `infra/vps/vps.ts`, add its type to the `Provider` union
+  and its module to `PROVIDERS`. Register the explicit Pulumi provider in `infra/providers.ts`, add
+  its credentials to `infra/secrets.ts`, and list it under `pulumi:disable-default-providers` in
+  `Pulumi.yaml`. Add `tag:<provider>` to `tagOwners` and the SSH rule in `infra/tailscale.ts` for
+  the node keys.
 
 Pulumi protects each node, so removing its number or replacing its machine fails the deploy. Before
-a stack's first node, attach its Public Cloud project to a vRack and set
-`pulumi config set --stack <stack> OvhCloudProjectId <project-id>`.
+a stack's first node, attach its Public Cloud project to a vRack and set the project ID.
+
+```sh
+pulumi config set --stack dev OvhCloudProjectId <project-id>
+# Only the owner sets the production project ID
+AWS_PROFILE=pandoks-production pulumi config set --stack production OvhCloudProjectId <project-id>
+```
 
 Nodes accept nothing new on their public interface except Tailscale's UDP port and ICMPv6, NodePorts
 included, so the API is reachable only through the Tailscale operator:

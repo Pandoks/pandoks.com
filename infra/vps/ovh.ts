@@ -2,10 +2,14 @@ import * as pulumi from '@pulumi/pulumi';
 import * as ovh from '@ovhcloud/pulumi-ovh';
 import type { MachineArgs } from './nodes.ts';
 
-// NOTE: the regions of OVHcloud's US API, which the provider uses
-type Region = 'US-EAST-VA-1' | 'US-WEST-OR-1';
 type OvhMachine = { provider: 'ovh'; kind: 'vm'; flavor: string };
-type OvhVrack = { provider: 'ovh'; cidr: string; vlan: number; region: Region };
+type OvhVrack = {
+  provider: 'ovh';
+  cidr: string;
+  vlan: number;
+  // NOTE: the regions of OVHcloud's US API, which the provider uses
+  region: 'US-EAST-VA-1' | 'US-WEST-OR-1';
+};
 export type Ovh = {
   machine: OvhMachine;
   network: OvhVrack;

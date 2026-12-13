@@ -88,7 +88,12 @@ function cluster({
     network,
     initialize,
     pools: {
-      'control-plane': { role: 'control-plane', machines: [{ machine: SMALL, nodes: servers }] },
+      'control-plane': {
+        role: 'control-plane',
+        labels: { role: 'server' },
+        taints: ['role=server:NoSchedule'],
+        machines: [{ machine: SMALL, nodes: servers }]
+      },
       worker: {
         role: 'worker',
         labels: { role: 'db' },
@@ -158,7 +163,6 @@ void test('every resource of a node is protected', async () => {
     'cluster-worker-20-tailnet-key'
   ]);
   assert.ok(nodeResources.every(([, { protect }]) => protect));
-  assert.ok(registrations.get('cluster-worker-20')!.replaceOnChanges.includes('networks'));
 });
 
 void test('adding a server registers only that server and changes nothing the engine diffs', async () => {
@@ -222,19 +226,22 @@ void test('new hardware is a new row; editing a row in place is a replacement', 
     (key) => !isDeepStrictEqual(editedNode.inputs[key], oldNode.inputs[key])
   );
   assert.deepEqual(changed, ['flavorId']);
-  assert.ok(editedNode.protect && editedNode.replaceOnChanges.includes('flavorId'));
+  assert.ok(editedNode.protect);
+  assert.ok(editedNode.replaceOnChanges.includes('flavorId'));
+  assert.ok(editedNode.replaceOnChanges.includes('networks'));
 });
 
 void test('a second cluster gets its own network, addresses, token, snapshots and proxy', async () => {
   const first = cluster({ servers: [10], initialize: 10 });
+  const network = ovh.vrack({ cidr: '10.1.0.0/16', vlan: 12, region: 'US-EAST-VA-1' });
   const alone = await deployOvh({ cluster: first });
   const both = await deployOvh({
     cluster: first,
-    east: cluster({
-      servers: [10],
-      initialize: 10,
-      network: ovh.vrack({ cidr: '10.1.0.0/16', vlan: 12, region: 'US-EAST-VA-1' })
-    })
+    east: cluster({ servers: [10], initialize: 10, network })
+  });
+  const grown = await deployOvh({
+    cluster: cluster({ servers: [10, 11] }),
+    east: cluster({ servers: [10, 11], network })
   });
 
   assertUntouched(alone, both);
@@ -252,20 +259,24 @@ void test('a second cluster gets its own network, addresses, token, snapshots an
     }
   ]);
 
-  const settings = (name: string) => {
-    const script = userData(both.get(`${name}-control-plane-10`)!);
-    return [
-      /K3S_TOKEN="(\w+)"/,
-      /--etcd-s3-folder="(\S+)"/,
-      /hostname: "(\S+)"\n {6}defaultTags/
-    ].map((pattern) => pattern.exec(script)![1]);
+  const settings = (name: string, answering: string) => {
+    const firstNode = both.get(`${name}-control-plane-10`)!;
+    const initializer = installK3s(firstNode);
+    const server = installK3s(grown.get(`${name}-control-plane-11`)!, { answering });
+    assert.ok(initializer.token);
+    assert.equal(server.token, initializer.token);
+    for (const { k3sArguments } of [initializer, server]) {
+      assert.ok(k3sArguments.includes(`--etcd-s3-folder=kubernetes/${name}/etcd`));
+      assert.ok(k3sArguments.includes('--node-label=role=server'));
+      assert.ok(k3sArguments.includes('--node-taint=role=server:NoSchedule'));
+    }
+    assert.equal(/hostname: "(\S+)"\n {6}defaultTags/.exec(userData(firstNode))![1], `dev-${name}`);
+    return initializer.token;
   };
-  const [token, snapshots, proxy] = settings('cluster');
-  const [eastToken, eastSnapshots, eastProxy] = settings('east');
+  const token = settings('cluster', 'https://10.0.1.10:6443/ping');
+  const eastToken = settings('east', 'https://10.1.1.10:6443/ping');
   assert.notEqual(token, eastToken);
   assert.notEqual(token, 'stage-token');
-  assert.deepEqual([snapshots, proxy], ['kubernetes/cluster/etcd', 'dev-cluster']);
-  assert.deepEqual([eastSnapshots, eastProxy], ['kubernetes/east/etcd', 'dev-east']);
 });
 
 function installK3s(registration: Registration, { answering = '', silentPings = 0 } = {}) {
@@ -275,7 +286,7 @@ function installK3s(registration: Registration, { answering = '', silentPings = 
     const stubs = {
       curl: `for argument in "$@"; do url="$argument"; done
 case "$url" in
-  https://get.k3s.io) echo 'echo "$@" > "${directory}/k3s-arguments"' ;;
+  https://get.k3s.io) echo 'echo "$K3S_TOKEN" "$@" > "${directory}/k3s-arguments"' ;;
   */ping)
     echo "$url" >> "${directory}/pings"
     [ "$(wc -l < "${directory}/pings")" -gt ${silentPings} ] || exit 7
@@ -295,8 +306,12 @@ esac`,
       ['-c', script.slice(script.lastIndexOf('\n  - |\n') + 7).replace(/^ {4}/gm, '')],
       { env: { PATH: `${directory}:/usr/bin:/bin` } }
     );
+    const [token, ...k3sArguments] = readFileSync(join(directory, 'k3s-arguments'), 'utf8')
+      .trimEnd()
+      .split(' ');
     return {
-      k3sArguments: readFileSync(join(directory, 'k3s-arguments'), 'utf8').trim().split(' '),
+      token,
+      k3sArguments,
       pings: readFileSync(join(directory, 'pings'), { encoding: 'utf8', flag: 'a+' })
         .trim()
         .split('\n')
@@ -343,7 +358,15 @@ void test('only the initializing node starts a cluster; the rest join the first 
   assert.ok(!server.k3sArguments.includes('--cluster-init'));
   assert.ok(server.k3sArguments.includes('--node-ip=10.0.1.12'));
 
-  const worker = installK3s(grown.get('cluster-worker-20')!, {
+  const instance = grown.get('cluster-worker-20')!;
+  assert.equal(instance.inputs.name, 'dev-cluster-worker-20');
+  assert.match(userData(instance), /^hostname: dev-cluster-worker-20$/m);
+  assert.deepEqual(grown.get('cluster-worker-20-tailnet-key')!.inputs.tags, [
+    'tag:ovh',
+    'tag:dev',
+    'tag:worker'
+  ]);
+  const worker = installK3s(instance, {
     answering: 'https://10.0.1.10:6443/ping https://10.0.1.12:6443/ping'
   });
   assert.deepEqual(worker.k3sArguments, [

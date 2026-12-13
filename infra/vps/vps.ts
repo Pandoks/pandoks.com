@@ -6,10 +6,11 @@ import type { Cluster } from './cluster.ts';
 import { createCluster, type Providers } from './nodes.ts';
 import * as ovh from './ovh.ts';
 
-const PROVIDERS: Providers = { ovh };
+type Provider = ovh.Ovh;
+const PROVIDERS: Providers<Provider> = { ovh };
 
 // NOTE: the first cluster is keyed `cluster`, so its API proxy stays <stage>-cluster for deploys
-const CLUSTERS: Record<string, Cluster> = isProduction
+const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
   ? {
       cluster: {
         network: ovh.vrack({ cidr: '10.0.0.0/16', vlan: 10, region: 'US-WEST-OR-1' }),

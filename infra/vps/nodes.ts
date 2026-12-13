@@ -4,15 +4,11 @@ import { join } from 'node:path';
 import * as pulumi from '@pulumi/pulumi';
 import * as tailscale from '@pulumi/tailscale';
 import { renderCloudInit } from '@pandoks.com/infra/cloud-init';
-import {
-  planCluster,
-  type Cluster,
-  type Node,
-  type Provider,
-  type ProviderSpec
-} from './cluster.ts';
+import { planCluster, type Cluster, type Hardware, type Node } from './cluster.ts';
 
 const cloudInitConfig = readFileSync(join(import.meta.dirname, 'cloud-config.yaml'), 'utf8');
+
+type ProviderSpec = Hardware & { resources: unknown };
 
 export type MachineArgs<P extends ProviderSpec> = {
   node: Node<P['machine']>;
@@ -29,7 +25,7 @@ type Adapter<P extends ProviderSpec> = {
   createMachine: (args: MachineArgs<P>) => void;
 };
 
-export type Providers<P extends ProviderSpec = Provider> = {
+export type Providers<P extends ProviderSpec> = {
   [K in P['network']['provider']]: Adapter<Extract<P, { network: { provider: K } }>>;
 };
 

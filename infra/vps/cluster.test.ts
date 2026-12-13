@@ -152,6 +152,11 @@ const refusals: [string, () => unknown, RegExp][] = [
     /no control-plane node/
   ],
   [
+    'initialize on an empty cluster',
+    () => plan({ network: NETWORK, initialize: 10, pools: { server: servers([]) } }),
+    /only control-plane node/
+  ],
+  [
     'initialize naming a node that does not exist',
     () => plan({ network: NETWORK, initialize: 11, pools: { server: servers([10]) } }),
     /only control-plane node/
@@ -174,16 +179,12 @@ const refusals: [string, () => unknown, RegExp][] = [
   [
     'a machine from another provider than the network',
     () =>
-      planCluster({
-        stage: 'dev',
-        name: 'cluster',
-        cluster: {
-          network: NETWORK,
-          pools: {
-            server: {
-              role: 'control-plane',
-              machines: [{ machine: { provider: 'other' }, nodes: [10] }]
-            }
+      plan({
+        network: NETWORK,
+        pools: {
+          server: {
+            role: 'control-plane',
+            machines: [{ machine: { provider: 'other' }, nodes: [10] }]
           }
         }
       }),

@@ -1,30 +1,28 @@
-import type { Ovh } from './ovh.ts';
-
-export type Provider = Ovh;
-
-export type ProviderSpec = {
+export type Hardware = {
   machine: { provider: string };
   network: { provider: string; cidr: string };
-  resources: unknown;
 };
 
-type Pool<M> = {
-  role: 'control-plane' | 'worker';
-  labels?: Record<string, string>;
-  taints?: `${string}:${'NoSchedule' | 'PreferNoSchedule' | 'NoExecute'}`[];
-  machines: { machine: M; nodes: number[] }[];
-};
+type Role = 'control-plane' | 'worker';
 
-export type Cluster<P extends ProviderSpec = Provider> = {
+export type Cluster<P extends Hardware = Hardware> = {
   network: P['network'];
   initialize?: number;
-  pools: Record<string, Pool<P['machine']>>;
+  pools: Record<
+    string,
+    {
+      role: Role;
+      labels?: Record<string, string>;
+      taints?: `${string}:${'NoSchedule' | 'PreferNoSchedule' | 'NoExecute'}`[];
+      machines: { machine: P['machine']; nodes: number[] }[];
+    }
+  >;
 };
 
 export type Node<M> = {
   name: string;
   hostname: string;
-  role: Pool<M>['role'];
+  role: Role;
   machine: M;
   privateIp: string;
   initialize: boolean;
@@ -33,7 +31,7 @@ export type Node<M> = {
   taints: string[];
 };
 
-export function planCluster<P extends ProviderSpec>({
+export function planCluster<P extends Hardware>({
   stage,
   name,
   cluster
@@ -87,9 +85,7 @@ export function planCluster<P extends ProviderSpec>({
     throw new Error(`Cluster ${name} has workers but no control-plane node to join`);
   }
   if (cluster.initialize !== undefined && (servers.length !== 1 || !servers[0].initialize)) {
-    throw new Error(
-      `Cluster ${name}'s initialize must name its only control-plane node; clear it before adding servers`
-    );
+    throw new Error(`Cluster ${name}'s initialize must name its only control-plane node`);
   }
 
   return nodes.map(({ number, ...node }) => ({
