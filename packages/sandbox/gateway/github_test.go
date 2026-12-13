@@ -90,6 +90,7 @@ func TestGitHubTokens(t *testing.T) {
 		{"replaced pod", strings.Replace(identity, "pod-id", "old-id", 1), pod, claim, true, 403},
 		{"replaced sandbox", identity, strings.Replace(pod, "sandbox-id", "old-id", 1), claim, true, 403},
 		{"non-controller owner", identity, strings.Replace(pod, "true", "false", 1), claim, true, 403},
+		{"warm pool", identity, pod, claim, true, 403},
 		{"replaced claim", identity, pod, strings.Replace(claim, "claim-id", "new-id", 1), true, 403},
 		{"no repositories", identity, pod, `{"metadata":{"uid":"claim-id"}}`, false, 403},
 		{"unconfigured", identity, pod, claim, false, 503},
@@ -115,7 +116,11 @@ func TestGitHubTokens(t *testing.T) {
 				case "GET /api/v1/namespaces/sandbox/pods/warm":
 					_, _ = io.WriteString(w, tc.pod)
 				case "GET /apis/agents.x-k8s.io/v1beta1/namespaces/sandbox/sandboxes/adopted":
-					_, _ = io.WriteString(w, `{"metadata":{"uid":"sandbox-id","ownerReferences":[{"kind":"SandboxClaim","controller":true,"name":"request","uid":"claim-id"}]}}`)
+					ownerKind := "SandboxClaim"
+					if tc.name == "warm pool" {
+						ownerKind = "SandboxWarmPool"
+					}
+					_, _ = fmt.Fprintf(w, `{"metadata":{"uid":"sandbox-id","ownerReferences":[{"kind":%q,"controller":true,"name":"request","uid":"claim-id"}]}}`, ownerKind)
 				case "GET /apis/extensions.agents.x-k8s.io/v1beta1/namespaces/sandbox/sandboxclaims/request":
 					_, _ = io.WriteString(w, tc.claim)
 				default:
@@ -175,6 +180,9 @@ func TestGitHubTokens(t *testing.T) {
 				t.Fatalf("status = %d, want %d, read error = %v", resp.StatusCode, tc.want, err)
 			}
 			if tc.want == 200 {
+				if resp.Header.Get("Cache-Control") != "no-store" {
+					t.Error("expected Cache-Control: no-store")
+				}
 				if string(body) != "installation" || resp.Header.Get("Content-Type") != "text/plain" {
 					t.Error("expected just the installation token as plain text")
 				}

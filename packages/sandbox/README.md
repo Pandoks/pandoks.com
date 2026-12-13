@@ -30,10 +30,12 @@ pnpm --filter @pandoks.com/sandbox test
   TokenReview, follows the pod's Sandbox and SandboxClaim owners, and requests a one-hour GitHub App
   token with `contents: read` for the claim's `sandbox.pandoks.com/github-repositories` names.
   Invalid identity returns `401`, no repositories `403`, an unconfigured App (local) `503`, and a
-  failed GitHub request `502`. Git uses the helper automatically for `https://github.com`. For the
-  GitHub CLI, run `GH_TOKEN="$(sandbox-github-token)" gh repo view OWNER/REPO`.
+  failed Kubernetes or GitHub request `502`. Git uses the helper automatically for
+  `https://github.com`. For the GitHub CLI, run
+  `GH_TOKEN="$(sandbox-github-token)" gh repo view OWNER/REPO`.
 
 All sandboxes share the gateway's 512 tunnel slots and 8 LLM request slots, so if one sandbox holds
 all slots of either kind, others get `503` for those requests until that sandbox is deleted or
-expires. `/github/token` has no request cap. Very large requests from one sandbox can exhaust
-gateway memory and force a restart, dropping every sandbox's connections for a few seconds.
+expires. `/github/token` has no request cap, so one sandbox can exhaust the App's GitHub rate limit
+for all. Very large requests from one sandbox can exhaust gateway memory and force a restart,
+dropping every sandbox's connections for a few seconds.

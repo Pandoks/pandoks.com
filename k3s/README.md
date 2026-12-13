@@ -88,12 +88,14 @@ flag, and dev pulls both without a pull secret.
 
 Only the `dev` stack requires `SandboxGithubAppId`, `SandboxGithubInstallationId` and the secret
 `SandboxGithubPrivateKey` (PEM). Install a GitHub App with read-only Contents permission on the
-chosen repositories.
+chosen repositories, set the values, commit `Pulumi.dev.yaml`, and run `pulumi up --stack dev`
+before `deploy dev`.
 
 ```sh
 mise exec -- pulumi config set --stack dev SandboxGithubAppId '<app-id>'
 mise exec -- pulumi config set --stack dev SandboxGithubInstallationId '<installation-id>'
 mise exec -- pulumi config set --secret --raw --stack dev SandboxGithubPrivateKey < /path/to/private-key.pem
+mise exec -- pulumi up --stack dev
 ```
 
 ### ArgoCD (prod)

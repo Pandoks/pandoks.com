@@ -47,6 +47,9 @@ patches:
       kind: NetworkPolicy
       name: sandbox-gateway
     patch: |-
+      - op: test
+        path: /spec/egress/1/to/0/ipBlock/cidr
+        value: 172.30.0.0/16
       - op: replace
         path: /spec/egress/1/to/0/ipBlock/cidr
         value: 10.0.1.0/24
