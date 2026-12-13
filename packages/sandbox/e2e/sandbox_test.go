@@ -709,6 +709,7 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(err).NotTo(HaveOccurred())
 			claimName := strings.TrimSpace(createStdout)
 			Expect(claimName).NotTo(BeEmpty())
+			Expect(claimName).NotTo(ContainSubstring("\n"))
 			Expect(createStdout).To(Equal(claimName + "\n"))
 			DeferCleanup(func() {
 				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
@@ -722,9 +723,14 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.ToLower(execStdout)).To(ContainSubstring("gvisor"))
 
+			podName := waitForClaimReady(claimName)
 			deleteStdout, err := runLocal("", clusterCLI, "sandbox", "local", "delete", claimName)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(deleteStdout).To(BeEmpty())
+
+			_, podErr := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "pod", podName)
+			Expect(podErr).To(HaveOccurred())
+			Expect(podErr.Error()).To(ContainSubstring("NotFound"))
 
 			_, claimErr := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claimName)
 			Expect(claimErr).To(HaveOccurred())

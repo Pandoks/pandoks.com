@@ -90,7 +90,7 @@ pnpm cluster sandbox <local|dev> <subcommand> [options] [args...]
 | Subcommand | Description                                                                                             |
 | ---------- | ------------------------------------------------------------------------------------------------------- |
 | `create`   | Claim a sandbox from the warm pool, wait until Ready, and print only its name to stdout.                |
-| `exec`     | Run a command in a sandbox (streaming stdout/stderr and exit code), or open `bash` on an attached TTY.  |
+| `exec`     | Run a command in a sandbox and return its exit code.                                                    |
 | `run`      | One-shot: create, run command (or interactive shell), delete on any outcome/signal, exit with its code. |
 | `list`     | Print active claims (`NAME`, `READY`, `CREATED`, `EXPIRES`).                                            |
 | `delete`   | Delete a claim and wait until its backing pod is gone.                                                  |
@@ -98,6 +98,10 @@ pnpm cluster sandbox <local|dev> <subcommand> [options] [args...]
 | Option  | Subcommands     | Description                              |
 | ------- | --------------- | ---------------------------------------- |
 | `--ttl` | `create`, `run` | Lifetime (`<N><s\|m\|h>`, default `1h`). |
+
+`exec` and `run` forward stdin and allocate a TTY when stdin and stdout are both terminals.
+Otherwise stdout and stderr stay separate. With no command, both require a terminal and open
+`/bin/bash`.
 
 ### One-Shot Example
 

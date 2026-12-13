@@ -144,14 +144,15 @@ usage_sandbox() {
   printf "      and print its name to stdout.\n\n" >&2
 
   printf "  %bexec%b <name> [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Run a command inside a sandbox, streaming stdout/stderr and\n" >&2
-  printf "      returning its exit code. Opens an interactive shell when no\n" >&2
-  printf "      command is given and a terminal is attached.\n\n" >&2
+  printf "      Run a command inside a sandbox and return its exit code.\n\n" >&2
 
   printf "  %brun%b [--ttl <dur>] [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      One-shot: create a sandbox, run the command (or interactive\n" >&2
   printf "      shell), delete the sandbox on any outcome, and exit with the\n" >&2
   printf "      command's exit code.\n\n" >&2
+
+  printf "  exec and run forward stdin and allocate a TTY when stdin and stdout\n" >&2
+  printf "  are terminals. With no command, both require a TTY and open /bin/bash.\n\n" >&2
 
   printf "  %blist%b\n" "${GREEN}" "${NORMAL}" >&2
   printf "      List active sandbox claims (name, ready state, created, expiry).\n\n" >&2

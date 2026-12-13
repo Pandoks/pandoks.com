@@ -2,8 +2,6 @@
 
 readonly SANDBOX_NAMESPACE='sandbox'
 readonly SANDBOX_DEFAULT_TTL='1h'
-readonly SANDBOX_LOCAL_CONTEXT='k3d-local-cluster'
-readonly SANDBOX_DEV_CONTEXT='dev-cluster.tailb2c81d.ts.net'
 
 SANDBOX_CONTEXT=''
 SANDBOX_CLEANUP_CLAIM=''
@@ -41,17 +39,14 @@ sandbox_cleanup_on_exit() {
   if [ -n "${SANDBOX_CHILD_PID}" ]; then
     kill "${SANDBOX_CHILD_PID}" 2> /dev/null || true
     wait "${SANDBOX_CHILD_PID}" 2> /dev/null || true
-    SANDBOX_CHILD_PID=''
   fi
 
   if [ -n "${SANDBOX_CLEANUP_CLAIM}" ]; then
     if ! sandbox_kubectl delete sandboxclaim "${SANDBOX_CLEANUP_CLAIM}" \
-      --ignore-not-found --cascade=foreground --wait=true --timeout=60s > /dev/null; then
+      --ignore-not-found --cascade=foreground --timeout=60s > /dev/null; then
       log_error "Failed to delete sandbox '${SANDBOX_CLEANUP_CLAIM}'"
-      [ "${sandbox_cleanup_on_exit_rc}" -ne 0 ] && exit "${sandbox_cleanup_on_exit_rc}"
-      exit 1
+      [ "${sandbox_cleanup_on_exit_rc}" -ne 0 ] || exit 1
     fi
-    SANDBOX_CLEANUP_CLAIM=''
   fi
 }
 
@@ -66,7 +61,7 @@ sandbox_create_claim() {
   trap 'exit 130' HUP INT TERM PIPE
 
   SANDBOX_CLEANUP_CLAIM="${sandbox_create_claim_name}"
-  sandbox_kubectl create -f - > /dev/null << EOF &
+  if ! sandbox_kubectl create -f - > /dev/null << EOF
 apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxClaim
 metadata:
@@ -78,14 +73,11 @@ spec:
     shutdownTime: "${sandbox_create_claim_shutdown}"
     shutdownPolicy: Delete
 EOF
-  SANDBOX_CHILD_PID=$!
-  if ! wait "${SANDBOX_CHILD_PID}"; then
-    SANDBOX_CHILD_PID=''
+  then
     die "Failed to create sandbox claim"
   fi
-  SANDBOX_CHILD_PID=''
 
-  sandbox_kubectl wait --for=condition=Ready \
+  kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" wait --for=condition=Ready \
     "sandboxclaim/${sandbox_create_claim_name}" \
     --timeout=120s > /dev/null &
   SANDBOX_CHILD_PID=$!
@@ -148,23 +140,23 @@ cmd_sandbox_exec() {
     shift
   fi
 
-  if [ $# -eq 0 ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
+  cmd_sandbox_exec_flags=-i
+  if [ -t 0 ] && [ -t 1 ]; then
+    cmd_sandbox_exec_flags=-it
+    if [ $# -eq 0 ]; then
+      set -- /bin/bash
+    fi
+  elif [ $# -eq 0 ]; then
     die "No command given and stdin/stdout is not a terminal; pass a command after '--'"
   fi
 
   cmd_sandbox_exec_pod=$(sandbox_kubectl get sandboxclaim "${cmd_sandbox_exec_name}" \
-    -o 'jsonpath={.status.sandbox.name}') || return 1
+    -o 'jsonpath={.status.sandbox.name}')
   if [ -z "${cmd_sandbox_exec_pod}" ]; then
     die "Sandbox '${cmd_sandbox_exec_name}' is not ready (no backing pod)"
   fi
 
-  if [ $# -eq 0 ]; then
-    sandbox_kubectl exec -it "${cmd_sandbox_exec_pod}" -- /bin/bash
-  elif [ -t 0 ]; then
-    sandbox_kubectl exec "${cmd_sandbox_exec_pod}" -- "$@"
-  else
-    sandbox_kubectl exec -i "${cmd_sandbox_exec_pod}" -- "$@"
-  fi
+  sandbox_kubectl exec "${cmd_sandbox_exec_flags}" "${cmd_sandbox_exec_pod}" -- "$@"
 }
 
 cmd_sandbox_run() {
@@ -192,7 +184,13 @@ cmd_sandbox_run() {
 
   cmd_sandbox_run_ttl_s=$(sandbox_parse_duration "${cmd_sandbox_run_ttl}")
 
-  if [ $# -eq 0 ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
+  cmd_sandbox_run_flags=-i
+  if [ -t 0 ] && [ -t 1 ]; then
+    cmd_sandbox_run_flags=-it
+    if [ $# -eq 0 ]; then
+      set -- /bin/bash
+    fi
+  elif [ $# -eq 0 ]; then
     die "No command given and stdin/stdout is not a terminal; pass a command after '--'"
   fi
 
@@ -202,17 +200,15 @@ cmd_sandbox_run() {
     -o 'jsonpath={.status.sandbox.name}')
 
   exec 3<&0
-  if [ $# -eq 0 ]; then
-    sandbox_kubectl exec -it "${cmd_sandbox_run_pod}" -- /bin/bash <&3 3<&- &
-  elif [ -t 0 ]; then
-    sandbox_kubectl exec "${cmd_sandbox_run_pod}" -- "$@" 3<&- &
-  else
-    sandbox_kubectl exec -i "${cmd_sandbox_run_pod}" -- "$@" <&3 3<&- &
-  fi
+  kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" \
+    exec "${cmd_sandbox_run_flags}" "${cmd_sandbox_run_pod}" -- "$@" <&3 3<&- &
   SANDBOX_CHILD_PID=$!
   exec 3<&-
 
-  wait "${SANDBOX_CHILD_PID}"
+  cmd_sandbox_run_status=0
+  wait "${SANDBOX_CHILD_PID}" || cmd_sandbox_run_status=$?
+  SANDBOX_CHILD_PID=''
+  return "${cmd_sandbox_run_status}"
 }
 
 cmd_sandbox_list() {
@@ -249,7 +245,7 @@ cmd_sandbox_delete() {
   [ $# -eq 0 ] || die "Unexpected argument for sandbox delete: $1"
 
   sandbox_kubectl delete sandboxclaim "${cmd_sandbox_delete_name}" \
-    --cascade=foreground --wait=true --timeout=60s > /dev/null
+    --cascade=foreground --timeout=60s > /dev/null
 }
 
 cmd_sandbox() {
@@ -258,8 +254,8 @@ cmd_sandbox() {
   shift
 
   case "${cmd_sandbox_env}" in
-    local) SANDBOX_CONTEXT="${SANDBOX_LOCAL_CONTEXT}" ;;
-    dev) SANDBOX_CONTEXT="${SANDBOX_DEV_CONTEXT}" ;;
+    local) SANDBOX_CONTEXT='k3d-local-cluster' ;;
+    dev) SANDBOX_CONTEXT='dev-cluster.tailb2c81d.ts.net' ;;
     prod) die "Sandboxes are not supported on 'prod'; use 'local' or 'dev'" ;;
     help | --help | -h) usage_sandbox ;;
     *)
