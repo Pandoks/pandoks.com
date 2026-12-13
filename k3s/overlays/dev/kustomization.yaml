@@ -4,7 +4,6 @@ resources:
   - ../cluster
   - ../../bootstrap/dev
   - ../sandbox
-  - sandbox-credentials.yaml
   - sandbox-gateway.yaml
 patches:
   - target:

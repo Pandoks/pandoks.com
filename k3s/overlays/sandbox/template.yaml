@@ -5,9 +5,6 @@ metadata:
   namespace: sandbox
 spec:
   networkPolicyManagement: Unmanaged
-  envVarsInjectionPolicy: Disallowed
-  volumeClaimTemplatesPolicy: Disallowed
-  service: false
   podTemplate:
     metadata:
       labels:
@@ -33,19 +30,12 @@ spec:
         - name: sandbox
           image: ${ImageRegistry}/sandbox:${ImageTag}
           imagePullPolicy: Always
-          workingDir: /workspace
           env:
             - name: HOME
               value: /home/sandbox
-            - name: TMPDIR
-              value: /tmp
             - name: HTTPS_PROXY
               value: http://10.43.0.50:3128
-            - name: https_proxy
-              value: http://10.43.0.50:3128
             - name: NO_PROXY
-              value: 10.43.0.50,127.0.0.1,localhost
-            - name: no_proxy
               value: 10.43.0.50,127.0.0.1,localhost
             - name: ANTHROPIC_BASE_URL
               value: http://10.43.0.50:8080

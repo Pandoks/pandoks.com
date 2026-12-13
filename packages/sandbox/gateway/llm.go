@@ -3,20 +3,22 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"strings"
 	"time"
 )
 
 const (
-	defaultLLMMaxBodyBytes = 16 << 20
-	requiredModelPrefix    = "api/"
+	llmMaxBodyBytes          = 16 << 20
+	maxConcurrentLLMRequests = 8
+	requiredModelPrefix      = "api/"
 )
 
 var allowedLLMRequestHeaders = []string{
@@ -25,17 +27,6 @@ var allowedLLMRequestHeaders = []string{
 	"Anthropic-Version",
 	"Content-Type",
 	"Openai-Beta",
-}
-
-var hopByHopHeaders = map[string]struct{}{
-	"Connection":          {},
-	"Keep-Alive":          {},
-	"Proxy-Authenticate":  {},
-	"Proxy-Authorization": {},
-	"Te":                  {},
-	"Trailer":             {},
-	"Transfer-Encoding":   {},
-	"Upgrade":             {},
 }
 
 type llmRouteKind int
@@ -52,65 +43,75 @@ var allowedLLMRoutes = map[string]llmRouteKind{
 }
 
 type llmProxy struct {
-	upstream     *url.URL
-	apiKey       string
-	maxBodyBytes int64
-	client       *http.Client
+	reverseProxy *httputil.ReverseProxy
+	sem          chan struct{}
 }
 
-func newLLMProxy(upstreamRaw, dialAddr, apiKey string, maxBodyBytes int64) (*llmProxy, error) {
-	if maxBodyBytes <= 0 {
-		return nil, errors.New("llm max body bytes must be positive")
+func newLLMProxy(upstreamRaw, dialAddr, apiKey string) (*llmProxy, error) {
+	proxy := &llmProxy{
+		sem: make(chan struct{}, maxConcurrentLLMRequests),
+	}
+	if upstreamRaw == "" {
+		return proxy, nil
 	}
 
-	var upstream *url.URL
-	if upstreamRaw != "" {
-		parsed, err := url.Parse(upstreamRaw)
-		if err != nil {
-			return nil, fmt.Errorf("parse llm upstream %q: %w", upstreamRaw, err)
-		}
-		if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return nil, fmt.Errorf("llm upstream %q must be an http or https URL with a host", upstreamRaw)
-		}
-		upstream = parsed
+	upstream, err := url.Parse(upstreamRaw)
+	if err != nil {
+		return nil, fmt.Errorf("parse llm upstream %q: %w", upstreamRaw, err)
+	}
+	if (upstream.Scheme != "http" && upstream.Scheme != "https") || upstream.Host == "" {
+		return nil, fmt.Errorf("llm upstream %q must be an http or https URL with a host", upstreamRaw)
 	}
 
 	dialer := &net.Dialer{
 		Timeout:   15 * time.Second,
 		KeepAlive: 30 * time.Second,
 	}
-	transport := &http.Transport{
-		Proxy:                 nil,
-		DisableCompression:    true,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          32,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 5 * time.Minute,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if dialAddr != "" {
-				addr = dialAddr
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+		if dialAddr != "" {
+			addr = dialAddr
+		}
+		return dialer.DialContext(ctx, "tcp4", addr)
+	}
+
+	proxy.reverseProxy = &httputil.ReverseProxy{
+		Transport:     transport,
+		FlushInterval: -1,
+		Rewrite: func(preq *httputil.ProxyRequest) {
+			routeKind := allowedLLMRoutes[preq.In.URL.Path]
+
+			preq.SetURL(upstream)
+			preq.Out.URL.RawQuery = filterQuery(routeKind, preq.In.URL.Query())
+			preq.Out.URL.Fragment = ""
+
+			headers := make(http.Header)
+			for _, name := range allowedLLMRequestHeaders {
+				for _, value := range preq.In.Header.Values(name) {
+					headers.Add(name, value)
+				}
 			}
-			return dialer.DialContext(ctx, network, addr)
+			if headers.Get("Content-Type") == "" {
+				headers.Set("Content-Type", "application/json")
+			}
+			headers.Set("User-Agent", "sandbox-gateway")
+
+			switch routeKind {
+			case llmRouteAnthropic:
+				headers.Set("X-Api-Key", apiKey)
+			case llmRouteOpenAI:
+				headers.Set("Authorization", "Bearer "+apiKey)
+			}
+			preq.Out.Header = headers
 		},
 	}
 
-	return &llmProxy{
-		upstream:     upstream,
-		apiKey:       apiKey,
-		maxBodyBytes: maxBodyBytes,
-		client: &http.Client{
-			Transport: transport,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-	}, nil
+	return proxy, nil
 }
 
 func (proxy *llmProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	routeKind, allowed := allowedLLMRoutes[r.URL.Path]
-	if !allowed {
+	if _, allowed := allowedLLMRoutes[r.URL.Path]; !allowed {
 		http.Error(w, "route not allowed", http.StatusNotFound)
 		return
 	}
@@ -120,13 +121,23 @@ func (proxy *llmProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, proxy.maxBodyBytes+1))
-	if err != nil {
-		http.Error(w, "failed to read request body", http.StatusBadRequest)
+	select {
+	case proxy.sem <- struct{}{}:
+		defer func() { <-proxy.sem }()
+	default:
+		http.Error(w, "too many concurrent LLM requests", http.StatusServiceUnavailable)
 		return
 	}
-	if int64(len(body)) > proxy.maxBodyBytes {
-		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+
+	r.Body = http.MaxBytesReader(w, r.Body, llmMaxBodyBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "failed to read request body", http.StatusBadRequest)
 		return
 	}
 
@@ -140,122 +151,32 @@ func (proxy *llmProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if proxy.upstream == nil {
+	if proxy.reverseProxy == nil {
 		http.Error(w, "llm upstream is not configured", http.StatusServiceUnavailable)
 		return
 	}
 
-	targetURL := *proxy.upstream
-	targetURL.Path = strings.TrimSuffix(proxy.upstream.Path, "/") + r.URL.Path
-	targetURL.RawPath = ""
-	targetURL.RawQuery = filterQuery(routeKind, r.URL.Query())
-	targetURL.Fragment = ""
-
-	outReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL.String(), bytes.NewReader(body))
-	if err != nil {
-		http.Error(w, "failed to build upstream request", http.StatusInternalServerError)
-		return
-	}
-	outReq.ContentLength = int64(len(body))
-
-	for _, name := range allowedLLMRequestHeaders {
-		for _, value := range r.Header.Values(name) {
-			outReq.Header.Add(name, value)
-		}
-	}
-	if outReq.Header.Get("Content-Type") == "" {
-		outReq.Header.Set("Content-Type", "application/json")
-	}
-	outReq.Header.Set("User-Agent", "sandbox-gateway")
-
-	if proxy.apiKey != "" {
-		switch routeKind {
-		case llmRouteAnthropic:
-			outReq.Header.Set("X-Api-Key", proxy.apiKey)
-		case llmRouteOpenAI:
-			outReq.Header.Set("Authorization", "Bearer "+proxy.apiKey)
-		}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	r.TransferEncoding = nil
+	r.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(body)), nil
 	}
 
-	// G704: targetURL is constructed strictly from the gateway's configured --llm-upstream flag and an allowlisted path
-	resp, err := proxy.client.Do(outReq) //nolint:gosec
-	if err != nil {
-		http.Error(w, "upstream request failed", http.StatusBadGateway)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	copyResponseHeaders(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-
-	controller := http.NewResponseController(w)
-	_ = controller.Flush()
-
-	streamCopy(w, resp.Body, controller)
+	proxy.reverseProxy.ServeHTTP(w, r)
 }
 
 func extractModel(body []byte) (string, error) {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-
-	openToken, err := decoder.Token()
-	if err != nil {
-		return "", errors.New("body must be valid JSON")
+	var payload struct {
+		Model *string `json:"model"`
 	}
-	if delim, ok := openToken.(json.Delim); !ok || delim != '{' {
-		return "", errors.New("body must be a JSON object")
+	if err := json.Unmarshal(body, &payload, json.MatchCaseInsensitiveNames(true)); err != nil {
+		return "", err
 	}
-
-	var model string
-	foundModel := false
-
-	for decoder.More() {
-		keyToken, err := decoder.Token()
-		if err != nil {
-			return "", errors.New("malformed JSON object")
-		}
-		key, ok := keyToken.(string)
-		if !ok {
-			return "", errors.New("malformed JSON object key")
-		}
-
-		if strings.EqualFold(key, "model") {
-			if key != "model" || foundModel {
-				return "", errors.New("duplicate or ambiguous model field")
-			}
-			valueToken, err := decoder.Token()
-			if err != nil {
-				return "", errors.New("malformed model value")
-			}
-			modelValue, ok := valueToken.(string)
-			if !ok {
-				return "", errors.New("model must be a string")
-			}
-			model = modelValue
-			foundModel = true
-			continue
-		}
-
-		var skipped json.RawMessage
-		if err := decoder.Decode(&skipped); err != nil {
-			return "", errors.New("malformed JSON value")
-		}
-	}
-
-	closeToken, err := decoder.Token()
-	if err != nil {
-		return "", errors.New("malformed JSON object")
-	}
-	if delim, ok := closeToken.(json.Delim); !ok || delim != '}' {
-		return "", errors.New("malformed JSON object")
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return "", errors.New("unexpected trailing data")
-	}
-
-	if !foundModel {
+	if payload.Model == nil {
 		return "", errors.New("missing model field")
 	}
-	return model, nil
+	return *payload.Model, nil
 }
 
 func filterQuery(routeKind llmRouteKind, query url.Values) string {
@@ -271,44 +192,4 @@ func filterQuery(routeKind llmRouteKind, query url.Values) string {
 		filtered.Add("beta", value)
 	}
 	return filtered.Encode()
-}
-
-func copyResponseHeaders(dst, src http.Header) {
-	connectionTokens := make(map[string]struct{})
-	for _, headerValue := range src.Values("Connection") {
-		for token := range strings.SplitSeq(headerValue, ",") {
-			if trimmed := strings.TrimSpace(token); trimmed != "" {
-				connectionTokens[http.CanonicalHeaderKey(trimmed)] = struct{}{}
-			}
-		}
-	}
-
-	for name, values := range src {
-		canonical := http.CanonicalHeaderKey(name)
-		if _, skip := hopByHopHeaders[canonical]; skip {
-			continue
-		}
-		if _, skip := connectionTokens[canonical]; skip {
-			continue
-		}
-		for _, value := range values {
-			dst.Add(name, value)
-		}
-	}
-}
-
-func streamCopy(dst io.Writer, src io.Reader, controller *http.ResponseController) {
-	buf := make([]byte, 32*1024)
-	for {
-		n, readErr := src.Read(buf)
-		if n > 0 {
-			if _, writeErr := dst.Write(buf[:n]); writeErr != nil {
-				return
-			}
-			_ = controller.Flush()
-		}
-		if readErr != nil {
-			return
-		}
-	}
 }

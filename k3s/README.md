@@ -13,8 +13,9 @@ As it stands, the dev and prod clusters are hosted on Hetzner VPS's.
 k3s/
   bootstrap/                 # Helm charts + CRD providers (deploy <env> --bootstrap)
     core/                    # MetalLB, cert-manager, kube-prometheus-stack, HAProxy ingress
-    local/                   # core + agent-sandbox controller
-    dev/                     # core + system-upgrade-controller CRDs + agent-sandbox controller
+    sandbox/                 # agent-sandbox controller (shared by local + dev)
+    local/                   # core + sandbox
+    dev/                     # core + system-upgrade-controller CRDs + sandbox
     prod/                    # core + ArgoCD + system-upgrade-controller CRDs
   base/                      # Shared resources for every environment
     core/                    # MetalLB pool, cert-manager issuers, shared ClusterRoles, Tailscale credentials
@@ -24,7 +25,7 @@ k3s/
     local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
     sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, gateway, template, warm pool
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
-    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, ghcr-auth, CLIProxyAPI egress Service)
+    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, CLIProxyAPI egress Service)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
 ```
 
@@ -79,7 +80,10 @@ kubectl --context <tailscale-context> get pods
 ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
+For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Neither `sandbox`
+nor `sandbox-system` carries a GHCR pull secret so a sandbox node's kubelet cannot read a GitHub
+token; make both `ghcr.io/pandoks/sandbox` and `ghcr.io/pandoks/sandbox-gateway` public once in
+GitHub Packages settings before deploying `dev`.
 
 ### ArgoCD (prod)
 
