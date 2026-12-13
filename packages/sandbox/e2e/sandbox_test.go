@@ -117,7 +117,8 @@ var _ = Describe("Sandbox", Label("sandbox"), Serial, func() {
 				"jq --version >/dev/null",
 				"rg --version >/dev/null",
 				"node --version >/dev/null",
-				"pnpm --version >/dev/null",
+				"corepack --version >/dev/null",
+				"command -v pnpm >/dev/null",
 				"claude --version >/dev/null",
 				"echo TOOLS_OK",
 			}, "; "))

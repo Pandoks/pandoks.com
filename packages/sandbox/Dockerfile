@@ -37,9 +37,9 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
     && printf '%s  /usr/local/bin/claude\n' "${claude_sha}" | sha256sum -c - \
     && chmod 0755 /usr/local/bin/claude
 
-COPY --from=ghcr.io/pnpm/pnpm:12.16.1@sha256:33081d3d2c96ba582d316cfd630f0f43961d9c60ff919b50edd1835a1462976b /opt/pnpm /opt/pnpm
+ENV NODE_USE_ENV_PROXY=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
-RUN for bin in pnpm pn pnpx pnx; do ln -s "/opt/pnpm/${bin}" "/usr/local/bin/${bin}"; done \
+RUN corepack enable pnpm \
     && groupmod -n sandbox node \
     && usermod -l sandbox -d /home/sandbox -m node \
     && install -d -o 1000 -g 1000 /workspace
