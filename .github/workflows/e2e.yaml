@@ -31,7 +31,7 @@ jobs:
 
       - uses: ./.github/actions/setup-mise
         with:
-          tools: go k3d kubectl helm
+          tools: go k3d kubectl helm kustomize
 
       - name: Create k3d cluster
         run: pnpm cluster k3d deps up && pnpm cluster k3d up

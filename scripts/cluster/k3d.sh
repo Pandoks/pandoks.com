@@ -5,6 +5,7 @@ readonly GVISOR_SHA256_X86_64='f157f9b3e4d3697e66fa94fec803355471de95640a7588a46
 readonly GVISOR_SHA256_AARCH64='e1cde8fd4574ab0b12bd1610a2af6b6951f0d520668e601dfa1424ffdb54d1c2'
 readonly GVISOR_CACHE_ROOT="${HOME}/.pandoks/gvisor"
 readonly GVISOR_CONFIG_FILE="${GVISOR_CACHE_ROOT}/runsc.toml"
+readonly SANDBOX_IPV6_ENTRYPOINT_FILE="${GVISOR_CACHE_ROOT}/sandbox-ipv6.sh"
 
 ensure_gvisor() {
   ensure_gvisor_arch=$(docker info --format '{{.Architecture}}')
@@ -42,6 +43,26 @@ ensure_gvisor() {
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
   runtime_type = "io.containerd.runsc.v1"
 EOF
+
+  # NOTE: k3s's embedded kube-router is IPv4-only; drop pod-bridge IPv6 on every node start
+  cat > "${SANDBOX_IPV6_ENTRYPOINT_FILE}" << 'EOF'
+#!/bin/sh
+set -eu
+if [ -f /proc/sys/net/bridge/bridge-nf-call-ip6tables ]; then
+  sysctl -w net.bridge.bridge-nf-call-ip6tables=1 > /dev/null
+fi
+nft -f - << 'NFT'
+add table ip6 sandbox
+flush table ip6 sandbox
+table ip6 sandbox {
+  chain prerouting {
+    type filter hook prerouting priority raw; policy accept;
+    iifname "cni0" drop
+  }
+}
+NFT
+EOF
+  chmod 755 "${SANDBOX_IPV6_ENTRYPOINT_FILE}"
 }
 
 cmd_deps() {
@@ -115,6 +136,7 @@ cmd_k3d_up() {
     --k3s-arg "--node-taint=role=sandbox:NoSchedule@agent:2" \
     --volume "${GVISOR_BIN_DIR}:/usr/local/bin:ro@agent:2" \
     --volume "${GVISOR_CONFIG_FILE}:/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/runsc.toml:ro@agent:2" \
+    --volume "${SANDBOX_IPV6_ENTRYPOINT_FILE}:/bin/k3d-entrypoint-sandbox-ipv6.sh:ro@agent:2" \
     -p "8080:30080@loadbalancer" \
     --network pandoks-net
   log_ok "k3d cluster created"

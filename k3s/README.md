@@ -13,18 +13,18 @@ As it stands, the dev and prod clusters are hosted on Hetzner VPS's.
 k3s/
   bootstrap/                 # Helm charts + CRD providers (deploy <env> --bootstrap)
     core/                    # MetalLB, cert-manager, kube-prometheus-stack, HAProxy ingress
-    local/                   # core
-    dev/                     # core + system-upgrade-controller CRDs
+    local/                   # core + agent-sandbox controller
+    dev/                     # core + system-upgrade-controller CRDs + agent-sandbox controller
     prod/                    # core + ArgoCD + system-upgrade-controller CRDs
   base/                      # Shared resources for every environment
     core/                    # MetalLB pool, cert-manager issuers, shared ClusterRoles, Tailscale credentials
     apps/                    # References to apps/*/kube
     monitoring/              # HAProxy Grafana dashboards
-  sandbox/                   # gVisor RuntimeClass (local + dev)
+  sandbox/                   # Sandbox platform (local + dev): gVisor RuntimeClass, namespace guardrails, template, warm pool
   overlays/                  # deploy <env> (includes base + bootstrap/<env>)
-    local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox, apps/*/kube/dev-patch.yaml
+    local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
-    dev/                     # cluster + bootstrap/dev + sandbox
+    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, ghcr-auth)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
 ```
 

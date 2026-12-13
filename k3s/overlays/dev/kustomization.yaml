@@ -4,3 +4,4 @@ resources:
   - ../cluster
   - ../../bootstrap/dev
   - ../../sandbox
+  - sandbox-credentials.yaml

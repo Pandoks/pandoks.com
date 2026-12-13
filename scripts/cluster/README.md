@@ -27,14 +27,14 @@ detailed options. Package scripts in `package.json` are wired directly to
 ./scripts/cluster/main.sh k3d <subcommand>
 ```
 
-| Subcommand | Description                                                      |
-| ---------- | ---------------------------------------------------------------- |
-| `up`       | Create `local-cluster` on pandoks-net, with gVisor on `agent-2`. |
-| `down`     | Delete the cluster if it exists.                                 |
-| `start`    | Start an existing cluster.                                       |
-| `stop`     | Stop the running cluster.                                        |
-| `restart`  | Stop and start the cluster sequentially.                         |
-| `deps`     | Manage Docker Compose dependencies (up/down/restart).            |
+| Subcommand | Description                                                                               |
+| ---------- | ----------------------------------------------------------------------------------------- |
+| `up`       | Create `local-cluster` on pandoks-net, with gVisor and pod-bridge IPv6 drop on `agent-2`. |
+| `down`     | Delete the cluster if it exists.                                                          |
+| `start`    | Start an existing cluster.                                                                |
+| `stop`     | Stop the running cluster.                                                                 |
+| `restart`  | Stop and start the cluster sequentially.                                                  |
+| `deps`     | Manage Docker Compose dependencies (up/down/restart).                                     |
 
 ## deploy
 

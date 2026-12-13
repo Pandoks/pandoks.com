@@ -1,0 +1,10 @@
+{
+  "name": "@pandoks.com/sandbox",
+  "version": "0.0.1",
+  "type": "module",
+  "sideEffects": false,
+  "scripts": {
+    "local:build": "docker build -f ./Dockerfile ../../ -t localhost:12345/sandbox:latest",
+    "local:push": "docker push localhost:12345/sandbox:latest"
+  }
+}
