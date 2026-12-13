@@ -3,68 +3,41 @@
 readonly GVISOR_VERSION='release-20261207.4'
 readonly GVISOR_SHA256_X86_64='f157f9b3e4d3697e66fa94fec803355471de95640a7588a4657b300a8bd89556'
 readonly GVISOR_SHA256_AARCH64='e1cde8fd4574ab0b12bd1610a2af6b6951f0d520668e601dfa1424ffdb54d1c2'
-readonly GVISOR_CACHE_ROOT="${HOME}/.cache/pandoks/gvisor"
+readonly GVISOR_CACHE_ROOT="${HOME}/.pandoks/gvisor"
+readonly GVISOR_CONFIG_FILE="${GVISOR_CACHE_ROOT}/runsc.toml"
 
 ensure_gvisor() {
-  ensure_gvisor_docker_arch=$(docker info --format '{{.Architecture}}')
-  case "${ensure_gvisor_docker_arch}" in
-    x86_64 | amd64)
-      ensure_gvisor_arch='x86_64'
-      ensure_gvisor_sha256="${GVISOR_SHA256_X86_64}"
-      ;;
-    aarch64 | arm64)
-      ensure_gvisor_arch='aarch64'
-      ensure_gvisor_sha256="${GVISOR_SHA256_AARCH64}"
-      ;;
-    *)
-      die "Unsupported Docker architecture for gVisor: ${ensure_gvisor_docker_arch}"
-      ;;
+  ensure_gvisor_arch=$(docker info --format '{{.Architecture}}')
+  case "${ensure_gvisor_arch}" in
+    x86_64) ensure_gvisor_sha256="${GVISOR_SHA256_X86_64}" ;;
+    aarch64) ensure_gvisor_sha256="${GVISOR_SHA256_AARCH64}" ;;
+    *) die "Unsupported Docker architecture for gVisor: ${ensure_gvisor_arch}" ;;
   esac
 
   ensure_gvisor_parent="${GVISOR_CACHE_ROOT}/${GVISOR_VERSION}/${ensure_gvisor_arch}"
   GVISOR_BIN_DIR="${ensure_gvisor_parent}/bin"
-  GVISOR_CONFIG_FILE="${GVISOR_CACHE_ROOT}/runsc.toml"
 
-  if [ ! -x "${GVISOR_BIN_DIR}/runsc" ] \
-    || [ ! -x "${GVISOR_BIN_DIR}/containerd-shim-runsc-v1" ] \
-    || [ ! -d "${GVISOR_BIN_DIR}/gvisor-bin" ]; then
+  if [ ! -d "${GVISOR_BIN_DIR}" ]; then
     ensure_gvisor_url="https://github.com/gvisor/gvisor/releases/download/${GVISOR_VERSION}/gvisor-${ensure_gvisor_arch}.tar.bz2"
     mkdir -p "${ensure_gvisor_parent}"
     ensure_gvisor_tmp=$(mktemp -d "${ensure_gvisor_parent}/tmp.XXXXXX")
     ensure_gvisor_tarball="${ensure_gvisor_tmp}/gvisor.tar.bz2"
 
     echo "Downloading gVisor ${GVISOR_VERSION} (${ensure_gvisor_arch})..."
-    if ! curl -fsSL -o "${ensure_gvisor_tarball}" "${ensure_gvisor_url}"; then
-      rm -rf "${ensure_gvisor_tmp}"
-      die "Failed to download gVisor from ${ensure_gvisor_url}"
-    fi
-
-    if command -v sha256sum > /dev/null 2>&1; then
-      ensure_gvisor_actual_sha256=$(sha256sum "${ensure_gvisor_tarball}" | awk '{print $1}')
-    else
-      ensure_gvisor_actual_sha256=$(shasum -a 256 "${ensure_gvisor_tarball}" | awk '{print $1}')
-    fi
-
-    if [ "${ensure_gvisor_actual_sha256}" != "${ensure_gvisor_sha256}" ]; then
-      rm -rf "${ensure_gvisor_tmp}"
-      die "gVisor checksum mismatch: expected ${ensure_gvisor_sha256}, got ${ensure_gvisor_actual_sha256}"
-    fi
+    curl -fsSL -o "${ensure_gvisor_tarball}" "${ensure_gvisor_url}"
+    printf '%s  %s\n' "${ensure_gvisor_sha256}" "${ensure_gvisor_tarball}" | sha256sum -c - > /dev/null 2>&1 \
+      || die "gVisor checksum mismatch (expected ${ensure_gvisor_sha256})"
 
     mkdir -p "${ensure_gvisor_tmp}/bin"
-    if ! tar -xjf "${ensure_gvisor_tarball}" -C "${ensure_gvisor_tmp}/bin"; then
-      rm -rf "${ensure_gvisor_tmp}"
-      die "Failed to extract gVisor archive"
-    fi
+    tar -xjf "${ensure_gvisor_tarball}" -C "${ensure_gvisor_tmp}/bin"
     # NOTE: gVisor Sentry re-execs from gvisor-bin/ as an unprivileged user
     chmod -R a+rX "${ensure_gvisor_tmp}/bin"
 
-    rm -rf "${GVISOR_BIN_DIR}"
     mv "${ensure_gvisor_tmp}/bin" "${GVISOR_BIN_DIR}"
     rm -rf "${ensure_gvisor_tmp}"
     log_ok "gVisor ${GVISOR_VERSION} (${ensure_gvisor_arch}) cached"
   fi
 
-  mkdir -p "${GVISOR_CACHE_ROOT}"
   cat > "${GVISOR_CONFIG_FILE}" << 'EOF'
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
   runtime_type = "io.containerd.runsc.v1"
@@ -171,6 +144,8 @@ cmd_k3d_start() {
     echo "k3d cluster 'local-cluster' not found. Nothing to start."
     return 0
   fi
+
+  ensure_gvisor
 
   echo "Starting k3d cluster 'local-cluster'..."
   k3d cluster start local-cluster
