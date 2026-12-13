@@ -158,7 +158,7 @@ const refusals: [string, () => unknown, RegExp][] = [
   ],
   [
     'a retiring number that has no node',
-    () => plan({ network: NETWORK, retiring: [11], pools: { server: servers([10]) } }),
+    () => plan({ retiring: [11], pools: { server: servers([10]) } }),
     /retiring lists 11, which it has no node for/
   ],
   [

@@ -97,10 +97,10 @@ AWS_PROFILE=pandoks-production pulumi config set --stack production OvhCloudProj
 Pulumi protects each node, so removing its number or replacing its machine fails the deploy.
 Removing a node takes two deploys, the same in every stage:
 
-1. Add its number to the cluster's `retiring` and deploy. Change nothing else about the node or its
-   cluster's network. The node loses protection and gains delete hooks. Pulumi runs the hooks from
-   the previous deploy, so replacing the node now skips the drain. Never edit a retiring node's
-   machine row. Its hooks can delete the replacement's `Node` and Tailscale device.
+1. Add its number to the cluster's `retiring` and deploy, changing nothing else on the node or its
+   network. The node loses protection and gains delete hooks. Never edit a node on this deploy or
+   while it is retiring: a replacement either skips the drain (hooks come from the prior deploy) or
+   triggers the hooks against the replacement's `Node` and Tailscale device.
 2. Remove the number from its `nodes` row and from `retiring`, and deploy. Through the cluster's API
    proxy, Pulumi drains the node, waiting up to 15 minutes on PodDisruptionBudgets, and deletes its
    `Node`, which makes k3s remove its etcd member. Then it deletes the machine, with any data on its
@@ -109,24 +109,23 @@ Removing a node takes two deploys, the same in every stage:
 The second deploy needs `kubectl` and a tailnet identity that may drain nodes: a cluster admin for
 `pulumi up --stack dev`, and in production the deploy job, which joins as `tag:ci-production` and
 gets the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A failed drain or an unreachable
-API stops the deploy with the machine untouched. Draining the node hosting the Tailscale operator
-can break the hook's own connection. Deploy again once the operator is back. If Tailscale device
-removal fails, the machine is already gone, so delete the devices in the Tailscale admin console.
+API stops the deploy with the machine untouched. If draining moves the Tailscale operator and breaks
+the hook's connection, deploy again once it is back. If Tailscale device removal fails, the machine
+is already gone, so delete the devices in the Tailscale admin console.
 
-- **Control-plane nodes:** change one per deploy, and add a replacement before retiring the node it
-  replaces, so etcd keeps a majority throughout.
-- **A dead node:** retire it the same way. A `NotReady` node is not drained; its `Node` is deleted
-  and k3s removes its etcd member, as long as a majority of servers is still up.
+- **Control-plane nodes:** change one per deploy, adding a replacement before retiring the old
+  server so etcd keeps quorum.
+- **A dead node:** retire it normally; a `NotReady` node skips drain and deletes its `Node`
+  (removing its etcd member) while etcd still has quorum.
 - **A whole cluster or stage:** retire every node, then clear `nodes`, `retiring`, and `initialize`
-  in each affected cluster. Deploy normally both times. `pulumi destroy` still sees the configured
-  servers, and the last server cannot leave its own etcd cluster. Empty a cluster this way before
-  replacing its only server with a new initializer. With no control-plane node left in a cluster,
-  the hooks skip its API and remove its `<stage>-<cluster>` proxy from the tailnet. When no cluster
-  in the stage has a control-plane node, they also remove all devices tagged with both `tag:k8s` and
-  `tag:<stage>` (including Grafana and ArgoCD).
-- **After quorum loss** (most servers dead, the API down), the drain cannot run. First restore etcd
-  to one member on a surviving server with `k3s server --cluster-reset`
-  ([k3s docs](https://docs.k3s.io/cli/server)), then retire the dead servers.
+  and deploy normally both times (never `pulumi destroy`, which still sees the configured servers
+  and cannot drain the last server). Empty a cluster this way before replacing its only server with
+  a new initializer. With no servers left in a cluster, hooks skip its API and remove
+  `<stage>-<cluster>`; when no cluster in the stage has a server, they also remove devices tagged
+  both `tag:k8s` and `tag:<stage>` (such as Grafana and ArgoCD).
+- **After quorum loss:** the API is down so drain cannot run. Reset etcd to one member on a
+  surviving server with `k3s server --cluster-reset` ([k3s docs](https://docs.k3s.io/cli/server)),
+  then retire the dead servers.
 
 Nodes accept nothing new on their public interface except Tailscale's UDP port and ICMPv6, NodePorts
 included, so the API is reachable only through the Tailscale operator:

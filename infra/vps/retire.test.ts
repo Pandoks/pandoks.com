@@ -3,14 +3,14 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { Cluster } from './cluster.ts';
+import type { Cluster, Hardware } from './cluster.ts';
 import { removeNodeFromCluster, removeNodeFromTailnet } from './retire.ts';
 
 const NODE = 'dev-east-control-plane-2';
 const RETIREMENT = { stage: 'dev', name: 'east-control-plane-2' };
 const TAILNET = { ...RETIREMENT, clientId: 'id', clientSecret: 'secret' };
 
-function cluster(servers: number[]): Cluster {
+function cluster(servers: number[]): Cluster<Hardware> {
   return {
     network: { provider: 'ovh', cidr: '10.0.0.0/16' },
     pools: {
@@ -36,7 +36,7 @@ async function retire({
   afterDelete = 'present'
 }: {
   ready: 'True' | 'False' | 'Unknown' | 'gone';
-  clusters?: Record<string, Cluster>;
+  clusters?: Record<string, Cluster<Hardware>>;
   failing?: 'get' | 'drain' | 'delete' | 'nothing';
   afterDelete?: 'present' | 'gone' | 'unreachable';
 }) {
@@ -108,7 +108,7 @@ for (const ready of ['False', 'Unknown', 'gone'] as const) {
   });
 }
 
-for (const [state, clusters] of Object.entries<Record<string, Cluster>>({
+for (const [state, clusters] of Object.entries<Record<string, Cluster<Hardware>>>({
   empty: { east: cluster([]), west: cluster([11]) },
   removed: { west: cluster([11]) }
 })) {

@@ -1,17 +1,17 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { deleteTailscaleDevices } from '@pandoks.com/infra/tailscale';
-import type { Cluster } from './cluster.ts';
+import type { Cluster, Hardware } from './cluster.ts';
 
 const run = promisify(execFile);
 
 type Retirement = {
   stage: string;
   name: string;
-  clusters: Record<string, Cluster>;
+  clusters: Record<string, Cluster<Hardware>>;
 };
 
-function hasServers(cluster?: Cluster) {
+function hasServers(cluster?: Cluster<Hardware>) {
   return Object.values(cluster?.pools ?? {}).some(
     ({ role, machines }) =>
       role === 'control-plane' && machines.some(({ nodes }) => nodes.length > 0)
@@ -30,33 +30,28 @@ export async function removeNodeFromCluster({
 
   const node = `${stage}-${name}`;
   const target = ['node', node, '--ignore-not-found'];
-  const kubectl = [
-    '--kubeconfig=/dev/null',
-    `--server=https://${stage}-${cluster}.${tailnet}`,
-    '--token=unused'
-  ];
-  const { stdout: ready } = await run('kubectl', [
-    ...kubectl,
+  const kubectl = (...args: string[]) =>
+    run('kubectl', [
+      '--kubeconfig=/dev/null',
+      `--server=https://${stage}-${cluster}.${tailnet}`,
+      '--token=unused',
+      ...args
+    ]);
+
+  const { stdout: ready } = await kubectl(
     'get',
     ...target,
     '--output=jsonpath={.status.conditions[?(@.type=="Ready")].status}'
-  ]);
+  );
   if (ready === 'True') {
-    await run('kubectl', [
-      ...kubectl,
-      'drain',
-      node,
-      '--ignore-daemonsets',
-      '--delete-emptydir-data',
-      '--timeout=15m'
-    ]);
+    await kubectl('drain', node, '--ignore-daemonsets', '--delete-emptydir-data', '--timeout=15m');
   }
 
   try {
-    await run('kubectl', [...kubectl, 'delete', ...target, '--timeout=5m']);
+    await kubectl('delete', ...target, '--timeout=5m');
   } catch (error) {
     // NOTE: the retiring server's API can lose the delete event when k3s removes its etcd member
-    const { stdout } = await run('kubectl', [...kubectl, 'get', ...target, '--output=name']);
+    const { stdout } = await kubectl('get', ...target, '--output=name');
     if (stdout) throw error;
   }
 }
