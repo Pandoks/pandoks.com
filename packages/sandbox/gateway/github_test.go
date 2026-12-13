@@ -71,26 +71,30 @@ func TestGitHubTokens(t *testing.T) {
 	const identity = `{"authenticated":true,"audiences":["sandbox-gateway"],"user":{
 		"username":"system:serviceaccount:sandbox:default",
 		"extra":{"authentication.kubernetes.io/pod-name":["warm"],"authentication.kubernetes.io/pod-uid":["pod-id"]}}}`
+	const pod = `{"metadata":{"uid":"pod-id","ownerReferences":[{"kind":"Sandbox","controller":true,"name":"adopted","uid":"sandbox-id"}]}}`
 	const claim = `{"metadata":{"uid":"claim-id","annotations":{"sandbox.pandoks.com/github-repositories":"one,two.test"}}}`
 
 	for _, tc := range []struct {
 		name       string
 		status     string
+		pod        string
 		claim      string
 		configured bool
 		want       int
 	}{
-		{"no token", identity, claim, true, 401},
-		{"unauthenticated", strings.Replace(identity, "true", "false", 1), claim, true, 401},
-		{"wrong audience", strings.Replace(identity, "sandbox-gateway", "kubernetes", 1), claim, true, 401},
-		{"outside namespace", strings.Replace(identity, "sandbox:", "sandbox-system:", 1), claim, true, 401},
-		{"not pod bound", strings.Replace(identity, "pod-name", "other", 1), claim, true, 401},
-		{"replaced pod", strings.Replace(identity, "pod-id", "old-id", 1), claim, true, 403},
-		{"replaced claim", identity, strings.Replace(claim, "claim-id", "new-id", 1), true, 403},
-		{"no repositories", identity, `{"metadata":{"uid":"claim-id"}}`, false, 403},
-		{"unconfigured", identity, claim, false, 503},
-		{"GitHub error", identity, claim, true, 502},
-		{"mint", identity, claim, true, 200},
+		{"no token", identity, pod, claim, true, 401},
+		{"unauthenticated", strings.Replace(identity, "true", "false", 1), pod, claim, true, 401},
+		{"wrong audience", strings.Replace(identity, "sandbox-gateway", "kubernetes", 1), pod, claim, true, 401},
+		{"outside namespace", strings.Replace(identity, "sandbox:", "sandbox-system:", 1), pod, claim, true, 401},
+		{"not pod bound", strings.Replace(identity, "pod-name", "other", 1), pod, claim, true, 401},
+		{"replaced pod", strings.Replace(identity, "pod-id", "old-id", 1), pod, claim, true, 403},
+		{"replaced sandbox", identity, strings.Replace(pod, "sandbox-id", "old-id", 1), claim, true, 403},
+		{"non-controller owner", identity, strings.Replace(pod, "true", "false", 1), claim, true, 403},
+		{"replaced claim", identity, pod, strings.Replace(claim, "claim-id", "new-id", 1), true, 403},
+		{"no repositories", identity, pod, `{"metadata":{"uid":"claim-id"}}`, false, 403},
+		{"unconfigured", identity, pod, claim, false, 503},
+		{"GitHub error", identity, pod, claim, true, 502},
+		{"mint", identity, pod, claim, true, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kube := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +113,7 @@ func TestGitHubTokens(t *testing.T) {
 					}
 					_, _ = fmt.Fprintf(w, `{"status":%s}`, tc.status)
 				case "GET /api/v1/namespaces/sandbox/pods/warm":
-					_, _ = io.WriteString(w, `{"metadata":{"uid":"pod-id","ownerReferences":[{"kind":"Sandbox","controller":true,"name":"adopted","uid":"sandbox-id"}]}}`)
+					_, _ = io.WriteString(w, tc.pod)
 				case "GET /apis/agents.x-k8s.io/v1beta1/namespaces/sandbox/sandboxes/adopted":
 					_, _ = io.WriteString(w, `{"metadata":{"uid":"sandbox-id","ownerReferences":[{"kind":"SandboxClaim","controller":true,"name":"request","uid":"claim-id"}]}}`)
 				case "GET /apis/extensions.agents.x-k8s.io/v1beta1/namespaces/sandbox/sandboxclaims/request":

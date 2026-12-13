@@ -79,8 +79,6 @@ spec:
     - to:
         - ipBlock:
             cidr: 172.30.0.0/16
-        - ipBlock:
-            cidr: 10.0.1.0/24
       ports:
         - protocol: TCP
           port: 6443

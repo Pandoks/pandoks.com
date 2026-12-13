@@ -43,3 +43,10 @@ patches:
           - name: github
             secret:
               secretName: sandbox-github
+  - target:
+      kind: NetworkPolicy
+      name: sandbox-gateway
+    patch: |-
+      - op: replace
+        path: /spec/egress/1/to/0/ipBlock/cidr
+        value: 10.0.1.0/24

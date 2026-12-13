@@ -86,8 +86,13 @@ nor `sandbox-system` carries a GHCR pull secret. Make both `ghcr.io/pandoks/sand
 
 Only the `dev` stack requires `SandboxGithubAppId`, `SandboxGithubInstallationId` and the secret
 `SandboxGithubPrivateKey` (PEM). Install a GitHub App with read-only Contents permission on the
-chosen repositories. Only the gateway mounts its key. Sandbox pods receive a projected token for the
-gateway and keep Kubernetes API token automount disabled.
+chosen repositories.
+
+```sh
+mise exec -- pulumi config set --stack dev SandboxGithubAppId '<app-id>'
+mise exec -- pulumi config set --stack dev SandboxGithubInstallationId '<installation-id>'
+mise exec -- pulumi config set --secret --raw --stack dev SandboxGithubPrivateKey < /path/to/private-key.pem
+```
 
 ### ArgoCD (prod)
 

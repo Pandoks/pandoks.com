@@ -165,7 +165,7 @@ usage_sandbox() {
   printf "  %b--ttl%b <dur>\n" "${YELLOW}" "${NORMAL}" >&2
   printf "      Sandbox lifetime (<N><s|m|h>, default: 1h)\n\n" >&2
   printf "  %b--repo%b <name>\n" "${YELLOW}" "${NORMAL}" >&2
-  printf "      Request read-only GitHub access (repeatable, name without owner, dev only).\n\n" >&2
+  printf "      Request read-only GitHub access (repeatable, name without owner, dev only)\n\n" >&2
 
   printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %s sandbox local run -- uname -a\n" "$0" >&2

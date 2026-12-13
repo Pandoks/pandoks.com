@@ -25,7 +25,7 @@ pnpm --filter @pandoks.com/sandbox test
   credentials with `--llm-api-key`, forwards only allowed request headers, caps bodies at `16 MiB`,
   and streams responses. `k3s/overlays/dev/` adds the upstream flags and the Tailscale egress
   Service. On `local`, no upstream is configured and valid requests return `503`.
-- **GitHub tokens (`:8080`)**. `sandbox-github-token` sends the projected ServiceAccount token to
+- **GitHub tokens (`:8080`)**: `sandbox-github-token` sends the projected ServiceAccount token to
   `POST /github/token`. The gateway verifies its `sandbox-gateway` audience and pod binding with
   TokenReview, follows the pod's Sandbox and SandboxClaim owners, and requests a one-hour GitHub App
   token with `contents: read` for the claim's `sandbox.pandoks.com/github-repositories` names.
@@ -35,5 +35,5 @@ pnpm --filter @pandoks.com/sandbox test
 
 All sandboxes share the gateway's 512 tunnel slots and 8 LLM request slots, so if one sandbox holds
 all slots of either kind, others get `503` for those requests until that sandbox is deleted or
-expires. Very large requests from one sandbox can exhaust gateway memory and force a restart,
-dropping every sandbox's connections for a few seconds.
+expires. `/github/token` has no request cap. Very large requests from one sandbox can exhaust
+gateway memory and force a restart, dropping every sandbox's connections for a few seconds.

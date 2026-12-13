@@ -545,6 +545,19 @@ spec:
 			output, err := sandboxExec(sandboxPod, "sh", "-c", githubTokenStatus)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(output).To(Equal("403"))
+
+			const denied = "sandbox claim has no GitHub repositories"
+			_, err = sandboxExec(sandboxPod, "sandbox-github-token")
+			Expect(err).To(MatchError(ContainSubstring(denied)))
+
+			_, err = sandboxExec(sandboxPod, "sh", "-c",
+				`printf 'url=https://github.com\n\n' | GIT_TRACE=1 GIT_TERMINAL_PROMPT=0 git credential fill`)
+			Expect(err).To(MatchError(And(ContainSubstring("sandbox-github-token get"), ContainSubstring(denied))))
+
+			for _, action := range []string{"store", "erase"} {
+				_, err = sandboxExec(sandboxPod, "sandbox-github-token", action)
+				Expect(err).NotTo(HaveOccurred())
+			}
 		})
 
 		It("routes sandbox LLM env URLs to the gateway", func() {
