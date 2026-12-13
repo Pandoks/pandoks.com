@@ -3,7 +3,7 @@
 # PRIVATE_IP_RANGE
 # STAGE_NAME
 # ROLE
-# K3S_TOKEN
+# K3S_TOKEN (for control-plane)
 # K3S_AGENT_TOKEN
 # SERVER_API
 # NODE_IP
@@ -184,7 +184,7 @@ runcmd:
           --etcd-snapshot-retention=5
     else
       curl -sfL https://get.k3s.io | \
-        INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_TOKEN}" sh -s - agent \
+        INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_AGENT_TOKEN}" sh -s - agent \
           --server="${SERVER_API}" \
           --node-ip="${NODE_IP}" \
           --flannel-iface=enp7s0

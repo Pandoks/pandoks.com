@@ -1,5 +1,4 @@
 import * as pulumi from '@pulumi/pulumi';
-import { isDev } from '@pandoks.com/infra/stack';
 
 // NOTE: keyed by name, so `pnpm cluster deploy` and Argo substitute them as `${Name}`.
 export const outputs: Record<string, pulumi.Output<string>> = {};
@@ -48,11 +47,7 @@ export const secrets = {
   },
   hetzner: {
     ApiKey: requireSecret('HetznerApiKey'),
-    K3sToken: requireSecret('HetznerK3sToken'),
-    // NOTE: only dev provisions sandbox nodes; gating avoids requiring a production secret.
-    K3sAgentToken: isDev
-      ? requireSecret('HetznerK3sAgentToken')
-      : config.getSecret('HetznerK3sAgentToken')
+    K3sToken: requireSecret('HetznerK3sToken')
   },
   ovh: {
     ApplicationSecret: requireSecret('OvhApplicationSecret'),

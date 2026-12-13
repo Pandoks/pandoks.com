@@ -23,23 +23,45 @@ write_files:
 
       flush ruleset
 
+      table bridge filter {
+        chain input {
+          type filter hook input priority filter; policy accept;
+
+          meta ibrname "cni0" ether type != { ip, arp } drop comment "Drop IPv6 and non-IPv4/ARP frames from pod bridge to host"
+        }
+
+        chain forward {
+          type filter hook forward priority filter; policy accept;
+
+          meta ibrname "cni0" drop comment "Drop same-bridge pod-to-pod frames (IPv4, IPv6, ARP)"
+        }
+      }
+
       table inet filter {
-        chain sandbox_pod_egress {
+        chain sandbox_pod_pre_dnat {
+          meta nfproto ipv6 drop comment "Drop all IPv6 from pod bridge"
           ct state established,related accept comment "Return traffic"
           ct state invalid drop comment "Invalid packets"
 
-          fib daddr type local drop comment "Block pod traffic to host"
-          tcp dport { 6443, 10250 } drop comment "Block pod traffic to kube API and kubelet"
-          ip daddr { 127.0.0.0/8, 169.254.0.0/16, ${PRIVATE_IP_RANGE} } drop comment "Block pod IPv4 traffic to loopback, metadata/link-local, and private subnet"
-          ip6 daddr { ::1, fe80::/10, fc00::/7 } drop comment "Block pod IPv6 traffic to loopback, metadata/link-local, and private ranges"
+          # NOTE: 10.43.0.0/16 is k3s's default service-cidr and 10.43.0.1 is kubernetes.default.svc.
+          ip daddr 10.43.0.1 drop comment "Block Kubernetes API Service VIP"
+          ip daddr 10.43.0.0/16 accept comment "Allow ClusterIP services"
+          drop comment "Default-drop pod egress"
+        }
+
+        chain sandbox_pod_post_dnat {
+          ct state established,related accept comment "Return traffic"
+          ct state invalid drop comment "Invalid packets"
+
+          fib daddr type local drop comment "Block post-DNAT traffic to host"
+          ip daddr { 127.0.0.0/8, 169.254.0.0/16, ${PRIVATE_IP_RANGE} } drop comment "Block post-DNAT traffic to loopback, link-local/metadata, and private node subnet"
         }
 
         chain prerouting {
-          # NOTE: runs after conntrack (-200) and before kube-proxy dstnat (-100) so NodePort/host DNAT cannot bypass pod egress blocks.
+          # NOTE: runs after conntrack (-200) and before kube-proxy dstnat (-100) to allowlist pod destinations pre-DNAT.
           type filter hook prerouting priority -110; policy accept;
 
-          iifname "cni0" jump sandbox_pod_egress
-          iifname != { "lo", "flannel.1" } ip saddr 10.42.0.0/16 jump sandbox_pod_egress
+          iifname "cni0" jump sandbox_pod_pre_dnat
         }
 
         chain input {
@@ -59,11 +81,10 @@ write_files:
         }
 
         chain forward {
-          # NOTE: re-checks post-DNAT destinations (e.g. kubernetes.default.svc 10.43.0.1 -> control-plane:6443).
+          # NOTE: re-checks post-DNAT destinations (e.g. a ClusterIP backed by a host-network endpoint).
           type filter hook forward priority filter; policy accept;
 
-          iifname "cni0" jump sandbox_pod_egress
-          iifname != { "lo", "flannel.1" } ip saddr 10.42.0.0/16 jump sandbox_pod_egress
+          iifname "cni0" jump sandbox_pod_post_dnat
         }
 
         chain output {
@@ -78,29 +99,31 @@ write_files:
         runtime_type = "io.containerd.runsc.v1"
 
 runcmd:
-  - systemctl enable nftables
-  - nft -f /etc/nftables.conf
   - |
     set -eu
+
+    systemctl enable nftables
+    nft -f /etc/nftables.conf
+
     gvisor_version='release-20261207.4'
     gvisor_sha256='f157f9b3e4d3697e66fa94fec803355471de95640a7588a4657b300a8bd89556'
-    gvisor_tmp=$(mktemp -d)
-    trap 'rm -rf "${gvisor_tmp}"' EXIT
-    curl -fsSL -o "${gvisor_tmp}/gvisor.tar.bz2" \
+    sandbox_tmp=$(mktemp -d)
+    trap 'rm -rf "${sandbox_tmp}"' EXIT
+
+    curl -fsSL -o "${sandbox_tmp}/gvisor.tar.bz2" \
       "https://github.com/gvisor/gvisor/releases/download/${gvisor_version}/gvisor-x86_64.tar.bz2"
-    printf '%s  %s\n' "${gvisor_sha256}" "${gvisor_tmp}/gvisor.tar.bz2" | sha256sum -c -
-    mkdir -p "${gvisor_tmp}/bin"
-    tar -xjf "${gvisor_tmp}/gvisor.tar.bz2" -C "${gvisor_tmp}/bin"
+    printf '%s  %s\n' "${gvisor_sha256}" "${sandbox_tmp}/gvisor.tar.bz2" | sha256sum -c --strict --quiet -
+    mkdir -p "${sandbox_tmp}/bin"
+    tar -xjf "${sandbox_tmp}/gvisor.tar.bz2" -C "${sandbox_tmp}/bin"
     # NOTE: gVisor Sentry re-execs from gvisor-bin/ as an unprivileged user
-    chmod -R a+rX "${gvisor_tmp}/bin"
+    chmod -R a+rX "${sandbox_tmp}/bin"
     rm -rf /usr/local/bin/gvisor-bin
-    mv "${gvisor_tmp}/bin/runsc" "${gvisor_tmp}/bin/containerd-shim-runsc-v1" "${gvisor_tmp}/bin/gvisor-bin" /usr/local/bin/
-  - |
-    set -eu
-    curl -sfL https://get.k3s.io | \
-      INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_AGENT_TOKEN}" sh -s - agent \
-        --server="${SERVER_API}" \
-        --node-ip="${NODE_IP}" \
-        --flannel-iface=enp7s0 \
-        --node-label=role=sandbox \
-        --node-taint=role=sandbox:NoSchedule
+    mv "${sandbox_tmp}/bin/runsc" "${sandbox_tmp}/bin/containerd-shim-runsc-v1" "${sandbox_tmp}/bin/gvisor-bin" /usr/local/bin/
+
+    curl -fsSL -o "${sandbox_tmp}/k3s-install.sh" https://get.k3s.io
+    INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_AGENT_TOKEN}" sh "${sandbox_tmp}/k3s-install.sh" agent \
+      --server="${SERVER_API}" \
+      --node-ip="${NODE_IP}" \
+      --flannel-iface=enp7s0 \
+      --node-label=role=sandbox \
+      --node-taint=role=sandbox:NoSchedule

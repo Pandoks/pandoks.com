@@ -150,10 +150,7 @@ createServers(
 );
 
 // NOTE: only on update, so a preview never deletes devices.
-if (
-  CONTROL_PLANE_NODE_COUNT + WORKER_NODE_COUNT + SANDBOX_NODE_COUNT === 0 &&
-  !pulumi.runtime.isDryRun()
-) {
+if (CONTROL_PLANE_NODE_COUNT + WORKER_NODE_COUNT === 0 && !pulumi.runtime.isDryRun()) {
   const { devices = [] } = await tailscale.getDevices({ namePrefix: `${STAGE_NAME}` });
 
   const kubernetesDevices = devices.filter(
