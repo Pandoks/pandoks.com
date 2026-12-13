@@ -4,6 +4,8 @@ metadata:
   name: cliproxyapi
   namespace: sandbox-system
   annotations:
+    tailscale.com/hostname: ${StageName}-cliproxyapi
+    tailscale.com/tags: tag:k8s,tag:${StageName}
     tailscale.com/tailnet-fqdn: cliproxyapi.tailb2c81d.ts.net
 spec:
   type: ExternalName

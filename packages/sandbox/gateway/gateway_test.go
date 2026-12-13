@@ -38,6 +38,49 @@ func sendRawConnect(t *testing.T, proxyAddr, rawRequest string) (net.Conn, *bufi
 	return conn, reader, resp
 }
 
+func TestLLMProxyDialAddrPreservesTLSSNIAndHost(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+	const upstreamHost = "cliproxyapi.example.com"
+
+	var gotHost, gotSNI string
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		if r.TLS != nil {
+			gotSNI = r.TLS.ServerName
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer tlsSrv.Close()
+
+	handler, err := newLLMProxy("https://"+upstreamHost, tlsSrv.Listener.Addr().String(), "cliproxyapi")
+	if err != nil {
+		t.Fatalf("newLLMProxy: %v", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(tlsSrv.Certificate())
+	handler.reverseProxy.Transport.(*http.Transport).TLSClientConfig = &tls.Config{
+		RootCAs:    pool,
+		MinVersion: tls.VersionTLS12,
+	}
+
+	gateway := httptest.NewServer(handler)
+	defer gateway.Close()
+
+	resp, err := http.Post(gateway.URL+"/v1/messages", "application/json",
+		strings.NewReader(`{"model":"api/claude-haiku-5-5"}`))
+	if err != nil {
+		t.Fatalf("POST via dialAddr: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if gotHost != upstreamHost || gotSNI != upstreamHost {
+		t.Fatalf("got Host=%q SNI=%q, want both %q", gotHost, gotSNI, upstreamHost)
+	}
+}
+
 func TestEgressProxyRejections(t *testing.T) {
 	var resolved atomic.Bool
 	proxy := newEgressProxy(map[string]struct{}{"github.com": {}})
@@ -476,7 +519,7 @@ func TestLLMProxyReplacesCredentialsAndForwardsOnlyAllowedHeaders(t *testing.T) 
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capturedCh <- capturedRequest{
-			path:    r.URL.Path,
+			path:    r.URL.EscapedPath(),
 			query:   r.URL.RawQuery,
 			headers: r.Header.Clone(),
 		}
@@ -493,16 +536,17 @@ func TestLLMProxyReplacesCredentialsAndForwardsOnlyAllowedHeaders(t *testing.T) 
 	defer gateway.Close()
 
 	routes := []struct {
-		path         string
-		rawQuery     string
-		wantQuery    string
-		wantAuth     string
-		wantXAPIKey  string
-		extraAllowed string
+		path        string
+		rawQuery    string
+		wantQuery   string
+		wantAuth    string
+		wantXAPIKey string
+		wantPath    string
 	}{
-		{"/v1/messages", "beta=true&key=leaked&auth_token=leaked", "beta=true", "", "upstream-secret-key", "Anthropic-Version"},
-		{"/v1/chat/completions", "beta=true&key=leaked", "", "Bearer upstream-secret-key", "", "Openai-Beta"},
-		{"/v1/responses", "auth_token=leaked", "", "Bearer upstream-secret-key", "", "Openai-Beta"},
+		{"/v1/messages", "beta=true&key=leaked&auth_token=leaked", "beta=true", "", "upstream-secret-key", "/v1/messages"},
+		{"/v1%2fmessages", "", "", "", "upstream-secret-key", "/v1/messages"},
+		{"/v1/chat/completions", "beta=true&key=leaked", "", "Bearer upstream-secret-key", "", "/v1/chat/completions"},
+		{"/v1/responses", "auth_token=leaked", "", "Bearer upstream-secret-key", "", "/v1/responses"},
 	}
 
 	for _, tc := range routes {
@@ -532,8 +576,8 @@ func TestLLMProxyReplacesCredentialsAndForwardsOnlyAllowedHeaders(t *testing.T) 
 			}
 
 			got := <-capturedCh
-			if got.path != tc.path {
-				t.Fatalf("path = %q, want %q", got.path, tc.path)
+			if got.path != tc.wantPath {
+				t.Fatalf("path = %q, want %q", got.path, tc.wantPath)
 			}
 			if got.query != tc.wantQuery {
 				t.Fatalf("query = %q, want %q", got.query, tc.wantQuery)
@@ -547,8 +591,10 @@ func TestLLMProxyReplacesCredentialsAndForwardsOnlyAllowedHeaders(t *testing.T) 
 			if got.headers.Get("User-Agent") != "sandbox-gateway" {
 				t.Fatalf("User-Agent = %q, want sandbox-gateway", got.headers.Get("User-Agent"))
 			}
-			if got.headers.Get(tc.extraAllowed) == "" {
-				t.Fatalf("expected allowed header %q to be forwarded", tc.extraAllowed)
+			for _, name := range []string{"Content-Type", "Accept", "Anthropic-Version", "Anthropic-Beta", "Openai-Beta"} {
+				if value, want := got.headers.Get(name), req.Header.Get(name); value != want {
+					t.Errorf("%s = %q, want %q", name, value, want)
+				}
 			}
 			if value := got.headers.Get("X-Session-Id"); value != "" {
 				t.Fatalf("non-allowlisted header X-Session-Id was forwarded: %q", value)
@@ -613,47 +659,5 @@ func TestLLMProxyStreamsResponsesWithoutBuffering(t *testing.T) {
 	}
 	if !bytes.Contains(rest, []byte("data: chunk-2\n")) {
 		t.Fatalf("remainder %q missing chunk-2", string(rest))
-	}
-}
-
-func TestLLMProxyDialAddrPreservesTLSSNIAndHost(t *testing.T) {
-	const upstreamHost = "cliproxyapi.example.com"
-
-	var gotHost, gotSNI string
-	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotHost = r.Host
-		if r.TLS != nil {
-			gotSNI = r.TLS.ServerName
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer tlsSrv.Close()
-
-	handler, err := newLLMProxy("https://"+upstreamHost, tlsSrv.Listener.Addr().String(), "cliproxyapi")
-	if err != nil {
-		t.Fatalf("newLLMProxy: %v", err)
-	}
-	pool := x509.NewCertPool()
-	pool.AddCert(tlsSrv.Certificate())
-	handler.reverseProxy.Transport.(*http.Transport).TLSClientConfig = &tls.Config{
-		RootCAs:    pool,
-		MinVersion: tls.VersionTLS12,
-	}
-
-	gateway := httptest.NewServer(handler)
-	defer gateway.Close()
-
-	resp, err := http.Post(gateway.URL+"/v1/messages", "application/json",
-		strings.NewReader(`{"model":"api/claude-haiku-5-5"}`))
-	if err != nil {
-		t.Fatalf("POST via dialAddr: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
-	}
-	if gotHost != upstreamHost || gotSNI != upstreamHost {
-		t.Fatalf("got Host=%q SNI=%q, want both %q", gotHost, gotSNI, upstreamHost)
 	}
 }

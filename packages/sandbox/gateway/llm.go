@@ -62,6 +62,9 @@ func newLLMProxy(upstreamRaw, dialAddr, apiKey string) (*llmProxy, error) {
 	if (upstream.Scheme != "http" && upstream.Scheme != "https") || upstream.Host == "" {
 		return nil, fmt.Errorf("llm upstream %q must be an http or https URL with a host", upstreamRaw)
 	}
+	if dialAddr == "" || apiKey == "" {
+		return nil, errors.New("--llm-upstream requires --llm-dial-addr and --llm-api-key")
+	}
 
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -76,6 +79,8 @@ func newLLMProxy(upstreamRaw, dialAddr, apiKey string) (*llmProxy, error) {
 			routeKind := allowedLLMRoutes[preq.In.URL.Path]
 
 			preq.SetURL(upstream)
+			preq.Out.URL.Path = preq.In.URL.Path
+			preq.Out.URL.RawPath = ""
 			preq.Out.URL.RawQuery = ""
 
 			headers := make(http.Header)
