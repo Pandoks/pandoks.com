@@ -62,16 +62,17 @@ Tailscale for cloud `dev` cluster access) — no Cloudflare, Hetzner, or product
 # 1. Install mise tools & pnpm deps, sign into pandoks-dev SSO, verify Pulumi state (idempotent)
 ./scripts/setup.sh
 
-# 2. Optional — only needed for your own app infra (api.<name>.pandoks.com); local k3d reads dev
-pulumi stack init <name> --no-select \
+# 2. Optional — only needed for your own app infra (api.<personal-stack>.pandoks.com); local k3d reads dev
+pulumi stack init <personal-stack> --no-select \
   --secrets-provider 'awskms://alias/pulumi-nonproduction?region=us-west-1' \
   --copy-config-from dev
-pulumi up --stack <name>
+pulumi up --stack <personal-stack>
 ```
 
 Shared AWS profiles live in `.aws/config` (via `mise`; override `AWS_CONFIG_FILE` in gitignored
-`mise.local.toml`). Personal stacks need no secrets entered or committed (`Pulumi.<name>.yaml` is
-gitignored; `pulumi config refresh --stack <name>` restores it from state).
+`mise.local.toml`). Personal stacks need no secrets entered or committed
+(`Pulumi.<personal-stack>.yaml` is gitignored; `pulumi config refresh --stack <personal-stack>`
+restores it from state).
 
 > [!NOTE]
 > AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh. Always-on or agent machines
@@ -112,11 +113,11 @@ More docs: [scripts/cluster/README.md](./scripts/cluster/README.md) ·
 `infra/` is a Pulumi program (helpers in `packages/infra/`) backed by Cloudflare R2 state
 (`Pulumi.yaml`), with KMS-encrypted secrets pinned per account via `aws:allowedAccountIds`:
 
-| Stack                 | Account & config file                                      | Provisions                                                                                                                                                                           | Deployed by                                                                                                                          |
-| --------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **`production`**      | `pandoks-production`, `Pulumi.production.yaml` (committed) | API (`infra/api.ts`, `api.pandoks.com`), core infra (Hetzner K3s, full EC2 runner stack, R2 backups, GitHub env), Tailscale ACL, Pages, GitHub ruleset/secrets, ArgoCD user, OVH VPS | GitHub Actions on `main` merges touching Pulumi inputs (the `pulumi` filter in `.github/workflows/deploy-infra.yaml`), never by hand |
-| **`dev`**             | `pandoks-dev`, `Pulumi.dev.yaml` (committed)               | API (`api.dev.pandoks.com`), core infra (Hetzner K3s, full EC2 runner stack, R2 backups, `dev` GitHub env), device login, and local `k3d` outputs                                    | Admin: `pulumi up --stack dev`                                                                                                       |
-| **Personal `<name>`** | `pandoks-dev`, `Pulumi.<name>.yaml` (gitignored)           | App infra only (`infra/api.ts`: `<name>-*`, `api.<name>.pandoks.com`); skips everything behind `isCoreStack` (`packages/infra/src/stack.ts`)                                         | Developer: [init](#developer-setup), then `pulumi up --stack <name>`                                                                 |
+| Stack                           | Account & config file                                      | Provisions                                                                                                                                                                           | Deployed by                                                                                                                          |
+| ------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **`production`**                | `pandoks-production`, `Pulumi.production.yaml` (committed) | API (`infra/api.ts`, `api.pandoks.com`), core infra (Hetzner K3s, full EC2 runner stack, R2 backups, GitHub env), Tailscale ACL, Pages, GitHub ruleset/secrets, ArgoCD user, OVH VPS | GitHub Actions on `main` merges touching Pulumi inputs (the `pulumi` filter in `.github/workflows/deploy-infra.yaml`), never by hand |
+| **`dev`**                       | `pandoks-dev`, `Pulumi.dev.yaml` (committed)               | API (`api.dev.pandoks.com`), core infra (Hetzner K3s, full EC2 runner stack, R2 backups, `dev` GitHub env), device login, and local `k3d` outputs                                    | Admin: `pulumi up --stack dev`                                                                                                       |
+| **Personal `<personal-stack>`** | `pandoks-dev`, `Pulumi.<personal-stack>.yaml` (gitignored) | App infra only (`infra/api.ts`: `<personal-stack>-*`, `api.<personal-stack>.pandoks.com`); skips everything behind `isCoreStack` (`packages/infra/src/stack.ts`)                     | Developer: [init](#developer-setup), then `pulumi up --stack <personal-stack>`                                                       |
 
 **Secrets & non-AWS providers:** Admin sets `production`/`dev` secrets via PR; personal stacks copy
 `dev`'s on init (none to enter). Non-AWS providers authenticate via Pulumi secrets, not separate
