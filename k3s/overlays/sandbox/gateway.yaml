@@ -32,6 +32,7 @@ spec:
             - --allow-host=registry.npmjs.org
             - --allow-host=proxy.golang.org
             - --allow-host=sum.golang.org
+            - --allow-host=storage.googleapis.com
             - --allow-host=pypi.org
             - --allow-host=files.pythonhosted.org
           ports:
