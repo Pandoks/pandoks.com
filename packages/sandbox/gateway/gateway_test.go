@@ -153,30 +153,33 @@ func TestEgressProxyRefusesLocalhost(t *testing.T) {
 
 func dialTCPPair(t *testing.T) (net.Conn, net.Conn) {
 	t.Helper()
-	listener, err := listenIPv4("127.0.0.1:0")
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen pair: %v", err)
 	}
 	defer func() { _ = listener.Close() }()
 
-	acceptedCh := make(chan net.Conn, 1)
+	type acceptResult struct {
+		conn net.Conn
+		err  error
+	}
+	acceptedCh := make(chan acceptResult, 1)
 	go func() {
 		conn, err := listener.Accept()
-		if err == nil {
-			acceptedCh <- conn
-		}
+		acceptedCh <- acceptResult{conn, err}
 	}()
 
 	dialed, err := net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatalf("dial pair: %v", err)
 	}
+	t.Cleanup(func() { _ = dialed.Close() })
 	accepted := <-acceptedCh
-	t.Cleanup(func() {
-		_ = dialed.Close()
-		_ = accepted.Close()
-	})
-	return dialed, accepted
+	if accepted.err != nil {
+		t.Fatalf("accept pair: %v", accepted.err)
+	}
+	t.Cleanup(func() { _ = accepted.conn.Close() })
+	return dialed, accepted.conn
 }
 
 func TestTunnelClosesBothSides(t *testing.T) {
@@ -195,7 +198,6 @@ func TestTunnelClosesBothSides(t *testing.T) {
 		}
 		_ = upstreamPeer.Close()
 
-		// Client reads the payload and EOF without closing its own side first.
 		_ = clientPeer.SetReadDeadline(time.Now().Add(2 * time.Second))
 		got, err := io.ReadAll(clientPeer)
 		if err != nil {
@@ -328,13 +330,13 @@ func TestConcurrencyCaps(t *testing.T) {
 				select {
 				case <-entered:
 				case got := <-done:
-					t.Fatalf("holder returned early: %+v", got)
+					t.Fatalf("holder returned early: status %d, error %v", got.status, got.err)
 				case <-time.After(timeout):
 					t.Fatal("timed out waiting for holder")
 				}
 			}
 			if got := request(); got.status != http.StatusServiceUnavailable {
-				t.Fatalf("over cap: %+v, want 503", got)
+				t.Fatalf("over cap: status %d, error %v, want 503", got.status, got.err)
 			}
 
 			select {
@@ -345,13 +347,13 @@ func TestConcurrencyCaps(t *testing.T) {
 			select {
 			case got := <-done:
 				if got.status != tc.wantStatus {
-					t.Fatalf("holder: %+v, want %d", got, tc.wantStatus)
+					t.Fatalf("holder: status %d, error %v, want %d", got.status, got.err, tc.wantStatus)
 				}
 			case <-time.After(timeout):
 				t.Fatal("timed out waiting for holder to finish")
 			}
 			if got := request(); got.status != tc.wantStatus {
-				t.Fatalf("after release: %+v, want %d", got, tc.wantStatus)
+				t.Fatalf("after release: status %d, error %v, want %d", got.status, got.err, tc.wantStatus)
 			}
 		})
 	}
@@ -399,6 +401,8 @@ func TestLLMProxyRouteMethodModelAndBodyValidation(t *testing.T) {
 		{"uppercase initial", http.MethodPost, "/v1/messages", `{"Model":"api/x"}`, http.StatusBadRequest},
 		{"case variant before model", http.MethodPost, "/v1/messages", `{"Model":"other","model":"api/x"}`, http.StatusBadRequest},
 		{"case variant after model", http.MethodPost, "/v1/messages", `{"model":"api/x","MODEL":"other"}`, http.StatusBadRequest},
+		{"escaped duplicate model key", http.MethodPost, "/v1/messages", `{"\u006dodel":"other","model":"api/x"}`, http.StatusBadRequest},
+		{"escaped case variant after model", http.MethodPost, "/v1/messages", `{"model":"api/x","\u004dODEL":"other"}`, http.StatusBadRequest},
 		{"oversized body", http.MethodPost, "/v1/messages", `{"model":"api/claude-haiku-5-5","pad":"` + strings.Repeat("a", llmMaxBodyBytes) + `"}`, http.StatusRequestEntityTooLarge},
 	}
 

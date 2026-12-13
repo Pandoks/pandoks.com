@@ -117,7 +117,6 @@ deploy_wait_for_crds() {
       sandboxwarmpools.extensions.agents.x-k8s.io; do
       wait_for_crd "${deploy_wait_for_crds_crd}" 180
     done
-    wait_for_rollout agent-sandbox-system agent-sandbox-controller 300
     printf "%b  agent-sandbox CRDs established%b\n" "${GREEN}" "${NORMAL}"
   fi
 

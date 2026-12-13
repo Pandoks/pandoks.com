@@ -35,14 +35,13 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
     && claude_sha="$(curl -fsSL "${claude_base}/manifest.json" | jq -er --arg p "${claude_platform}" '.platforms[$p].checksum')" \
     && curl -fsSL -o /usr/local/bin/claude "${claude_base}/${claude_platform}/claude" \
     && printf '%s  /usr/local/bin/claude\n' "${claude_sha}" | sha256sum -c - \
-    && chmod 0755 /usr/local/bin/claude
-
-COPY --from=ghcr.io/pnpm/pnpm:12.16.1@sha256:33081d3d2c96ba582d316cfd630f0f43961d9c60ff919b50edd1835a1462976b /opt/pnpm /opt/pnpm
-
-RUN for bin in pnpm pn pnpx pnx; do ln -s "/opt/pnpm/${bin}" "/usr/local/bin/${bin}"; done \
+    && chmod 0755 /usr/local/bin/claude \
+    && corepack enable pnpm \
     && groupmod -n sandbox node \
     && usermod -l sandbox -d /home/sandbox -m node \
     && install -d -o 1000 -g 1000 /workspace
+
+ENV NODE_USE_ENV_PROXY=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
 USER sandbox
 WORKDIR /workspace

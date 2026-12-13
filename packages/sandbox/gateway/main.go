@@ -39,11 +39,11 @@ func main() {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
 
-	egressListener, err := listenIPv4(egressAddr)
+	egressListener, err := net.Listen("tcp4", egressAddr) // #nosec G102 -- sandbox pods must connect; NetworkPolicy restricts access
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
-	llmListener, err := listenIPv4(llmAddr)
+	llmListener, err := net.Listen("tcp4", llmAddr) // #nosec G102 -- sandbox pods must connect; NetworkPolicy restricts access
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
@@ -59,10 +59,6 @@ func main() {
 		egressListener.Addr(), llmListener.Addr(), len(allowlist), llmUpstream != "")
 
 	log.Fatalf("sandbox-gateway: %v", <-errCh)
-}
-
-func listenIPv4(addr string) (net.Listener, error) {
-	return net.Listen("tcp4", addr)
 }
 
 func newHTTPServer(handler http.Handler) *http.Server {
