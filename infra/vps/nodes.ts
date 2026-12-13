@@ -13,8 +13,8 @@ type ProviderSpec = Hardware & { resources: unknown };
 export type MachineArgs<P extends ProviderSpec> = {
   node: Node<P['machine']>;
   network: P['resources'];
-  renderUserData: (privateInterface: {
-    name: string;
+  renderUserData: (install: {
+    privateInterface: string;
     netplan: pulumi.Input<Record<string, unknown>>;
   }) => pulumi.Output<string>;
   options: pulumi.CustomResourceOptions;
@@ -73,7 +73,7 @@ export function createCluster<P extends ProviderSpec>({
       node,
       network,
       options,
-      renderUserData: (privateInterface) =>
+      renderUserData: ({ privateInterface, netplan }) =>
         pulumi
           .all({
             ...environment,
@@ -88,11 +88,11 @@ export function createCluster<P extends ProviderSpec>({
             SERVERS: node.servers.join(' '),
             NODE_IP: node.privateIp,
             PRIVATE_IP_RANGE: cluster.network.cidr,
-            PRIVATE_INTERFACE: privateInterface.name,
+            PRIVATE_INTERFACE: privateInterface,
             PRIVATE_NETPLAN: pulumi
-              .output(privateInterface.netplan)
-              .apply((netplan) =>
-                Buffer.from(JSON.stringify({ network: { version: 2, ...netplan } })).toString(
+              .output(netplan)
+              .apply((config) =>
+                Buffer.from(JSON.stringify({ network: { version: 2, ...config } })).toString(
                   'base64'
                 )
               ),

@@ -2,7 +2,7 @@ import * as pulumi from '@pulumi/pulumi';
 import * as ovh from '@ovhcloud/pulumi-ovh';
 import type { MachineArgs } from './nodes.ts';
 
-type OvhMachine = { provider: 'ovh'; kind: 'vm'; flavor: string };
+type OvhMachine = { provider: 'ovh'; flavor: string };
 type OvhVrack = {
   provider: 'ovh';
   cidr: string;
@@ -20,7 +20,7 @@ const VM_IMAGE = 'Ubuntu 24.04';
 const VM_PRIVATE_INTERFACE = 'ens4';
 
 export function vm({ flavor }: { flavor: string }): OvhMachine {
-  return { provider: 'ovh', kind: 'vm', flavor };
+  return { provider: 'ovh', flavor };
 }
 
 export function vrack({ cidr, vlan, region }: Omit<OvhVrack, 'provider'>): OvhVrack {
@@ -90,7 +90,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
       networks: [{ autoAssignPublicIp: true }, { networkId, subnetId, ip: node.privateIp }],
       // NOTE: OVHcloud takes user data base64-encoded
       userData: renderUserData({
-        name: VM_PRIVATE_INTERFACE,
+        privateInterface: VM_PRIVATE_INTERFACE,
         netplan: {
           ethernets: {
             [VM_PRIVATE_INTERFACE]: {

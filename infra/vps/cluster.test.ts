@@ -1,23 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planCluster, type Cluster } from './cluster.ts';
+import { planCluster, type Cluster, type Hardware } from './cluster.ts';
 import * as ovh from './ovh.ts';
 
 const SMALL = ovh.vm({ flavor: 'd2-4' });
 const LARGE = ovh.vm({ flavor: 'b2-7' });
 const NETWORK = ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11, region: 'US-EAST-VA-1' });
 
-function plan(cluster: Cluster) {
-  return planCluster({ stage: 'dev', name: 'cluster', cluster });
+function plan(cluster: Omit<Cluster<Hardware>, 'network'> & { network?: Hardware['network'] }) {
+  return planCluster({ stage: 'dev', name: 'cluster', cluster: { network: NETWORK, ...cluster } });
 }
 
-const servers = (nodes: number[]): Cluster['pools'][string] => ({
-  role: 'control-plane',
+const servers = (nodes: number[]) => ({
+  role: 'control-plane' as const,
   machines: [{ machine: SMALL, nodes }]
 });
 
-const workers = (nodes: number[]): Cluster['pools'][string] => ({
-  role: 'worker',
+const workers = (nodes: number[]) => ({
+  role: 'worker' as const,
   machines: [{ machine: SMALL, nodes }]
 });
 
@@ -78,14 +78,12 @@ void test('a node takes its name, address and join list from its number', () => 
 
 void test('pool order, row order and other nodes never change a node', () => {
   const [, before] = plan({
-    network: NETWORK,
     pools: {
       'control-plane': servers([10, 11]),
       worker: workers([20, 22, 21])
     }
   }).filter((node) => node.role === 'worker');
   const [after] = plan({
-    network: NETWORK,
     pools: {
       worker: {
         role: 'worker',
@@ -103,7 +101,6 @@ void test('pool order, row order and other nodes never change a node', () => {
 
 void test('only the node that initialize names starts the cluster', () => {
   const nodes = plan({
-    network: NETWORK,
     initialize: 10,
     pools: {
       'control-plane': servers([10]),
@@ -121,66 +118,48 @@ void test('only the node that initialize names starts the cluster', () => {
 });
 
 const refusals: [string, () => unknown, RegExp][] = [
-  [
-    'a number below 2',
-    () => plan({ network: NETWORK, pools: { server: servers([1]) } }),
-    /from 2 to 99/
-  ],
-  [
-    'a number above 99',
-    () => plan({ network: NETWORK, pools: { server: servers([100]) } }),
-    /from 2 to 99/
-  ],
-  [
-    'a fractional number',
-    () => plan({ network: NETWORK, pools: { server: servers([10.5]) } }),
-    /from 2 to 99/
-  ],
+  ['a number below 2', () => plan({ pools: { server: servers([1]) } }), /from 2 to 99/],
+  ['a number above 99', () => plan({ pools: { server: servers([100]) } }), /from 2 to 99/],
+  ['a fractional number', () => plan({ pools: { server: servers([10.5]) } }), /from 2 to 99/],
   [
     'a number used by two pools',
-    () => plan({ network: NETWORK, pools: { server: servers([10]), worker: workers([10]) } }),
+    () => plan({ pools: { server: servers([10]), worker: workers([10]) } }),
     /10 is used twice/
   ],
   [
     'a name that is not a hostname',
-    () => plan({ network: NETWORK, pools: { control_plane: servers([10]) } }),
+    () => plan({ pools: { control_plane: servers([10]) } }),
     /lowercase words/
   ],
   [
     'workers with no control-plane node',
-    () => plan({ network: NETWORK, pools: { worker: workers([20]) } }),
+    () => plan({ pools: { worker: workers([20]) } }),
     /no control-plane node/
   ],
   [
     'initialize on an empty cluster',
-    () => plan({ network: NETWORK, initialize: 10, pools: { server: servers([]) } }),
+    () => plan({ initialize: 10, pools: { server: servers([]) } }),
     /only control-plane node/
   ],
   [
     'initialize naming a node that does not exist',
-    () => plan({ network: NETWORK, initialize: 11, pools: { server: servers([10]) } }),
+    () => plan({ initialize: 11, pools: { server: servers([10]) } }),
     /only control-plane node/
   ],
   [
     'initialize naming a worker',
-    () =>
-      plan({
-        network: NETWORK,
-        initialize: 20,
-        pools: { server: servers([10]), worker: workers([20]) }
-      }),
+    () => plan({ initialize: 20, pools: { server: servers([10]), worker: workers([20]) } }),
     /only control-plane node/
   ],
   [
     'initialize beside a second control-plane node',
-    () => plan({ network: NETWORK, initialize: 10, pools: { server: servers([10, 11]) } }),
+    () => plan({ initialize: 10, pools: { server: servers([10, 11]) } }),
     /only control-plane node/
   ],
   [
     'a machine from another provider than the network',
     () =>
       plan({
-        network: NETWORK,
         pools: {
           server: {
             role: 'control-plane',

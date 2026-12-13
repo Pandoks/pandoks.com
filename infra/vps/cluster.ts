@@ -5,7 +5,7 @@ export type Hardware = {
 
 type Role = 'control-plane' | 'worker';
 
-export type Cluster<P extends Hardware = Hardware> = {
+export type Cluster<P extends Hardware> = {
   network: P['network'];
   initialize?: number;
   pools: Record<

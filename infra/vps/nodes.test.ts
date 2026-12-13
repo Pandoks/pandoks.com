@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import * as pulumi from '@pulumi/pulumi';
@@ -69,7 +66,6 @@ const ENVIRONMENT = {
   S3_SECRET_KEY: 'secret-key'
 };
 
-const PROVIDERS: Providers<ovh.Ovh> = { ovh };
 const SMALL = ovh.vm({ flavor: 'd2-4' });
 const LARGE = ovh.vm({ flavor: 'b2-7' });
 
@@ -114,7 +110,7 @@ function deployOvh(
         stage: 'dev',
         name,
         cluster,
-        providers: PROVIDERS,
+        providers: { ovh },
         k3sToken: 'stage-token',
         environment: ENVIRONMENT
       });
@@ -281,44 +277,42 @@ void test('a second cluster gets its own network, addresses, token, snapshots an
 
 function installK3s(registration: Registration, { answering = '', silentPings = 0 } = {}) {
   const script = userData(registration);
-  const directory = mkdtempSync(join(tmpdir(), 'k3s-install-'));
-  try {
-    const stubs = {
-      curl: `for argument in "$@"; do url="$argument"; done
-case "$url" in
-  https://get.k3s.io) echo 'echo "$K3S_TOKEN" "$@" > "${directory}/k3s-arguments"' ;;
-  */ping)
-    echo "$url" >> "${directory}/pings"
-    [ "$(wc -l < "${directory}/pings")" -gt ${silentPings} ] || exit 7
-    case " ${answering} " in *" $url "*) ;; *) exit 7 ;; esac ;;
-esac`,
-      kubectl: '',
-      sleep: `echo >> "${directory}/sleeps"
-[ "$(wc -l < "${directory}/sleeps")" -lt 3 ] || exit 42`
-    };
-    for (const [command, body] of Object.entries(stubs)) {
-      writeFileSync(join(directory, command), `#!/bin/sh\n${body}\n`);
-      chmodSync(join(directory, command), 0o755);
-    }
-
-    execFileSync(
-      'sh',
-      ['-c', script.slice(script.lastIndexOf('\n  - |\n') + 7).replace(/^ {4}/gm, '')],
-      { env: { PATH: `${directory}:/usr/bin:/bin` } }
-    );
-    const [token, ...k3sArguments] = readFileSync(join(directory, 'k3s-arguments'), 'utf8')
-      .trimEnd()
-      .split(' ');
-    return {
-      token,
-      k3sArguments,
-      pings: readFileSync(join(directory, 'pings'), { encoding: 'utf8', flag: 'a+' })
-        .trim()
-        .split('\n')
-    };
-  } finally {
-    rmSync(directory, { recursive: true });
-  }
+  const k3sScript = script.slice(script.lastIndexOf('\n  - |\n') + 7).replace(/^ {4}/gm, '');
+  const prelude = `
+ping_count=0
+sleep_count=0
+curl() {
+  for argument in "$@"; do url="$argument"; done
+  case "$url" in
+    https://get.k3s.io) printf '%s\\n' 'printf "ARGS:%s\\n" "$K3S_TOKEN $*"' ;;
+    */ping)
+      ping_count=$((ping_count + 1))
+      printf 'PING:%s\\n' "$url"
+      [ "$ping_count" -gt ${silentPings} ] || return 7
+      case " ${answering} " in *" $url "*) ;; *) return 7 ;; esac ;;
+  esac
+}
+kubectl() { :; }
+sleep() {
+  sleep_count=$((sleep_count + 1))
+  [ "$sleep_count" -lt 3 ] || exit 42
+}
+`;
+  const lines = execFileSync('sh', ['-c', `${prelude}\n${k3sScript}`], {
+    encoding: 'utf8',
+    env: { PATH: '/usr/bin:/bin' }
+  })
+    .trimEnd()
+    .split('\n');
+  const [token, ...k3sArguments] = lines
+    .find((line) => line.startsWith('ARGS:'))!
+    .slice(5)
+    .split(' ');
+  return {
+    token,
+    k3sArguments,
+    pings: lines.filter((line) => line.startsWith('PING:')).map((line) => line.slice(5))
+  };
 }
 
 void test('cloud-init rejects a missing template variable', () => {
@@ -403,7 +397,7 @@ void test('a provider outside this repository gets its nodes through the same cl
             network,
             size: node.machine.size,
             address: node.privateIp,
-            userData: renderUserData({ name: 'eth1', netplan: {} })
+            userData: renderUserData({ privateInterface: 'eth1', netplan: {} })
           },
           options
         );

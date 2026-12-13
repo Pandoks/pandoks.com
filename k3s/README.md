@@ -60,8 +60,8 @@ pnpm local:build && pnpm local:push
 
 ## Cloud Clusters
 
-Pulumi provisions the dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/vps.ts`, and
-`infra/vps/cloud-config.yaml` installs k3s and Tailscale on them. A cluster with no nodes creates no
+Pulumi provisions dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/vps.ts`;
+`infra/vps/cloud-config.yaml` installs k3s and Tailscale. A cluster with no nodes creates no
 resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
 `dev-cluster-control-plane-12` (hostname, Kubernetes node, Tailscale device) at `10.0.1.12`.
 
@@ -75,10 +75,10 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
 - **Add a pool:** add a key under `pools` with its `role`, `machines` (rows of
   `{ machine, nodes }`), and optional `labels` and `taints`, which apply when a node first
   registers.
-- **Add a cluster:** add a key in `CLUSTERS` with `network: ovh.vrack({ cidr, vlan, region })`. All
-  nodes share one region. Give each cluster its own VLAN and `/16` outside the k3s ranges (`10.42`
-  and `10.43`). It gets its own join token, etcd snapshots (`kubernetes/<cluster>/etcd`), and API
-  proxy (`<stage>-<cluster>`).
+- **Add a cluster:** add a key in `CLUSTERS` with `network: ovh.vrack({ cidr, vlan, region })`. A
+  cluster's nodes share one region. Give each cluster its own VLAN and `/16` outside the k3s ranges
+  (`10.42` and `10.43`). It gets its own join token, etcd snapshots (`kubernetes/<cluster>/etcd`),
+  and API proxy (`<stage>-<cluster>`).
 - **Add a provider:** follow `infra/vps/ovh.ts` for the machine and network constructors,
   `createNetwork`, and `createMachine`. In `infra/vps/vps.ts`, add its type to the `Provider` union
   and its module to `PROVIDERS`. Register the explicit Pulumi provider in `infra/providers.ts`, add
