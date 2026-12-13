@@ -23,9 +23,9 @@ k3s/
     monitoring/              # HAProxy Grafana dashboards
   overlays/                  # deploy <env> (includes base + bootstrap/<env>)
     local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
-    sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, gateway, template, warm pool
+    sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, template, warm pool
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
-    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, CLIProxyAPI egress Service)
+    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
 ```
 
@@ -80,9 +80,10 @@ kubectl --context <tailscale-context> get pods
 ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Neither `sandbox`
-nor `sandbox-system` carries a GHCR pull secret. Make both `ghcr.io/pandoks/sandbox` and
-`ghcr.io/pandoks/sandbox-gateway` public once in GitHub Packages settings before deploying `dev`.
+For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Make
+`ghcr.io/pandoks/sandbox` public in GitHub Packages settings right after its first publish on
+`main`. `maintenance.yaml` pulls every package anonymously, the sandbox e2e suite defaults to
+`ghcr.io/pandoks/sandbox:latest` without an image flag, and dev pulls it without a pull secret.
 
 ### ArgoCD (prod)
 
