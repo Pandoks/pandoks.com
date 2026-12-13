@@ -151,8 +151,9 @@ usage_sandbox() {
   printf "      shell), delete the sandbox on any outcome, and exit with the\n" >&2
   printf "      command's exit code.\n\n" >&2
 
-  printf "  exec and run forward stdin and allocate a TTY when stdin and stdout\n" >&2
-  printf "  are terminals. With no command, both require a TTY and open /bin/bash.\n\n" >&2
+  printf "  exec and run always forward stdin. They allocate a TTY only when both\n" >&2
+  printf "  stdin and stdout are terminals. With no command, both require a TTY and\n" >&2
+  printf "  open /bin/bash.\n\n" >&2
 
   printf "  %blist%b\n" "${GREEN}" "${NORMAL}" >&2
   printf "      List active sandbox claims (name, ready state, created, expiry).\n\n" >&2

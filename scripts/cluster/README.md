@@ -99,9 +99,12 @@ pnpm cluster sandbox <local|dev> <subcommand> [options] [args...]
 | ------- | --------------- | ---------------------------------------- |
 | `--ttl` | `create`, `run` | Lifetime (`<N><s\|m\|h>`, default `1h`). |
 
-`exec` and `run` forward stdin and allocate a TTY when stdin and stdout are both terminals.
-Otherwise stdout and stderr stay separate. With no command, both require a terminal and open
-`/bin/bash`.
+`exec` and `run` always forward stdin. They allocate a TTY only when stdin and stdout are both
+terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal and
+open `/bin/bash`.
+
+An interrupt within about 1 ms of a step finishing can leave a waiting `kubectl` or a sandbox that
+is deleted when its `--ttl` expires.
 
 ### One-Shot Example
 
