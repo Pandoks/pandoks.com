@@ -4,8 +4,8 @@ WORKDIR /src
 COPY packages/sandbox/gateway/go.mod ./
 COPY packages/sandbox/gateway/*.go ./
 
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+ARG TARGETOS
+ARG TARGETARCH
 ENV GOOS=${TARGETOS} GOARCH=${TARGETARCH} CGO_ENABLED=0
 
 RUN go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/sandbox-gateway .

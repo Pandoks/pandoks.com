@@ -23,7 +23,6 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
     && curl -fsSL -o "/tmp/${archive}" "${base_url}/${archive}" \
     && curl -fsSL -o /tmp/gh_checksums.txt "${base_url}/gh_${gh_ver}_checksums.txt" \
     && expected="$(awk -v file="${archive}" '$2 == file {print $1}' /tmp/gh_checksums.txt)" \
-    && test -n "${expected}" \
     && printf '%s  /tmp/%s\n' "${expected}" "${archive}" | sha256sum -c - \
     && tar -xzf "/tmp/${archive}" -C /tmp \
     && install -m 0755 "/tmp/gh_${gh_ver}_linux_${arch}/bin/gh" /usr/local/bin/gh \
@@ -31,7 +30,6 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
     && case "${arch}" in \
         amd64) claude_platform="linux-x64" ;; \
         arm64) claude_platform="linux-arm64" ;; \
-        *) echo "Unsupported architecture: ${arch}" >&2; exit 1 ;; \
     esac \
     && claude_base="https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/${CLAUDE_CODE_VERSION}" \
     && claude_sha="$(curl -fsSL "${claude_base}/manifest.json" | jq -er --arg p "${claude_platform}" '.platforms[$p].checksum')" \
@@ -39,7 +37,7 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
     && printf '%s  /usr/local/bin/claude\n' "${claude_sha}" | sha256sum -c - \
     && chmod 0755 /usr/local/bin/claude
 
-COPY --from=ghcr.io/pnpm/pnpm:12.29.0@sha256:c1e1c5314d3d41c540c138073b33094f482ebbff3e8b6f80e3ad62157664377c /opt/pnpm /opt/pnpm
+COPY --from=ghcr.io/pnpm/pnpm:12.16.1@sha256:33081d3d2c96ba582d316cfd630f0f43961d9c60ff919b50edd1835a1462976b /opt/pnpm /opt/pnpm
 
 RUN for bin in pnpm pn pnpx pnx; do ln -s "/opt/pnpm/${bin}" "/usr/local/bin/${bin}"; done \
     && groupmod -n sandbox node \

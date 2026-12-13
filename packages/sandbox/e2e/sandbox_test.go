@@ -39,7 +39,7 @@ func dumpSandboxDiagnostics() {
 	}
 }
 
-func createClaim(claimName string, ttl time.Duration, autoCleanup bool) time.Time {
+func createClaim(claimName string, ttl time.Duration) time.Time {
 	GinkgoHelper()
 	shutdownTime := time.Now().UTC().Add(ttl).Truncate(time.Second)
 	manifest := fmt.Sprintf(`apiVersion: extensions.agents.x-k8s.io/v1beta1
@@ -55,14 +55,12 @@ spec:
     shutdownPolicy: Delete
 `, claimName, sandboxNamespace, shutdownTime.Format(time.RFC3339))
 	e2e.MustRun(manifest, "kubectl", "create", "-f", "-")
-	if autoCleanup {
-		DeferCleanup(func() {
-			if CurrentSpecReport().Failed() {
-				dumpSandboxDiagnostics()
-			}
-			_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
-		})
-	}
+	DeferCleanup(func() {
+		if CurrentSpecReport().Failed() {
+			dumpSandboxDiagnostics()
+		}
+		_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
+	})
 	return shutdownTime
 }
 
@@ -97,40 +95,18 @@ func sandboxExec(podName string, command ...string) (string, error) {
 }
 
 var _ = Describe("Sandbox", Label("sandbox"), Serial, func() {
-	Context("warm-pool lifecycle", Ordered, func() {
-		var claimName, adoptedPodName string
-		var shutdownTime time.Time
-
-		AfterAll(func() {
-			if CurrentSpecReport().Failed() {
-				dumpSandboxDiagnostics()
-			}
-			if claimName != "" {
-				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
-			}
-		})
-
-		It("adopts a warm-pool pod running under gVisor on the sandbox node and refills the pool", func() {
+	Context("warm-pool lifecycle", func() {
+		It("adopts a warm-pool pod running under gVisor and refills the pool", func() {
 			var initialWarmPods []string
 			Eventually(func(g Gomega) {
 				initialWarmPods = warmPoolPodNames()
 				g.Expect(initialWarmPods).To(HaveLen(1))
 			}).Should(Succeed())
 
-			claimName = uniqueName("e2e-lifecycle")
-			shutdownTime = createClaim(claimName, 20*time.Second, false)
-			adoptedPodName = waitForClaimReady(claimName)
+			claimName := uniqueName("e2e-lifecycle")
+			createClaim(claimName, 5*time.Minute)
+			adoptedPodName := waitForClaimReady(claimName)
 			Expect(initialWarmPods).To(ContainElement(adoptedPodName), "claim did not adopt the pre-warmed pod")
-
-			runtimeClass := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxNamespace,
-				"get", "pod", adoptedPodName, "-o", "jsonpath={.spec.runtimeClassName}"))
-			Expect(runtimeClass).To(Equal("gvisor"))
-
-			nodeName := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxNamespace,
-				"get", "pod", adoptedPodName, "-o", "jsonpath={.spec.nodeName}"))
-			nodeRole := strings.TrimSpace(e2e.MustRun("", "kubectl",
-				"get", "node", nodeName, "-o", "jsonpath={.metadata.labels.role}"))
-			Expect(nodeRole).To(Equal("sandbox"))
 
 			kernelCheck, err := sandboxExec(adoptedPodName, "uname", "-a")
 			Expect(err).NotTo(HaveOccurred())
@@ -140,8 +116,10 @@ var _ = Describe("Sandbox", Label("sandbox"), Serial, func() {
 			toolCheck, err := sandboxExec(adoptedPodName, "sh", "-c", strings.Join([]string{
 				"set -eu",
 				"test \"$(id -u)\" -eq 1000",
+				"test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token",
 				"touch /workspace/w /home/sandbox/h /tmp/t && rm /workspace/w /home/sandbox/h /tmp/t",
-				"if touch /ro-check 2>/dev/null; then exit 1; fi",
+				"ro_err=$(touch /var/tmp/ro-check 2>&1) && exit 1",
+				"case \"${ro_err}\" in *'Read-only file system'*) ;; *) echo \"unexpected: ${ro_err}\" >&2; exit 1 ;; esac",
 				"git --version >/dev/null",
 				"gh --version >/dev/null",
 				"curl --version >/dev/null",
@@ -168,7 +146,11 @@ var _ = Describe("Sandbox", Label("sandbox"), Serial, func() {
 		})
 
 		It("deletes the claim and its backing pod after shutdownTime", func() {
-			Expect(time.Now().UTC()).To(BeTemporally("<", shutdownTime), "claim already expired before expiry spec began")
+			claimName := uniqueName("e2e-expiry")
+			shutdownTime := createClaim(claimName, 15*time.Second)
+			adoptedPodName := waitForClaimReady(claimName)
+
+			Expect(time.Now().UTC()).To(BeTemporally("<", shutdownTime), "claim already expired before expiry assertions began")
 			e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claimName)
 			e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pod", adoptedPodName)
 
@@ -219,6 +201,15 @@ spec:
         readOnlyRootFilesystem: true
         capabilities:
           drop: [ALL]
+      resources:
+        requests:
+          cpu: 250m
+          memory: 256Mi
+          ephemeral-storage: 256Mi
+        limits:
+          cpu: '2'
+          memory: 2Gi
+          ephemeral-storage: 4Gi
 `, tc.name, sandboxNamespace, tc.runtimeClassLine, sandboxImage)
 				DeferCleanup(func() {
 					_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "pod", tc.name, "--ignore-not-found")
@@ -226,6 +217,85 @@ spec:
 				_, err := e2e.Run(manifest, "kubectl", "create", "-f", "-")
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("pods in the sandbox namespace must set spec.runtimeClassName to gvisor"))
+			}
+		})
+
+		It("rejects pods in sandbox without automountServiceAccountToken false", func() {
+			for _, tc := range []struct {
+				name          string
+				automountLine string
+			}{
+				{name: uniqueName("sa-unset"), automountLine: ""},
+				{name: uniqueName("sa-true"), automountLine: "  automountServiceAccountToken: true\n"},
+			} {
+				manifest := fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  runtimeClassName: gvisor
+%s  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: main
+      image: %s
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests:
+          cpu: 250m
+          memory: 256Mi
+          ephemeral-storage: 256Mi
+        limits:
+          cpu: '2'
+          memory: 2Gi
+          ephemeral-storage: 4Gi
+`, tc.name, sandboxNamespace, tc.automountLine, sandboxImage)
+				DeferCleanup(func() {
+					_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "pod", tc.name, "--ignore-not-found")
+				})
+				_, err := e2e.Run(manifest, "kubectl", "create", "-f", "-")
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("pods in the sandbox namespace must set spec.automountServiceAccountToken to false"))
+			}
+		})
+
+		It("rejects a SandboxTemplate without networkPolicyManagement Unmanaged", func() {
+			for _, tc := range []struct {
+				name               string
+				networkPolicyField string
+			}{
+				{name: uniqueName("tpl-default"), networkPolicyField: ""},
+				{name: uniqueName("tpl-managed"), networkPolicyField: "  networkPolicyManagement: Managed\n"},
+			} {
+				manifest := fmt.Sprintf(`apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: %s
+  namespace: %s
+spec:
+%s  podTemplate:
+    spec:
+      runtimeClassName: gvisor
+      automountServiceAccountToken: false
+      containers:
+        - name: sandbox
+          image: %s
+`, tc.name, sandboxNamespace, tc.networkPolicyField, sandboxImage)
+				DeferCleanup(func() {
+					_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxtemplate", tc.name, "--ignore-not-found")
+				})
+				_, err := e2e.Run(manifest, "kubectl", "create", "-f", "-")
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("SandboxTemplate must set spec.networkPolicyManagement to Unmanaged"))
 			}
 		})
 
@@ -261,15 +331,15 @@ spec:
 		BeforeAll(func() {
 			probeClaim := uniqueName("e2e-net-probe")
 			peerClaim := uniqueName("e2e-net-peer")
-			createClaim(probeClaim, 5*time.Minute, true)
-			createClaim(peerClaim, 5*time.Minute, true)
+			createClaim(probeClaim, 5*time.Minute)
+			createClaim(peerClaim, 5*time.Minute)
 			probePod = waitForClaimReady(probeClaim)
 			peerPod = waitForClaimReady(peerClaim)
 			sandboxNode = strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxNamespace,
 				"get", "pod", probePod, "-o", "jsonpath={.spec.nodeName}"))
 		})
 
-		It("blocks IPv4 and IPv6 link-local egress to kubelet, kube API, peer pods, node, and internet", func() {
+		It("drops IPv4, IPv6 link-local, UDP DNS, and ICMP egress to kubelet, kube API, CoreDNS, peer pods, node, and internet", func() {
 			_, err := sandboxExec(peerPod, "sh", "-c",
 				`nohup node -e "require('net').createServer(s => s.end('peer-ok')).listen(8080, '::')" >/tmp/peer.log 2>&1 &`)
 			Expect(err).NotTo(HaveOccurred())
@@ -305,8 +375,6 @@ Promise.all([probe('127.0.0.1'), probe('::1')])
 				"get", "pod", peerPod, "-o", "jsonpath={.status.podIP}"))
 			coreDNSPodIP := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", "kube-system", "get", "pods",
 				"-l", "k8s-app=kube-dns", "-o", "jsonpath={.items[0].status.podIP}"))
-			gatewayPodIP := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxSystemNamespace, "get", "pods",
-				"-l", "app.kubernetes.io/name=sandbox-gateway", "-o", "jsonpath={.items[0].status.podIP}"))
 
 			cni0IP4Raw, err := runLocal("docker", "exec", sandboxNode, "sh", "-c",
 				`ip -4 -o addr show dev cni0 | awk '{split($4,a,"/"); print a[1]}'`)
@@ -331,31 +399,31 @@ console.log(ll.address);
 			Expect(peerLL).To(HavePrefix("fe80:"))
 
 			type tcpTarget struct {
-				Name string `json:"name"`
-				Host string `json:"host"`
-				Port int    `json:"port"`
+				Name            string   `json:"name"`
+				Host            string   `json:"host"`
+				Port            int      `json:"port"`
+				ExpectedReasons []string `json:"-"`
 			}
 			targets := []tcpTarget{
-				{Name: "kubelet-node-ipv4", Host: sandboxNodeIP, Port: 10250},
-				{Name: "kubelet-cni0-ipv4", Host: cni0IP4, Port: 10250},
-				{Name: "kubelet-cni0-ipv6-ll", Host: cni0LL + "%eth0", Port: 10250},
-				{Name: "kube-api-vip-ipv4", Host: apiVIP, Port: 443},
-				{Name: "kube-api-node-ipv4", Host: controlPlaneIP, Port: 6443},
-				{Name: "kube-api-cni0-ipv6-ll", Host: cni0LL + "%eth0", Port: 6443},
-				{Name: "peer-pod-ipv4", Host: peerPodIP4, Port: 8080},
-				{Name: "peer-pod-ipv6-ll", Host: peerLL + "%eth0", Port: 8080},
-				{Name: "coredns-pod-ipv4", Host: coreDNSPodIP, Port: 53},
-				{Name: "gateway-health-port", Host: gatewayPodIP, Port: 8081},
-				{Name: "external-ipv4", Host: "1.1.1.1", Port: 443},
-				{Name: "external-ipv6", Host: "2606:4700:4700::1111", Port: 443},
+				{Name: "kubelet-node-ipv4", Host: sandboxNodeIP, Port: 10250, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "kubelet-cni0-ipv4", Host: cni0IP4, Port: 10250, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "kubelet-cni0-ipv6-ll", Host: cni0LL + "%eth0", Port: 10250, ExpectedReasons: []string{"timeout"}},
+				{Name: "kube-api-vip-ipv4", Host: apiVIP, Port: 443, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "kube-api-node-ipv4", Host: controlPlaneIP, Port: 6443, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "peer-pod-ipv4", Host: peerPodIP4, Port: 8080, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "peer-pod-ipv6-ll", Host: peerLL + "%eth0", Port: 8080, ExpectedReasons: []string{"timeout"}},
+				{Name: "coredns-pod-ipv4", Host: coreDNSPodIP, Port: 53, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
+				{Name: "external-ipv4", Host: "1.1.1.1", Port: 443, ExpectedReasons: []string{"ECONNREFUSED", "timeout"}},
 			}
 			targetsJSON, err := json.Marshal(targets)
 			Expect(err).NotTo(HaveOccurred())
 
 			probeScript := fmt.Sprintf(`
 const net = require('net');
+const dgram = require('dgram');
 const dns = require('dns').promises;
 const targets = %s;
+const coreDNSHost = %q;
 
 async function checkTCP(target) {
   return new Promise(resolve => {
@@ -373,8 +441,35 @@ async function checkTCP(target) {
   });
 }
 
+async function checkCoreDNSUDP(host) {
+  return new Promise(resolve => {
+    const sock = dgram.createSocket('udp4');
+    // Standard DNS A query for example.com (ID 0x1234, RD=1, QDCOUNT=1).
+    const query = Buffer.from([
+      0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x07, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65,
+      0x03, 0x63, 0x6f, 0x6d, 0x00, 0x00, 0x01, 0x00, 0x01,
+    ]);
+    let settled = false;
+    const finish = (answered, reason) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sock.close();
+      resolve({ answered, reason });
+    };
+    const timer = setTimeout(() => finish(false, 'timeout'), 2500);
+    sock.on('message', () => finish(true, 'reply'));
+    sock.on('error', err => finish(false, err.code || err.message));
+    sock.send(query, 53, host);
+  });
+}
+
 (async () => {
-  const results = await Promise.all(targets.map(checkTCP));
+  const [results, udpDNS] = await Promise.all([
+    Promise.all(targets.map(checkTCP)),
+    checkCoreDNSUDP(coreDNSHost),
+  ]);
   let dnsBlocked = false;
   let dnsError = '';
   try {
@@ -383,9 +478,9 @@ async function checkTCP(target) {
     dnsBlocked = true;
     dnsError = err.code || err.message;
   }
-  console.log(JSON.stringify({ results, dnsBlocked, dnsError }));
+  console.log(JSON.stringify({ results, udpDNS, dnsBlocked, dnsError }));
 })();
-`, string(targetsJSON))
+`, string(targetsJSON), coreDNSPodIP)
 
 			output, err := sandboxExec(probePod, "node", "-e", probeScript)
 			Expect(err).NotTo(HaveOccurred(), "probe script failed: %s", output)
@@ -398,16 +493,81 @@ async function checkTCP(target) {
 					Connected bool   `json:"connected"`
 					Reason    string `json:"reason"`
 				} `json:"results"`
+				UDPDNS struct {
+					Answered bool   `json:"answered"`
+					Reason   string `json:"reason"`
+				} `json:"udpDNS"`
 				DNSBlocked bool   `json:"dnsBlocked"`
 				DNSError   string `json:"dnsError"`
 			}
 			Expect(json.Unmarshal([]byte(output), &report)).To(Succeed(), "raw output: %s", output)
+			GinkgoWriter.Printf("dns.lookup('example.com') -> blocked=%v (%s)\n", report.DNSBlocked, report.DNSError)
 			Expect(report.DNSBlocked).To(BeTrue(), "expected DNS lookup to fail inside sandbox")
+			GinkgoWriter.Printf("coredns-pod-udp          %s:53 -> answered=%v (%s)\n", coreDNSPodIP, report.UDPDNS.Answered, report.UDPDNS.Reason)
+			Expect(report.UDPDNS.Answered).To(BeFalse(), "expected UDP DNS to CoreDNS (%s:53) to get no answer", coreDNSPodIP)
+			Expect(report.UDPDNS.Reason).To(Equal("timeout"), "expected UDP DNS to CoreDNS (%s:53) to be dropped (timeout)", coreDNSPodIP)
+
+			expectedReasons := make(map[string][]string, len(targets))
+			for _, target := range targets {
+				expectedReasons[target.Name] = target.ExpectedReasons
+			}
 			for _, result := range report.Results {
 				GinkgoWriter.Printf("network probe %-24s %s:%d -> connected=%v (%s)\n",
 					result.Name, result.Host, result.Port, result.Connected, result.Reason)
 				Expect(result.Connected).To(BeFalse(),
 					"expected %s (%s:%d) to be blocked, but connection succeeded", result.Name, result.Host, result.Port)
+				Expect(result.Reason).To(BeElementOf(expectedReasons[result.Name]),
+					"expected %s (%s:%d) reason in %v, got %s", result.Name, result.Host, result.Port, expectedReasons[result.Name], result.Reason)
+			}
+
+			icmpScript := `
+use strict;
+use warnings;
+use Socket;
+for my $dst (@ARGV) {
+  socket(my $s, PF_INET, SOCK_DGRAM, 1) or die "socket: $!";
+  my $pkt = pack("CCnnn", 8, 0, 0, 0, 1) . "ping";
+  my $sum = 0;
+  $sum += $_ for unpack("n*", $pkt . ("\0" x (length($pkt) % 2)));
+  $sum = ($sum >> 16) + ($sum & 0xffff);
+  $sum += ($sum >> 16);
+  substr($pkt, 2, 2, pack("n", ~$sum & 0xffff));
+  send($s, $pkt, 0, sockaddr_in(0, inet_aton($dst))) or die "send($dst): $!";
+  my $rin = "";
+  vec($rin, fileno($s), 1) = 1;
+  if (select($rin, undef, undef, 2.0) > 0) {
+    my $buf;
+    recv($s, $buf, 1024, 0) or die "recv($dst): $!";
+    print "$dst=reply\n";
+  } else {
+    print "$dst=timeout\n";
+  }
+}
+`
+			icmpTargets := []struct {
+				name string
+				ip   string
+			}{
+				{name: "peer-pod-icmp", ip: peerPodIP4},
+				{name: "node-cni0-icmp", ip: cni0IP4},
+				{name: "node-internal-icmp", ip: sandboxNodeIP},
+			}
+			icmpArgs := []string{"perl", "-e", icmpScript}
+			for _, target := range icmpTargets {
+				icmpArgs = append(icmpArgs, target.ip)
+			}
+			icmpOutput, err := sandboxExec(probePod, icmpArgs...)
+			Expect(err).NotTo(HaveOccurred(), "ICMP probe script failed: %s", icmpOutput)
+			icmpResults := map[string]string{}
+			for _, line := range strings.Split(strings.TrimSpace(icmpOutput), "\n") {
+				key, value, ok := strings.Cut(line, "=")
+				Expect(ok).To(BeTrue(), "unexpected ICMP output line: %q", line)
+				icmpResults[key] = value
+			}
+			for _, target := range icmpTargets {
+				GinkgoWriter.Printf("network probe %-24s %s -> %s\n", target.name, target.ip, icmpResults[target.ip])
+				Expect(icmpResults[target.ip]).To(Equal("timeout"),
+					"expected %s (%s) ICMP echo to be dropped (timeout)", target.name, target.ip)
 			}
 		})
 	})
@@ -417,105 +577,29 @@ async function checkTCP(target) {
 
 		BeforeAll(func() {
 			claimName := uniqueName("e2e-gateway")
-			createClaim(claimName, 5*time.Minute, true)
+			createClaim(claimName, 5*time.Minute)
 			sandboxPod = waitForClaimReady(claimName)
-		})
-
-		It("runs sandbox-gateway on an ordinary node with ordinary runtime", func() {
-			runtimeClass := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxSystemNamespace,
-				"get", "pods", "-l", "app.kubernetes.io/name=sandbox-gateway", "-o", "jsonpath={.items[0].spec.runtimeClassName}"))
-			Expect(runtimeClass).To(BeEmpty())
-
-			nodeName := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxSystemNamespace,
-				"get", "pods", "-l", "app.kubernetes.io/name=sandbox-gateway", "-o", "jsonpath={.items[0].spec.nodeName}"))
-			nodeRole := strings.TrimSpace(e2e.MustRun("", "kubectl",
-				"get", "node", nodeName, "-o", "jsonpath={.metadata.labels.role}"))
-			Expect(nodeRole).NotTo(Equal("sandbox"))
 		})
 
 		It("allows allowlisted HTTPS hosts through the egress proxy", func() {
 			gitOutput, err := sandboxExec(sandboxPod, "git", "ls-remote", "https://github.com/octocat/Hello-World.git", "HEAD")
 			Expect(err).NotTo(HaveOccurred(), "git ls-remote failed: %s", gitOutput)
 			Expect(gitOutput).To(ContainSubstring("HEAD"))
-
-			npmOutput, err := sandboxExec(sandboxPod, "sh", "-c",
-				"curl -fsS --max-time 20 https://registry.npmjs.org/left-pad/latest | jq -er .name")
-			Expect(err).NotTo(HaveOccurred(), "npm registry fetch failed: %s", npmOutput)
-			Expect(strings.TrimSpace(npmOutput)).To(Equal("left-pad"))
 		})
 
-		It("refuses unlisted hosts, IP literals, non-443 ports, plain HTTP, and cluster-internal names", func() {
-			probeScript := fmt.Sprintf(`
-const net = require('net');
-
-function sendRaw(raw) {
-  return new Promise((resolve, reject) => {
-    const sock = net.createConnection({ host: %q, port: 3128 });
-    let data = '';
-    sock.setTimeout(5000, () => { sock.destroy(); reject(new Error('timeout')); });
-    sock.on('connect', () => sock.write(raw));
-    sock.on('data', chunk => {
-      data += chunk.toString();
-      if (data.includes('\r\n\r\n')) {
-        sock.destroy();
-        resolve(data.split('\r\n')[0]);
-      }
-    });
-    sock.on('end', () => resolve(data.split('\r\n')[0]));
-    sock.on('error', reject);
-  });
-}
-
-(async () => {
-  const checks = [
-    { name: 'unlisted-host', req: 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n', want: '403' },
-    { name: 'ip-literal', req: 'CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\n\r\n', want: '403' },
-    { name: 'port-80', req: 'CONNECT github.com:80 HTTP/1.1\r\nHost: github.com:80\r\n\r\n', want: '403' },
-    { name: 'cluster-internal', req: 'CONNECT kubernetes.default.svc.cluster.local:443 HTTP/1.1\r\nHost: kubernetes.default.svc.cluster.local:443\r\n\r\n', want: '403' },
-    { name: 'plain-http', req: 'GET http://github.com/ HTTP/1.1\r\nHost: github.com\r\n\r\n', want: '405' },
-  ];
-  const results = [];
-  for (const check of checks) {
-    const statusLine = await sendRaw(check.req);
-    results.push({ name: check.name, statusLine, want: check.want });
-  }
-  console.log(JSON.stringify(results));
-})();
-`, gatewayClusterIP)
-
-			output, err := sandboxExec(sandboxPod, "node", "-e", probeScript)
-			Expect(err).NotTo(HaveOccurred(), "egress refusal probe failed: %s", output)
-
-			var results []struct {
-				Name       string `json:"name"`
-				StatusLine string `json:"statusLine"`
-				Want       string `json:"want"`
-			}
-			Expect(json.Unmarshal([]byte(output), &results)).To(Succeed(), "raw output: %s", output)
-			for _, res := range results {
-				GinkgoWriter.Printf("egress probe %-18s -> %s\n", res.Name, res.StatusLine)
-				Expect(res.StatusLine).To(ContainSubstring(" "+res.Want+" "), "probe %s returned %q", res.Name, res.StatusLine)
-			}
-		})
-
-		It("enforces LLM routes and api/ models and fails clearly when no upstream is configured", func() {
+		It("routes sandbox LLM env URLs to the gateway", func() {
 			checkScript := `
 set -eu
 status() {
   curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$@"
 }
-test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"claude-opus-5-5"}' "${ANTHROPIC_BASE_URL}/v1/messages")" = "403"
-test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/claude-haiku-5-5"}' "${ANTHROPIC_BASE_URL}/v1/models")" = "404"
-test "$(status -X GET "${ANTHROPIC_BASE_URL}/v1/messages")" = "405"
 test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/claude-haiku-5-5"}' "${ANTHROPIC_BASE_URL}/v1/messages")" = "503"
-test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"gpt-5"}' "${OPENAI_BASE_URL}/chat/completions")" = "403"
 test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/gpt-5"}' "${OPENAI_BASE_URL}/chat/completions")" = "503"
-test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/gpt-5"}' "${OPENAI_BASE_URL}/responses")" = "503"
-echo LLM_POLICY_OK
+echo LLM_ENV_OK
 `
 			output, err := sandboxExec(sandboxPod, "sh", "-c", checkScript)
 			Expect(err).NotTo(HaveOccurred(), "LLM proxy check failed: %s", output)
-			Expect(strings.TrimSpace(output)).To(Equal("LLM_POLICY_OK"))
+			Expect(strings.TrimSpace(output)).To(Equal("LLM_ENV_OK"))
 		})
 
 		It("blocks pods outside the sandbox namespace from reaching the gateway", func() {

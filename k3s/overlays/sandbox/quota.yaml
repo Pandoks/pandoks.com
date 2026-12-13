@@ -8,8 +8,10 @@ spec:
     pods: '8'
     requests.cpu: '2'
     requests.memory: 2Gi
+    requests.ephemeral-storage: 2Gi
     limits.cpu: '16'
     limits.memory: 16Gi
+    limits.ephemeral-storage: 32Gi
 ---
 apiVersion: v1
 kind: LimitRange
@@ -19,15 +21,7 @@ metadata:
 spec:
   limits:
     - type: Container
-      defaultRequest:
-        cpu: 250m
-        memory: 256Mi
-      default:
-        cpu: '2'
-        memory: 2Gi
-      min:
-        cpu: 50m
-        memory: 64Mi
       max:
         cpu: '2'
         memory: 2Gi
+        ephemeral-storage: 4Gi

@@ -113,8 +113,6 @@ deploy_wait_for_crds() {
   else
     echo "Waiting for agent-sandbox CRDs..."
     for deploy_wait_for_crds_crd in \
-      sandboxes.agents.x-k8s.io \
-      sandboxclaims.extensions.agents.x-k8s.io \
       sandboxtemplates.extensions.agents.x-k8s.io \
       sandboxwarmpools.extensions.agents.x-k8s.io; do
       wait_for_crd "${deploy_wait_for_crds_crd}" 180

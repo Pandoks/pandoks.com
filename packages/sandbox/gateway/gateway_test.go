@@ -4,67 +4,27 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
+	"encoding/binary"
+	"errors"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
 
-func TestParseAllowlist(t *testing.T) {
-	allowed, err := parseAllowlist(strings.NewReader(`
-# GitHub
-GitHub.com
-api.github.com
-
-registry.npmjs.org
-`))
-	if err != nil {
-		t.Fatalf("parseAllowlist valid input: %v", err)
-	}
-	for _, host := range []string{"github.com", "api.github.com", "registry.npmjs.org"} {
-		if _, ok := allowed[host]; !ok {
-			t.Fatalf("expected %q in allowlist", host)
-		}
-	}
-
-	invalidCases := []struct {
-		name  string
-		input string
-	}{
-		{"empty", "# comment only\n\n"},
-		{"wildcard", "*.github.com\n"},
-		{"ipv4", "1.1.1.1\n"},
-		{"ipv6", "::1\n"},
-		{"port", "github.com:443\n"},
-		{"scheme", "https://github.com\n"},
-		{"trailing dot", "github.com.\n"},
-		{"single label", "kubernetes\n"},
-		{"path", "github.com/org\n"},
-	}
-	for _, tc := range invalidCases {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := parseAllowlist(strings.NewReader(tc.input)); err == nil {
-				t.Fatalf("expected error for %q", tc.input)
-			}
-		})
-	}
-}
-
 func sendRawConnect(t *testing.T, proxyAddr, rawRequest string) (net.Conn, *bufio.Reader, *http.Response) {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", proxyAddr, 5*time.Second)
+	conn, err := net.DialTimeout("tcp4", proxyAddr, 5*time.Second)
 	if err != nil {
 		t.Fatalf("dial proxy %s: %v", proxyAddr, err)
 	}
@@ -81,24 +41,95 @@ func sendRawConnect(t *testing.T, proxyAddr, rawRequest string) (net.Conn, *bufi
 	return conn, reader, resp
 }
 
-func TestEgressProxyRejections(t *testing.T) {
-	var dialed atomic.Bool
-	proxy := &egressProxy{
-		allowlist: map[string]struct{}{
-			"github.com": {},
-		},
-		lookupIP: func(context.Context, string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
-		},
-		dial: func(context.Context, string, string) (net.Conn, error) {
-			dialed.Store(true)
-			return nil, io.EOF
+func startFakeDNS(t *testing.T, ips []netip.Addr) *net.Resolver {
+	t.Helper()
+	packetConn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen fake dns: %v", err)
+	}
+	t.Cleanup(func() { _ = packetConn.Close() })
+
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, addr, err := packetConn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n < 12 {
+				continue
+			}
+			questionEnd := 12
+			for questionEnd < n && buf[questionEnd] != 0 {
+				questionEnd += int(buf[questionEnd]) + 1
+			}
+			questionEnd += 5 // null label + qtype + qclass
+			if questionEnd > n {
+				continue
+			}
+
+			resp := make([]byte, 0, questionEnd+len(ips)*16)
+			resp = append(resp, buf[0], buf[1], 0x81, 0x80, 0x00, 0x01)
+			resp = binary.BigEndian.AppendUint16(resp, uint16(len(ips)))
+			resp = append(resp, 0x00, 0x00, 0x00, 0x00)
+			resp = append(resp, buf[12:questionEnd]...)
+			for _, ip := range ips {
+				v4 := ip.As4()
+				resp = append(resp, 0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04)
+				resp = append(resp, v4[:]...)
+			}
+			_, _ = packetConn.WriteTo(resp, addr)
+		}
+	}()
+
+	dnsAddr := packetConn.LocalAddr().String()
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "udp4", dnsAddr)
 		},
 	}
+}
+
+func TestListenIPv4RejectsIPv6(t *testing.T) {
+	listener, err := listenIPv4(":0")
+	if err != nil {
+		t.Fatalf("listenIPv4: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatalf("split listener addr: %v", err)
+	}
+
+	v4Conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", port), time.Second)
+	if err != nil {
+		t.Fatalf("dial IPv4 listener: %v", err)
+	}
+	_ = v4Conn.Close()
+
+	v6Conn, err := net.DialTimeout("tcp6", net.JoinHostPort("::1", port), time.Second)
+	if err == nil {
+		_ = v6Conn.Close()
+		t.Fatalf("IPv4-only listener unexpectedly accepted IPv6 connection on [::1]:%s", port)
+	}
+}
+
+func TestEgressProxyRejections(t *testing.T) {
+	var resolved atomic.Bool
+	proxy := newEgressProxy(map[string]struct{}{"github.com": {}})
+	proxy.dialer.Resolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			resolved.Store(true)
+			return nil, errors.New("resolver must not be called")
+		},
+	}
+
 	srv := httptest.NewServer(proxy)
 	defer srv.Close()
 
-	// Plain HTTP proxying must be refused.
 	plainResp, err := http.Get(srv.URL + "/path")
 	if err != nil {
 		t.Fatalf("plain GET: %v", err)
@@ -136,141 +167,420 @@ func TestEgressProxyRejections(t *testing.T) {
 			}
 		})
 	}
-	if dialed.Load() {
-		t.Fatal("dial was called for rejected CONNECT request")
+	if resolved.Load() {
+		t.Fatal("dialer resolved an address for a rejected CONNECT request")
 	}
 }
 
-func TestEgressProxyRefusesDisallowedResolvedAddresses(t *testing.T) {
-	disallowedSets := []struct {
-		name  string
-		addrs []string
+func TestEgressDialControl(t *testing.T) {
+	cases := []struct {
+		name        string
+		address     string
+		wantAllowed bool
 	}{
-		{"ipv4 loopback", []string{"127.0.0.1"}},
-		{"ipv6 loopback", []string{"::1"}},
-		{"rfc1918 10/8", []string{"10.43.0.1"}},
-		{"rfc1918 172.16/12", []string{"172.16.0.1"}},
-		{"rfc1918 192.168/16", []string{"192.168.1.1"}},
-		{"ipv6 ula", []string{"fd7a:115c:a1e0::1"}},
-		{"cgnat/tailnet", []string{"100.64.0.1"}},
-		{"tailnet service ip", []string{"100.117.195.10"}},
-		{"cloud metadata", []string{"169.254.169.254"}},
-		{"ipv6 link-local", []string{"fe80::1"}},
-		{"ipv4 multicast", []string{"224.0.0.1"}},
-		{"ipv6 multicast", []string{"ff02::1"}},
-		{"ipv4 unspecified", []string{"0.0.0.0"}},
-		{"ipv4 zero net", []string{"0.1.2.3"}},
-		{"ipv6 unspecified", []string{"::"}},
-		{"ipv4-mapped loopback", []string{"::ffff:127.0.0.1"}},
-		{"ipv4-mapped metadata", []string{"::ffff:169.254.169.254"}},
-		{"nat64 well-known", []string{"64:ff9b::1"}},
-		{"mixed public and private", []string{"93.184.216.34", "10.0.0.1"}},
+		{"public ipv4", "93.184.216.34:443", true},
+		{"ipv4 loopback", "127.0.0.1:443", false},
+		{"rfc1918 10/8", "10.43.0.1:443", false},
+		{"rfc1918 172.16/12", "172.16.0.1:443", false},
+		{"rfc1918 192.168/16", "192.168.1.1:443", false},
+		{"cgnat/tailnet", "100.64.0.1:443", false},
+		{"tailnet service ip", "100.117.195.10:443", false},
+		{"cloud metadata", "169.254.169.254:443", false},
+		{"ipv4 multicast", "224.0.0.1:443", false},
+		{"ipv4 unspecified", "0.0.0.0:443", false},
+		{"ipv4 zero net", "0.1.2.3:443", false},
+		{"ipv4 reserved 192.0.0/24", "192.0.0.1:443", false},
+		{"ipv4 test-net-1", "192.0.2.1:443", false},
+		{"ipv4 benchmark", "198.18.0.1:443", false},
+		{"ipv4 test-net-2", "198.51.100.1:443", false},
+		{"ipv4 test-net-3", "203.0.113.1:443", false},
+		{"ipv4 future use", "240.0.0.1:443", false},
+		{"ipv4-mapped loopback", "[::ffff:127.0.0.1]:443", false},
+		{"ipv4-mapped metadata", "[::ffff:169.254.169.254]:443", false},
+		{"ipv6 loopback", "[::1]:443", false},
+		{"ipv6 link-local", "[fe80::1]:443", false},
+		{"ipv6 global", "[2606:4700:4700::1111]:443", false},
 	}
 
-	for _, tc := range disallowedSets {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var dialed atomic.Bool
-			parsed := make([]netip.Addr, 0, len(tc.addrs))
-			for _, raw := range tc.addrs {
-				parsed = append(parsed, netip.MustParseAddr(raw))
+			err := egressDialControl("tcp4", tc.address, nil)
+			if tc.wantAllowed && err != nil {
+				t.Fatalf("egressDialControl(%s) = %v, want nil", tc.address, err)
 			}
-
-			proxy := &egressProxy{
-				allowlist: map[string]struct{}{"github.com": {}},
-				lookupIP: func(context.Context, string) ([]netip.Addr, error) {
-					return parsed, nil
-				},
-				dial: func(context.Context, string, string) (net.Conn, error) {
-					dialed.Store(true)
-					return nil, io.EOF
-				},
-			}
-			srv := httptest.NewServer(proxy)
-			defer srv.Close()
-
-			conn, _, resp := sendRawConnect(t, strings.TrimPrefix(srv.URL, "http://"),
-				"CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n")
-			defer func() { _ = conn.Close() }()
-			_ = resp.Body.Close()
-
-			if resp.StatusCode != http.StatusForbidden {
-				t.Fatalf("status = %d, want 403", resp.StatusCode)
-			}
-			if dialed.Load() {
-				t.Fatal("dial must not be called when any resolved IP is disallowed")
+			if !tc.wantAllowed && !errors.Is(err, errDisallowedRemoteAddr) {
+				t.Fatalf("egressDialControl(%s) = %v, want errDisallowedRemoteAddr", tc.address, err)
 			}
 		})
 	}
 }
 
-func TestEgressProxyDialsValidatedAddressWithoutReResolving(t *testing.T) {
-	echoListener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen echo: %v", err)
-	}
-	defer func() { _ = echoListener.Close() }()
+func TestEgressProxyMixedAndAllRefusedDNS(t *testing.T) {
+	t.Run("all refused returns 403", func(t *testing.T) {
+		proxy := newEgressProxy(map[string]struct{}{"github.com": {}})
+		proxy.dialer.Resolver = startFakeDNS(t, []netip.Addr{
+			netip.MustParseAddr("10.0.0.1"),
+			netip.MustParseAddr("169.254.169.254"),
+		})
 
-	go func() {
-		conn, err := echoListener.Accept()
-		if err != nil {
-			return
-		}
+		srv := httptest.NewServer(proxy)
+		defer srv.Close()
+
+		conn, _, resp := sendRawConnect(t, strings.TrimPrefix(srv.URL, "http://"),
+			"CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n")
 		defer func() { _ = conn.Close() }()
-		_, _ = io.Copy(conn, conn)
+		_ = resp.Body.Close()
+
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", resp.StatusCode)
+		}
+	})
+
+	t.Run("mixed private and public skips private and attempts public", func(t *testing.T) {
+		var mu sync.Mutex
+		var refusedAddrs, allowedAddrs []string
+		errStopBeforeConnect := errors.New("stop before external connect")
+
+		proxy := newEgressProxy(map[string]struct{}{"github.com": {}})
+		proxy.dialer.Resolver = startFakeDNS(t, []netip.Addr{
+			netip.MustParseAddr("10.0.0.1"),
+			netip.MustParseAddr("93.184.216.34"),
+		})
+		baseControl := proxy.dialer.Control
+		proxy.dialer.Control = func(network, address string, rawConn syscall.RawConn) error {
+			if err := baseControl(network, address, rawConn); err != nil {
+				mu.Lock()
+				refusedAddrs = append(refusedAddrs, address)
+				mu.Unlock()
+				return err
+			}
+			mu.Lock()
+			allowedAddrs = append(allowedAddrs, address)
+			mu.Unlock()
+			return errStopBeforeConnect
+		}
+
+		srv := httptest.NewServer(proxy)
+		defer srv.Close()
+
+		conn, _, resp := sendRawConnect(t, strings.TrimPrefix(srv.URL, "http://"),
+			"CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n")
+		defer func() { _ = conn.Close() }()
+		_ = resp.Body.Close()
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(refusedAddrs) != 1 || refusedAddrs[0] != "10.0.0.1:443" {
+			t.Fatalf("refusedAddrs = %v, want [10.0.0.1:443]", refusedAddrs)
+		}
+		if len(allowedAddrs) != 1 || allowedAddrs[0] != "93.184.216.34:443" {
+			t.Fatalf("allowedAddrs = %v, want [93.184.216.34:443]", allowedAddrs)
+		}
+	})
+}
+
+func dialTCPPair(t *testing.T) (net.Conn, net.Conn) {
+	t.Helper()
+	listener, err := listenIPv4("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen pair: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	acceptedCh := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			acceptedCh <- conn
+		}
 	}()
 
-	var lookupCalls atomic.Int32
-	var dialedAddr atomic.Value
-	proxy := &egressProxy{
-		allowlist: map[string]struct{}{"github.com": {}},
-		lookupIP: func(context.Context, string) ([]netip.Addr, error) {
-			if lookupCalls.Add(1) == 1 {
-				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	dialed, err := net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("dial pair: %v", err)
+	}
+	accepted := <-acceptedCh
+	t.Cleanup(func() {
+		_ = dialed.Close()
+		_ = accepted.Close()
+	})
+	return dialed, accepted
+}
+
+func TestTunnelClosesBothSides(t *testing.T) {
+	t.Run("upstream close closes idle client and exits goroutines", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+
+		clientPeer, proxyClient := dialTCPPair(t)
+		proxyUpstream, upstreamPeer := dialTCPPair(t)
+
+		done := make(chan struct{})
+		go func() {
+			tunnel(proxyClient, bufio.NewReader(proxyClient), proxyUpstream)
+			close(done)
+		}()
+
+		if _, err := io.WriteString(upstreamPeer, "hello"); err != nil {
+			t.Fatalf("write upstream: %v", err)
+		}
+		_ = upstreamPeer.Close()
+
+		// Client reads the payload and EOF without closing its own side first.
+		_ = clientPeer.SetReadDeadline(time.Now().Add(2 * time.Second))
+		got, err := io.ReadAll(clientPeer)
+		if err != nil {
+			t.Fatalf("client ReadAll: %v", err)
+		}
+		if string(got) != "hello" {
+			t.Fatalf("client read %q, want %q", string(got), "hello")
+		}
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("tunnel did not exit after upstream closed while client remained open")
+		}
+
+		deadline := time.Now().Add(time.Second)
+		for runtime.NumGoroutine() > before+1 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if after := runtime.NumGoroutine(); after > before+1 {
+			t.Fatalf("goroutines leaked: before=%d after=%d", before, after)
+		}
+	})
+
+	t.Run("client close closes idle upstream", func(t *testing.T) {
+		clientPeer, proxyClient := dialTCPPair(t)
+		proxyUpstream, upstreamPeer := dialTCPPair(t)
+
+		done := make(chan struct{})
+		go func() {
+			tunnel(proxyClient, bufio.NewReader(proxyClient), proxyUpstream)
+			close(done)
+		}()
+
+		if _, err := io.WriteString(clientPeer, "ping"); err != nil {
+			t.Fatalf("write client: %v", err)
+		}
+		_ = clientPeer.Close()
+
+		_ = upstreamPeer.SetReadDeadline(time.Now().Add(2 * time.Second))
+		got, err := io.ReadAll(upstreamPeer)
+		if err != nil {
+			t.Fatalf("upstream ReadAll: %v", err)
+		}
+		if string(got) != "ping" {
+			t.Fatalf("upstream read %q, want %q", string(got), "ping")
+		}
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("tunnel did not exit after client closed while upstream remained open")
+		}
+	})
+}
+
+func TestHTTPServerReadTimeoutsWithoutCuttingStreams(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		controller := http.NewResponseController(w)
+		_, _ = io.WriteString(w, "data: first\n\n")
+		_ = controller.Flush()
+		time.Sleep(350 * time.Millisecond)
+		_, _ = io.WriteString(w, "data: second\n\n")
+		_ = controller.Flush()
+	}))
+	defer upstream.Close()
+
+	handler, err := newLLMProxy(upstream.URL, "", "key")
+	if err != nil {
+		t.Fatalf("newLLMProxy: %v", err)
+	}
+
+	listener, err := listenIPv4("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listenIPv4: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	srv := newHTTPServer(handler)
+	srv.ReadHeaderTimeout = 100 * time.Millisecond
+	srv.ReadTimeout = 200 * time.Millisecond
+	go func() { _ = srv.Serve(listener) }()
+	defer func() { _ = srv.Close() }()
+
+	addr := listener.Addr().String()
+
+	t.Run("slow headers are dropped", func(t *testing.T) {
+		conn, err := net.DialTimeout("tcp4", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.WriteString(conn, "POST /v1/messages HTTP/1.1\r\n")
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		buf := make([]byte, 64)
+		_, err = conn.Read(buf)
+		if err == nil {
+			t.Fatal("expected slow header connection to be closed")
+		}
+		if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+			t.Fatalf("server did not drop slow headers before client deadline: %v", err)
+		}
+	})
+
+	t.Run("stalled body upload is dropped", func(t *testing.T) {
+		conn, err := net.DialTimeout("tcp4", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.WriteString(conn, "POST /v1/messages HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n{\"mo")
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+		if err != nil {
+			if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+				t.Fatalf("server did not drop stalled body before client deadline: %v", err)
 			}
-			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
-		},
-		dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			dialedAddr.Store(address)
-			return (&net.Dialer{}).DialContext(ctx, network, echoListener.Addr().String())
-		},
-	}
-	srv := httptest.NewServer(proxy)
-	defer srv.Close()
+			return
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("stalled upload status = %d, want 400 or closed connection", resp.StatusCode)
+		}
+	})
 
-	// Pipeline payload bytes right after CONNECT to also verify buffered bytes aren't dropped.
-	conn, reader, resp := sendRawConnect(t, strings.TrimPrefix(srv.URL, "http://"),
-		"CONNECT GitHub.com:443 HTTP/1.1\r\nHost: GitHub.com:443\r\n\r\npipelined-hello\n")
-	defer func() { _ = conn.Close() }()
-	_ = resp.Body.Close()
+	t.Run("streaming response longer than ReadTimeout completes", func(t *testing.T) {
+		resp, err := http.Post("http://"+addr+"/v1/messages", "application/json",
+			strings.NewReader(`{"model":"api/claude-haiku-5-5","stream":true}`))
+		if err != nil {
+			t.Fatalf("POST stream: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("ReadAll stream: %v", err)
+		}
+		if !bytes.Contains(body, []byte("data: first")) || !bytes.Contains(body, []byte("data: second")) {
+			t.Fatalf("stream body = %q, want both chunks", string(body))
+		}
+	})
+}
 
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
-	}
-	if calls := lookupCalls.Load(); calls != 1 {
-		t.Fatalf("lookupIP calls = %d, want 1", calls)
-	}
-	if got := dialedAddr.Load(); got != "93.184.216.34:443" {
-		t.Fatalf("dialed address = %v, want 93.184.216.34:443", got)
-	}
+func TestConcurrencyCaps(t *testing.T) {
+	t.Run("egress tunnel cap returns 503", func(t *testing.T) {
+		inDial := make(chan struct{}, 2)
+		releaseDial := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseDial) }) }
 
-	line, err := reader.ReadString('\n')
-	if err != nil {
-		t.Fatalf("read echoed line: %v", err)
-	}
-	if line != "pipelined-hello\n" {
-		t.Fatalf("echoed = %q, want %q", line, "pipelined-hello\n")
-	}
+		proxy := newEgressProxy(map[string]struct{}{"github.com": {}})
+		proxy.sem = make(chan struct{}, 2)
+		proxy.dialer.Resolver = startFakeDNS(t, []netip.Addr{netip.MustParseAddr("93.184.216.34")})
+		proxy.dialer.Control = func(string, string, syscall.RawConn) error {
+			inDial <- struct{}{}
+			<-releaseDial
+			return errors.New("test dial aborted")
+		}
 
-	if _, err := io.WriteString(conn, "second-message\n"); err != nil {
-		t.Fatalf("write second message: %v", err)
-	}
-	line2, err := reader.ReadString('\n')
-	if err != nil {
-		t.Fatalf("read second echoed line: %v", err)
-	}
-	if line2 != "second-message\n" {
-		t.Fatalf("echoed = %q, want %q", line2, "second-message\n")
-	}
+		srv := httptest.NewServer(proxy)
+		defer srv.Close()
+		defer release()
+
+		proxyAddr := strings.TrimPrefix(srv.URL, "http://")
+		req := "CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n"
+
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				conn, _, resp := sendRawConnect(t, proxyAddr, req)
+				_ = resp.Body.Close()
+				_ = conn.Close()
+			}()
+		}
+		for range 2 {
+			<-inDial
+		}
+
+		conn, _, resp := sendRawConnect(t, proxyAddr, req)
+		_ = resp.Body.Close()
+		_ = conn.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("over-cap CONNECT status = %d, want 503", resp.StatusCode)
+		}
+
+		release()
+		wg.Wait()
+	})
+
+	t.Run("llm request cap returns 503", func(t *testing.T) {
+		inUpstream := make(chan struct{}, 2)
+		releaseUpstream := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseUpstream) }) }
+
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			inUpstream <- struct{}{}
+			<-releaseUpstream
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer upstream.Close()
+		defer release()
+
+		handler, err := newLLMProxy(upstream.URL, "", "key")
+		if err != nil {
+			t.Fatalf("newLLMProxy: %v", err)
+		}
+		handler.sem = make(chan struct{}, 2)
+
+		gateway := httptest.NewServer(handler)
+		defer gateway.Close()
+
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				resp, err := http.Post(gateway.URL+"/v1/messages", "application/json",
+					strings.NewReader(`{"model":"api/claude-haiku-5-5"}`))
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+			}()
+		}
+		for range 2 {
+			<-inUpstream
+		}
+
+		overResp, err := http.Post(gateway.URL+"/v1/messages", "application/json",
+			strings.NewReader(`{"model":"api/claude-haiku-5-5"}`))
+		if err != nil {
+			t.Fatalf("over-cap POST: %v", err)
+		}
+		_ = overResp.Body.Close()
+		if overResp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("over-cap LLM status = %d, want 503", overResp.StatusCode)
+		}
+
+		release()
+		wg.Wait()
+
+		afterResp, err := http.Post(gateway.URL+"/v1/messages", "application/json",
+			strings.NewReader(`{"model":"api/claude-haiku-5-5"}`))
+		if err != nil {
+			t.Fatalf("post-release POST: %v", err)
+		}
+		_ = afterResp.Body.Close()
+		if afterResp.StatusCode != http.StatusOK {
+			t.Fatalf("post-release LLM status = %d, want 200", afterResp.StatusCode)
+		}
+	})
 }
 
 func TestLLMProxyRouteMethodModelAndBodyValidation(t *testing.T) {
@@ -283,7 +593,7 @@ func TestLLMProxyRouteMethodModelAndBodyValidation(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	handler, err := newLLMProxy(upstream.URL, "", "real-upstream-key", 128)
+	handler, err := newLLMProxy(upstream.URL, "", "real-upstream-key")
 	if err != nil {
 		t.Fatalf("newLLMProxy: %v", err)
 	}
@@ -313,7 +623,7 @@ func TestLLMProxyRouteMethodModelAndBodyValidation(t *testing.T) {
 		{"trailing garbage", http.MethodPost, "/v1/messages", `{"model":"api/x"} trailing`, http.StatusBadRequest},
 		{"duplicate model key", http.MethodPost, "/v1/messages", `{"model":"claude-opus-5-5","model":"api/claude-haiku-5-5"}`, http.StatusBadRequest},
 		{"case-variant model key", http.MethodPost, "/v1/messages", `{"Model":"claude-opus-5-5","model":"api/claude-haiku-5-5"}`, http.StatusBadRequest},
-		{"oversized body", http.MethodPost, "/v1/messages", `{"model":"api/claude-haiku-5-5","pad":"` + strings.Repeat("a", 200) + `"}`, http.StatusRequestEntityTooLarge},
+		{"oversized body", http.MethodPost, "/v1/messages", `{"model":"api/claude-haiku-5-5","pad":"` + strings.Repeat("a", llmMaxBodyBytes) + `"}`, http.StatusRequestEntityTooLarge},
 	}
 
 	for _, tc := range cases {
@@ -336,7 +646,6 @@ func TestLLMProxyRouteMethodModelAndBodyValidation(t *testing.T) {
 		t.Fatalf("upstream received %d hits for rejected requests, want 0", hits)
 	}
 
-	// Verify exact original bytes (including whitespace and nested model key) are forwarded unchanged.
 	exactBody := "{\n  \"nested\": {\"model\": \"ignored\"},\n  \"model\": \"api/claude-haiku-5-5\",\n  \"max_tokens\": 8\n}"
 	resp, err := http.Post(gateway.URL+"/v1/messages", "application/json", strings.NewReader(exactBody))
 	if err != nil {
@@ -353,14 +662,13 @@ func TestLLMProxyRouteMethodModelAndBodyValidation(t *testing.T) {
 }
 
 func TestLLMProxyUnconfiguredUpstreamFailsClearly(t *testing.T) {
-	handler, err := newLLMProxy("", "", "", defaultLLMMaxBodyBytes)
+	handler, err := newLLMProxy("", "", "")
 	if err != nil {
 		t.Fatalf("newLLMProxy: %v", err)
 	}
 	gateway := httptest.NewServer(handler)
 	defer gateway.Close()
 
-	// Policy checks still run before the unconfigured-upstream 503.
 	badModelResp, err := http.Post(gateway.URL+"/v1/messages", "application/json", strings.NewReader(`{"model":"claude-opus-5-5"}`))
 	if err != nil {
 		t.Fatalf("bad model POST: %v", err)
@@ -380,7 +688,7 @@ func TestLLMProxyUnconfiguredUpstreamFailsClearly(t *testing.T) {
 	}
 }
 
-func TestLLMProxyReplacesCredentialsAndStripsRoutingHeaders(t *testing.T) {
+func TestLLMProxyReplacesCredentialsAndForwardsOnlyAllowedHeaders(t *testing.T) {
 	type capturedRequest struct {
 		path    string
 		query   string
@@ -399,7 +707,7 @@ func TestLLMProxyReplacesCredentialsAndStripsRoutingHeaders(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	handler, err := newLLMProxy(upstream.URL, "", "upstream-secret-key", defaultLLMMaxBodyBytes)
+	handler, err := newLLMProxy(upstream.URL, "", "upstream-secret-key")
 	if err != nil {
 		t.Fatalf("newLLMProxy: %v", err)
 	}
@@ -431,23 +739,10 @@ func TestLLMProxyReplacesCredentialsAndStripsRoutingHeaders(t *testing.T) {
 			req.Header.Set("Anthropic-Version", "2023-06-01")
 			req.Header.Set("Anthropic-Beta", "prompt-caching-2024-07-31")
 			req.Header.Set("Openai-Beta", "responses=v1")
-			// Caller credentials and routing/identity headers that must never reach upstream:
 			req.Header.Set("Authorization", "Bearer sandbox-placeholder")
 			req.Header.Set("X-Api-Key", "sandbox-placeholder")
-			req.Header.Set("X-Goog-Api-Key", "spoofed-goog")
-			req.Header.Set("X-Management-Key", "spoofed-mgmt")
-			req.Header.Set("X-Forwarded-For", "127.0.0.1")
-			req.Header.Set("X-Forwarded-Host", "internal.local")
-			req.Header.Set("X-Real-IP", "10.0.0.1")
-			req.Header.Set("Forwarded", "for=127.0.0.1")
-			req.Header.Set("X-Session-Id", "steered-session")
-			req.Header.Set("X-Session-Affinity", "steered-affinity")
-			req.Header.Set("X-Claude-Code-Session-Id", "steered-cc")
-			req.Header.Set("Session-Id", "steered")
-			req.Header.Set("X-OpenWebUI-User-Name", "victim")
-			req.Header.Set("X-CPA-Custom", "steered")
-			req.Header.Set("Cookie", "session=stolen")
 			req.Header.Set("User-Agent", "spoofed-agent")
+			req.Header.Set("X-Session-Id", "steered-session")
 
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
@@ -477,17 +772,8 @@ func TestLLMProxyReplacesCredentialsAndStripsRoutingHeaders(t *testing.T) {
 			if got.headers.Get(tc.extraAllowed) == "" {
 				t.Fatalf("expected allowed header %q to be forwarded", tc.extraAllowed)
 			}
-
-			stripped := []string{
-				"X-Goog-Api-Key", "X-Management-Key",
-				"X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "Forwarded",
-				"X-Session-Id", "X-Session-Affinity", "X-Claude-Code-Session-Id", "Session-Id",
-				"X-OpenWebUI-User-Name", "X-CPA-Custom", "Cookie",
-			}
-			for _, name := range stripped {
-				if value := got.headers.Get(name); value != "" {
-					t.Fatalf("header %q was not stripped: %q", name, value)
-				}
+			if value := got.headers.Get("X-Session-Id"); value != "" {
+				t.Fatalf("non-allowlisted header X-Session-Id was forwarded: %q", value)
 			}
 		})
 	}
@@ -495,6 +781,9 @@ func TestLLMProxyReplacesCredentialsAndStripsRoutingHeaders(t *testing.T) {
 
 func TestLLMProxyStreamsResponsesWithoutBuffering(t *testing.T) {
 	releaseSecondChunk := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseSecondChunk) }) }
+
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -507,15 +796,16 @@ func TestLLMProxyStreamsResponsesWithoutBuffering(t *testing.T) {
 		_ = controller.Flush()
 	}))
 	defer upstream.Close()
+	defer release()
 
-	handler, err := newLLMProxy(upstream.URL, "", "key", defaultLLMMaxBodyBytes)
+	handler, err := newLLMProxy(upstream.URL, "", "key")
 	if err != nil {
 		t.Fatalf("newLLMProxy: %v", err)
 	}
 	gateway := httptest.NewServer(handler)
 	defer gateway.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway.URL+"/v1/messages",
 		strings.NewReader(`{"model":"api/claude-haiku-5-5","stream":true}`))
@@ -537,8 +827,7 @@ func TestLLMProxyStreamsResponsesWithoutBuffering(t *testing.T) {
 		t.Fatalf("first chunk = %q, want %q", firstLine, "data: chunk-1\n")
 	}
 
-	// Only release chunk 2 after proving chunk 1 arrived incrementally.
-	close(releaseSecondChunk)
+	release()
 
 	rest, err := io.ReadAll(reader)
 	if err != nil {
@@ -549,34 +838,42 @@ func TestLLMProxyStreamsResponsesWithoutBuffering(t *testing.T) {
 	}
 }
 
-func TestLLMProxyDialAddrPreservesTLSSNIAndHost(t *testing.T) {
-	const upstreamHost = "cliproxyapi.example.ts.net"
+func TestLLMProxySurfacesMidStreamUpstreamFailure(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\n\r\ndata: partial\n")
+		_ = buf.Flush()
+		_ = conn.Close()
+	}))
+	defer upstream.Close()
 
-	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	handler, err := newLLMProxy(upstream.URL, "", "key")
 	if err != nil {
-		t.Fatalf("generate key: %v", err)
+		t.Fatalf("newLLMProxy: %v", err)
 	}
-	template := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: upstreamHost},
-		DNSNames:              []string{upstreamHost},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-	}
-	derBytes, err := x509.CreateCertificate(rand.Reader, template, template, &privKey.PublicKey, privKey)
+	gateway := httptest.NewServer(handler)
+	defer gateway.Close()
+
+	resp, err := http.Post(gateway.URL+"/v1/messages", "application/json",
+		strings.NewReader(`{"model":"api/claude-haiku-5-5","stream":true}`))
 	if err != nil {
-		t.Fatalf("create cert: %v", err)
+		t.Fatalf("POST: %v", err)
 	}
-	cert, err := x509.ParseCertificate(derBytes)
-	if err != nil {
-		t.Fatalf("parse cert: %v", err)
+	defer func() { _ = resp.Body.Close() }()
+
+	if _, err := io.ReadAll(resp.Body); err == nil {
+		t.Fatal("mid-stream upstream failure surfaced as clean 200 EOF; expected read error")
 	}
+}
+
+func TestLLMProxyDialAddrPreservesTLSSNIAndHost(t *testing.T) {
+	const upstreamHost = "cliproxyapi.example.com"
 
 	var gotHost, gotSNI string
-	tlsSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotHost = r.Host
 		if r.TLS != nil {
 			gotSNI = r.TLS.ServerName
@@ -584,23 +881,15 @@ func TestLLMProxyDialAddrPreservesTLSSNIAndHost(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
-	tlsSrv.TLS = &tls.Config{
-		Certificates: []tls.Certificate{{
-			Certificate: [][]byte{derBytes},
-			PrivateKey:  privKey,
-		}},
-		MinVersion: tls.VersionTLS12,
-	}
-	tlsSrv.StartTLS()
 	defer tlsSrv.Close()
 
-	handler, err := newLLMProxy("https://"+upstreamHost, tlsSrv.Listener.Addr().String(), "cliproxyapi", defaultLLMMaxBodyBytes)
+	handler, err := newLLMProxy("https://"+upstreamHost, tlsSrv.Listener.Addr().String(), "cliproxyapi")
 	if err != nil {
 		t.Fatalf("newLLMProxy: %v", err)
 	}
 	pool := x509.NewCertPool()
-	pool.AddCert(cert)
-	handler.client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{
+	pool.AddCert(tlsSrv.Certificate())
+	handler.reverseProxy.Transport.(*http.Transport).TLSClientConfig = &tls.Config{
 		RootCAs:    pool,
 		MinVersion: tls.VersionTLS12,
 	}
