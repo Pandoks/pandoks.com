@@ -578,7 +578,7 @@ for my $dst (@ARGV) {
 		})
 
 		It("allows allowlisted HTTPS hosts through the egress proxy", func() {
-			gitOutput, err := sandboxExec(sandboxPod, "git", "ls-remote", "https://github.com/octocat/Hello-World.git", "HEAD")
+			gitOutput, err := sandboxExec(sandboxPod, "timeout", "30", "git", "ls-remote", "https://github.com/octocat/Hello-World.git", "HEAD")
 			Expect(err).NotTo(HaveOccurred(), "git ls-remote failed: %s", gitOutput)
 			Expect(gitOutput).To(ContainSubstring("HEAD"))
 		})

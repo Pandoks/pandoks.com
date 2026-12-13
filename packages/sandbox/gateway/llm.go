@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -66,6 +65,7 @@ func newLLMProxy(upstreamRaw, dialAddr, apiKey string) (*llmProxy, error) {
 
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
 	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "tcp4", dialAddr)
 	}
@@ -157,20 +157,21 @@ func (proxy *llmProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func extractModel(body []byte) (string, error) {
-	var payload struct {
-		Model   *string                   `json:"model"`
-		Unknown map[string]jsontext.Value `json:",embed"`
+	var exact, folded struct {
+		Model *string `json:"model"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := json.Unmarshal(body, &exact); err != nil {
 		return "", err
 	}
-	for name := range payload.Unknown {
-		if strings.EqualFold(name, "model") {
-			return "", errors.New("model field must be lowercase")
-		}
-	}
-	if payload.Model == nil {
+	if exact.Model == nil {
 		return "", errors.New("missing model field")
 	}
-	return *payload.Model, nil
+
+	if err := json.Unmarshal(body, &folded, json.MatchCaseInsensitiveNames(true)); err != nil {
+		return "", err
+	}
+	if folded.Model == nil || *folded.Model != *exact.Model {
+		return "", errors.New("ambiguous model field")
+	}
+	return *exact.Model, nil
 }

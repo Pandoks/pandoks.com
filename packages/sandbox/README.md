@@ -26,4 +26,5 @@ pnpm --filter @pandoks.com/sandbox test
 
 All sandboxes share the gateway's 64 tunnel slots and 8 LLM request slots, so if one sandbox holds
 all slots of either kind, others get `503` for those requests until that sandbox is deleted or
-expires.
+expires. Very large requests from one sandbox can exhaust gateway memory and force a restart,
+dropping every sandbox's connections for a few seconds.

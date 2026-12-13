@@ -32,22 +32,16 @@ var (
 	}
 )
 
-func isAllowedRemoteAddr(addr netip.Addr) bool {
-	if !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
-		return false
+func egressDialControl(_, address string, _ syscall.RawConn) error {
+	addrPort, err := netip.ParseAddrPort(address)
+	addr := addrPort.Addr()
+	if err != nil || !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return errDisallowedRemoteAddr
 	}
 	for _, prefix := range blockedIPv4Prefixes {
 		if prefix.Contains(addr) {
-			return false
+			return errDisallowedRemoteAddr
 		}
-	}
-	return true
-}
-
-func egressDialControl(_, address string, _ syscall.RawConn) error {
-	addrPort, err := netip.ParseAddrPort(address)
-	if err != nil || !isAllowedRemoteAddr(addrPort.Addr()) {
-		return errDisallowedRemoteAddr
 	}
 	return nil
 }
