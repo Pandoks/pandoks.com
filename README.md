@@ -177,17 +177,18 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
    AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
    ```
 
-4. **Deploy `production` by merging a PR to `main`:**
+4. **Deploy `production` by merging a PR to `main`** (every file edited above is tracked, so `-u`
+   stages them all and never a stray key file):
 
    ```sh
    git switch -c infra/new-org
-   git add .aws/config Pulumi.yaml Pulumi.production.yaml Pulumi.dev.yaml infra/
+   git add -u
    git commit -m "update(infra): configure new org stacks" && git push -u origin HEAD && gh pr create
    ```
 
    Merging triggers `.github/workflows/deploy-infra.yaml` to deploy `production`. Wait for it before
    `dev` (`production` owns the tailnet ACL defining `dev`'s tags in `infra/tailscale.ts`). Never
-   deploy `production` locally (`workflow_dispatch` is owner-only recovery).
+   deploy `production` locally (`workflow_dispatch` is for recovery only).
 
 5. **Deploy `dev` by hand** (once up, developers and device-login hosts can onboard):
 
@@ -265,11 +266,14 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
    the old org's `secretsprovider`, `encryptedkey`, `secure:` keys, and `Pulumi.dev.yaml`'s
    `DeviceLoginCaCertificate` (otherwise init/bootstrap fails on old key/CA). This assumes the same
    Cloudflare, GitHub, Tailscale, and OVH accounts: for others, also replace the account-specific
-   values hard-coded in `infra/` (domain & Pages project, GitHub org/repo, tailnet owner & device
-   hostnames, OVH app key & VPS, cluster-admin user). Delete what the old org still holds first, or
-   change the names `infra/` creates: S3 runner buckets (`infra/storage.ts`) and API Gateway domains
+   values hard-coded in `infra/`, `k3s/`, `apps/example/kube/`, and `scripts/cluster/deploy.sh`
+   (domain & Pages project, GitHub org/repo & GHCR registry, tailnet owner & device hostnames, OVH
+   app key & VPS, cluster-admin user). Delete what the old org still holds first, or change the
+   names `infra/` creates: S3 runner buckets (`infra/storage.ts`) and API Gateway domains
    (`infra/api.ts`) are unique across AWS accounts, and its Cloudflare and Hetzner resources block
-   the new ones. Then continue at step 2 of [New-Org Setup](#new-org-setup).
+   the new ones. Also delete the old `AWS_ROLE_ARN` repo variable and, if you keep the state bucket,
+   its old `production` and `dev` stacks (bootstrap stops on the first and skips `stack init` for
+   the second). Then continue at step 2 of [New-Org Setup](#new-org-setup).
 
 #### Add a Developer (SSO user)
 
