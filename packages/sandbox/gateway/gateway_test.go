@@ -252,7 +252,7 @@ func TestConcurrencyCaps(t *testing.T) {
 		limit      int
 		wantStatus int
 	}{
-		{http.MethodConnect, maxConcurrentTunnels, http.StatusForbidden},
+		{http.MethodConnect, 512, http.StatusForbidden},
 		{http.MethodPost, maxConcurrentLLMRequests, http.StatusOK},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
@@ -325,8 +325,6 @@ func TestConcurrencyCaps(t *testing.T) {
 			done := make(chan result, tc.limit)
 			for range tc.limit {
 				go func() { done <- request() }()
-			}
-			for range tc.limit {
 				select {
 				case <-entered:
 				case got := <-done:

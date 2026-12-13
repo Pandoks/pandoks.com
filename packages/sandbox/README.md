@@ -26,7 +26,7 @@ pnpm --filter @pandoks.com/sandbox test
   and streams responses. `k3s/overlays/dev/` adds the upstream flags and the Tailscale egress
   Service. On `local`, no upstream is configured and valid requests return `503`.
 
-All sandboxes share the gateway's 64 tunnel slots and 8 LLM request slots, so if one sandbox holds
+All sandboxes share the gateway's 512 tunnel slots and 8 LLM request slots, so if one sandbox holds
 all slots of either kind, others get `503` for those requests until that sandbox is deleted or
 expires. Very large requests from one sandbox can exhaust gateway memory and force a restart,
 dropping every sandbox's connections for a few seconds.
