@@ -34,10 +34,9 @@ var _ = SynchronizedBeforeSuite(func() {
 	renderedSandbox := e2e.MustRun("", "kubectl", "kustomize", "../../../k3s/overlays/sandbox")
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox:${ImageTag}", sandboxImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-gateway:${ImageTag}", gatewayImage)
+	renderedSandbox = strings.Replace(renderedSandbox, "replicas: 2", "replicas: 1", 1)
 
 	e2e.MustRun(renderedSandbox, "kubectl", "apply", "--server-side", "--force-conflicts", "-f", "-")
-	e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "patch", "sandboxwarmpool", "sandbox",
-		"--type=merge", "--patch-file", "../../../k3s/overlays/local/sandbox-patch.yaml")
 
 	e2e.MustRun("", "kubectl", "-n", "sandbox-system", "rollout", "status", "deploy/sandbox-gateway", "--timeout=180s")
 

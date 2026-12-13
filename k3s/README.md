@@ -80,9 +80,11 @@ kubectl --context <tailscale-context> get pods
 ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Neither `sandbox`
-nor `sandbox-system` carries a GHCR pull secret. Make both `ghcr.io/pandoks/sandbox` and
-`ghcr.io/pandoks/sandbox-gateway` public once in GitHub Packages settings before deploying `dev`.
+For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Make
+`ghcr.io/pandoks/sandbox` and `ghcr.io/pandoks/sandbox-gateway` public in GitHub Packages settings
+right after each package’s first publish on `main`. `maintenance.yaml` pulls every package
+anonymously, the sandbox e2e suite defaults to each package’s `:latest` image without its image
+flag, and dev pulls both without a pull secret.
 
 Only the `dev` stack requires `SandboxGithubAppId`, `SandboxGithubInstallationId` and the secret
 `SandboxGithubPrivateKey` (PEM). Install a GitHub App with read-only Contents permission on the

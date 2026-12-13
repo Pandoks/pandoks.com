@@ -43,7 +43,7 @@ sandbox_add_repository() {
 
 sandbox_cleanup_on_exit() {
   sandbox_cleanup_on_exit_rc=$?
-  trap '' HUP INT TERM PIPE
+  trap '' HUP INT QUIT TERM PIPE
 
   if [ -n "${SANDBOX_CHILD_PID}" ]; then
     kill "${SANDBOX_CHILD_PID}" 2> /dev/null || true
@@ -67,7 +67,7 @@ sandbox_create_claim() {
   sandbox_create_claim_name="sandbox-$(dd if=/dev/urandom bs=5 count=1 2> /dev/null | od -An -tx1 | tr -d '[:space:]')"
 
   trap 'sandbox_cleanup_on_exit' EXIT
-  trap 'exit 130' HUP INT TERM PIPE
+  trap 'exit 130' HUP INT QUIT TERM PIPE
 
   SANDBOX_CLEANUP_CLAIM="${sandbox_create_claim_name}"
   if ! sandbox_kubectl create -f - > /dev/null << EOF
@@ -261,7 +261,10 @@ cmd_sandbox_delete() {
 
   cmd_sandbox_delete_name="$1"
   shift
-  [ $# -eq 0 ] || die "Unexpected argument for sandbox delete: $1"
+  [ $# -eq 0 ] || {
+    log_error "Unexpected argument for sandbox delete: $1"
+    usage_sandbox 1
+  }
 
   sandbox_kubectl delete sandboxclaim "${cmd_sandbox_delete_name}" \
     --cascade=foreground --timeout=60s > /dev/null

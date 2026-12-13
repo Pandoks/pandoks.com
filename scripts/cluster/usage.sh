@@ -147,9 +147,8 @@ usage_sandbox() {
   printf "      Run a command inside a sandbox and return its exit code.\n\n" >&2
 
   printf "  %brun%b [--ttl <dur>] [--repo <name>]... [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      One-shot: create a sandbox, run the command (or interactive\n" >&2
-  printf "      shell), delete the sandbox on any outcome, and exit with the\n" >&2
-  printf "      command's exit code.\n\n" >&2
+  printf "      Create a sandbox, run a command or shell, and delete it on exit.\n" >&2
+  printf "      Return the command's exit code, or 1 if cleanup fails after 0.\n\n" >&2
 
   printf "  exec and run always forward stdin. They allocate a TTY only when both\n" >&2
   printf "  stdin and stdout are terminals. With no command, both require a TTY and\n" >&2
@@ -163,7 +162,8 @@ usage_sandbox() {
 
   printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %b--ttl%b <dur>\n" "${YELLOW}" "${NORMAL}" >&2
-  printf "      Sandbox lifetime (<N><s|m|h>, default: 1h)\n\n" >&2
+  printf "      Lifetime from claim creation (<N><s|m|h>, default: 1h).\n" >&2
+  printf "      Expiry deletes the sandbox.\n\n" >&2
   printf "  %b--repo%b <name>\n" "${YELLOW}" "${NORMAL}" >&2
   printf "      Request read-only GitHub access (repeatable, name without owner, dev only)\n\n" >&2
 

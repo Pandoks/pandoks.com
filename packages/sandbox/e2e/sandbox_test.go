@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -82,11 +84,11 @@ func waitForClaimReady(claimName string) string {
 	return sandboxName
 }
 
-func warmPoolPodNames() []string {
-	output := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxes",
+func warmPoolPodNames() ([]string, error) {
+	output, err := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxes",
 		"-l", "agents.x-k8s.io/warm-pool-sandbox",
 		"-o", "jsonpath={.items[*].metadata.name}")
-	return strings.Fields(output)
+	return strings.Fields(output), err
 }
 
 func sandboxExec(podName string, command ...string) (string, error) {
@@ -99,7 +101,9 @@ var _ = Describe("Sandbox", Label("sandbox"), Serial, func() {
 		It("adopts a warm-pool pod running under gVisor and refills the pool", func() {
 			var initialWarmPods []string
 			Eventually(func(g Gomega) {
-				initialWarmPods = warmPoolPodNames()
+				var err error
+				initialWarmPods, err = warmPoolPodNames()
+				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(initialWarmPods).To(HaveLen(1))
 			}).Should(Succeed())
 
@@ -140,7 +144,8 @@ var _ = Describe("Sandbox", Label("sandbox"), Serial, func() {
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(strings.TrimSpace(readyReplicas)).To(Equal("1"))
 
-				refilledPods := warmPoolPodNames()
+				refilledPods, err := warmPoolPodNames()
+				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(refilledPods).To(HaveLen(1))
 				g.Expect(refilledPods[0]).NotTo(Equal(adoptedPodName))
 			}).WithTimeout(2 * time.Minute).Should(Succeed())
@@ -226,7 +231,48 @@ spec:
 			}
 		})
 
-		It("rejects a SandboxTemplate with networkPolicyManagement Managed", func() {
+		It("enforces the container limit and namespace quota at admission", func() {
+			for _, test := range []struct {
+				request, limit, message string
+			}{
+				{"256Mi", "5Gi", "maximum ephemeral-storage usage per Container is 4Gi"},
+				{"3Gi", "3Gi", "exceeded quota: sandbox-quota"},
+			} {
+				manifest := fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  runtimeClassName: gvisor
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: sandbox
+      image: %s
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests:
+          cpu: 250m
+          memory: 256Mi
+          ephemeral-storage: %s
+        limits:
+          cpu: '2'
+          memory: 2Gi
+          ephemeral-storage: %s
+`, uniqueName("resources"), sandboxNamespace, sandboxImage, test.request, test.limit)
+				_, err := e2e.Run(manifest, "kubectl", "create", "--dry-run=server", "-f", "-")
+				Expect(err).To(MatchError(ContainSubstring(test.message)))
+			}
+		})
+
+		DescribeTable("rejects a SandboxTemplate without unmanaged networking", func(networkPolicyLine string) {
 			templateName := uniqueName("tpl-managed")
 			manifest := fmt.Sprintf(`apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxTemplate
@@ -234,22 +280,24 @@ metadata:
   name: %s
   namespace: %s
 spec:
-  networkPolicyManagement: Managed
-  podTemplate:
+%s  podTemplate:
     spec:
       runtimeClassName: gvisor
       automountServiceAccountToken: false
       containers:
         - name: sandbox
           image: %s
-`, templateName, sandboxNamespace, sandboxImage)
+`, templateName, sandboxNamespace, networkPolicyLine, sandboxImage)
 			DeferCleanup(func() {
 				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxtemplate", templateName, "--ignore-not-found")
 			})
 			_, err := e2e.Run(manifest, "kubectl", "create", "-f", "-")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("SandboxTemplate must set spec.networkPolicyManagement to Unmanaged"))
-		})
+		},
+			Entry("explicit Managed", "  networkPolicyManagement: Managed\n"),
+			Entry("field omitted", ""),
+		)
 
 		It("rejects a privileged pod in sandbox", func() {
 			podName := uniqueName("priv-pod")
@@ -650,6 +698,41 @@ Promise.all(targets.map(t => new Promise(resolve => {
 	})
 
 	Context("cli", func() {
+		claimNames := func() ([]string, error) {
+			output, err := e2e.Run("", "kubectl", "-n", sandboxNamespace,
+				"get", "sandboxclaims", "-o", "jsonpath={.items[*].metadata.name}")
+			return strings.Fields(output), err
+		}
+
+		It("deletes the claim when sandbox run receives SIGTERM", func() {
+			claimsBefore, err := claimNames()
+			Expect(err).NotTo(HaveOccurred())
+
+			command := exec.Command("../../../scripts/cluster/main.sh", "sandbox", "local", "run", "--ttl", "5m", "--", "sleep", "300")
+			Expect(command.Start()).To(Succeed())
+
+			var claimName string
+			Eventually(func(g Gomega) {
+				claims, err := claimNames()
+				g.Expect(err).NotTo(HaveOccurred())
+				for _, name := range claims {
+					if !slices.Contains(claimsBefore, name) {
+						claimName = name
+						break
+					}
+				}
+				g.Expect(claimName).NotTo(BeEmpty())
+			}).Should(Succeed())
+			DeferCleanup(func() {
+				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
+			})
+			waitForClaimReady(claimName)
+
+			Expect(command.Process.Signal(syscall.SIGTERM)).To(Succeed())
+			Expect(command.Wait()).To(HaveOccurred())
+			Expect(claimNames()).NotTo(ContainElement(claimName))
+		})
+
 		It("resolves --repo claims before reporting the unconfigured local GitHub App", func() {
 			output, err := exec.Command("../../../scripts/cluster/main.sh", "sandbox", "local", "run",
 				"--repo", "example", "--", "sh", "-c", githubTokenStatus).CombinedOutput()
@@ -669,18 +752,14 @@ Promise.all(targets.map(t => new Promise(resolve => {
 				}
 				return string(stdout), nil
 			}
-			claimNames := func() []string {
-				output := e2e.MustRun("", "kubectl", "-n", sandboxNamespace,
-					"get", "sandboxclaims", "-o", "jsonpath={.items[*].metadata.name}")
-				return strings.Fields(output)
-			}
 
 			_, prodErr := runCLI("", "prod", "list")
 			Expect(prodErr).To(HaveOccurred())
 			Expect(prodErr.Error()).To(ContainSubstring("exit status 1"))
 			Expect(prodErr.Error()).To(ContainSubstring("Sandboxes are not supported on 'prod'"))
 
-			claimsBefore := claimNames()
+			claimsBefore, err := claimNames()
+			Expect(err).NotTo(HaveOccurred())
 
 			runStdout, runErr := runCLI("", "local", "run", "--ttl", "5m", "--",
 				"sh", "-c", "echo CLI_OUT; echo CLI_ERR >&2; exit 42",
@@ -694,17 +773,21 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(pipedStdout).To(Equal("CLI_STDIN\n"))
 
-			Expect(claimNames()).To(ConsistOf(claimsBefore), "sandbox run leaked a claim")
+			claimsAfter, err := claimNames()
+			Expect(err).NotTo(HaveOccurred())
+			for _, name := range claimsAfter {
+				Expect(claimsBefore).To(ContainElement(name), "sandbox run leaked a claim")
+			}
 
 			createStdout, err := runCLI("", "local", "create", "--repo", "one", "--ttl", "5m", "--repo", "two")
 			Expect(err).NotTo(HaveOccurred())
 			claimName := strings.TrimSpace(createStdout)
-			Expect(claimName).NotTo(BeEmpty())
-			Expect(claimName).NotTo(ContainSubstring("\n"))
-			Expect(createStdout).To(Equal(claimName + "\n"))
 			DeferCleanup(func() {
 				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
 			})
+			Expect(claimName).NotTo(BeEmpty())
+			Expect(claimName).NotTo(ContainSubstring("\n"))
+			Expect(createStdout).To(Equal(claimName + "\n"))
 
 			repositories := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claimName,
 				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}`)

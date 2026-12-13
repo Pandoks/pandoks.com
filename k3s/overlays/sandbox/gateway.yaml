@@ -126,13 +126,15 @@ kind: Service
 metadata:
   name: sandbox-gateway
   namespace: sandbox-system
-  labels: &gateway-labels
+  labels:
     app.kubernetes.io/name: sandbox-gateway
     app.kubernetes.io/part-of: sandbox
 spec:
   # NOTE: pinned inside Kubernetes's static band (10.43.0.1-255) because sandboxes have no DNS.
   clusterIP: 10.43.0.50
-  selector: *gateway-labels
+  selector:
+    app.kubernetes.io/name: sandbox-gateway
+    app.kubernetes.io/part-of: sandbox
   ports:
     - name: egress
       port: 3128

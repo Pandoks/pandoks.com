@@ -81,24 +81,24 @@ The `deploy` command renders templates with these substitutions before applying:
 ## sandbox
 
 `sandbox` creates, executes commands in, lists, and deletes isolated gVisor sandboxes via
-`SandboxClaim`s in the `sandbox` namespace:
+`SandboxClaim`s in the `sandbox` namespace. It refuses `prod`.
 
 ```sh
-pnpm cluster sandbox <local|dev> <subcommand> [options] [args...]
+./scripts/cluster/main.sh sandbox <local|dev> <subcommand> [options] [args...]
 ```
 
-| Subcommand | Description                                                                                             |
-| ---------- | ------------------------------------------------------------------------------------------------------- |
-| `create`   | Claim a sandbox from the warm pool, wait until Ready, and print only its name to stdout.                |
-| `exec`     | Run a command in a sandbox and return its exit code.                                                    |
-| `run`      | One-shot: create, run command (or interactive shell), delete on any outcome/signal, exit with its code. |
-| `list`     | Print active claims (`NAME`, `READY`, `CREATED`, `EXPIRES`).                                            |
-| `delete`   | Delete a claim and wait until its backing pod is gone.                                                  |
+| Subcommand | Description                                                                                                                       |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `create`   | Claim a sandbox from the warm pool, wait until Ready, and print only its name to stdout.                                          |
+| `exec`     | Run a command in a sandbox and return its exit code.                                                                              |
+| `run`      | Run a command or shell in a new sandbox and delete it on exit. Return the command’s exit code, or `1` if cleanup fails after `0`. |
+| `list`     | Print active claims (`NAME`, `READY`, `CREATED`, `EXPIRES`).                                                                      |
+| `delete`   | Delete a claim and wait until its backing pod is gone.                                                                            |
 
-| Option   | Subcommands     | Description                                                           |
-| -------- | --------------- | --------------------------------------------------------------------- |
-| `--ttl`  | `create`, `run` | Lifetime (`<N><s\|m\|h>`, default `1h`).                              |
-| `--repo` | `create`, `run` | GitHub repository name without the owner. Repeat for each repository. |
+| Option   | Subcommands     | Description                                                                              |
+| -------- | --------------- | ---------------------------------------------------------------------------------------- |
+| `--ttl`  | `create`, `run` | Lifetime from claim creation (`<N><s\|m\|h>`, default `1h`). Expiry deletes the sandbox. |
+| `--repo` | `create`, `run` | GitHub repository name without the owner. Repeat for each repository.                    |
 
 On dev, `--repo` grants every process in the sandbox read access to the named repositories in the
 GitHub App installation. Git over HTTPS uses the [gateway](../../packages/sandbox/README.md#gateway)
@@ -111,14 +111,14 @@ open `/bin/bash`.
 An interrupt within about 1 ms of a step finishing can leave a waiting `kubectl` or a sandbox that
 is deleted when its `--ttl` expires.
 
-### One-Shot Example
+## Examples
+
+### One-Shot Sandbox
 
 ```sh
-pnpm cluster sandbox local run --ttl 15m -- sh -c 'uname -a && git clone --depth 1 https://github.com/octocat/Hello-World.git /workspace/hello && ls /workspace/hello'
-pnpm cluster sandbox dev run --repo example -- git clone https://github.com/OWNER/example.git
+./scripts/cluster/main.sh sandbox local run --ttl 15m -- sh -c 'uname -a && git clone --depth 1 https://github.com/octocat/Hello-World.git /workspace/hello && ls /workspace/hello'
+./scripts/cluster/main.sh sandbox dev run --repo example -- git clone https://github.com/OWNER/example.git
 ```
-
-## Examples
 
 ### Local k3d Cluster
 
