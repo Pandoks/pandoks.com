@@ -12,7 +12,6 @@ disable_root: true
 packages:
   - bzip2
   - curl
-  - nftables
 
 write_files:
   - path: /etc/nftables.conf
@@ -39,7 +38,6 @@ write_files:
 
       table inet filter {
         chain sandbox_pod_pre_dnat {
-          meta nfproto ipv6 drop comment "Drop all IPv6 from pod bridge"
           ct state established,related accept comment "Return traffic"
           ct state invalid drop comment "Invalid packets"
 
@@ -51,10 +49,8 @@ write_files:
 
         chain sandbox_pod_post_dnat {
           ct state established,related accept comment "Return traffic"
-          ct state invalid drop comment "Invalid packets"
 
-          fib daddr type local drop comment "Block post-DNAT traffic to host"
-          ip daddr { 127.0.0.0/8, 169.254.0.0/16, ${PRIVATE_IP_RANGE} } drop comment "Block post-DNAT traffic to loopback, link-local/metadata, and private node subnet"
+          ip daddr { 169.254.0.0/16, ${PRIVATE_IP_RANGE} } drop comment "Block post-DNAT traffic to link-local/metadata and private node subnet"
         }
 
         chain prerouting {
@@ -74,7 +70,7 @@ write_files:
           iifname "flannel.1" accept comment "K3s Flannel"
           iifname "enp7s0" ip saddr ${PRIVATE_IP_RANGE} accept comment "Private network"
 
-          iifname != "cni0" ip6 nexthdr ipv6-icmp accept comment "ICMPv6 (required for IPv6)"
+          ip6 nexthdr ipv6-icmp accept comment "ICMPv6 (required for IPv6)"
 
           limit rate 5/minute counter log prefix "nft-drop: "
           counter drop
@@ -86,11 +82,14 @@ write_files:
 
           iifname "cni0" jump sandbox_pod_post_dnat
         }
-
-        chain output {
-          type filter hook output priority filter; policy accept;
-        }
       }
+  - path: /etc/systemd/system/k3s-agent.service.d/nftables.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [Unit]
+      Requires=nftables.service
+      After=nftables.service
   - path: /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/runsc.toml
     owner: root:root
     permissions: '0644'
@@ -103,7 +102,7 @@ runcmd:
     set -eu
 
     systemctl enable nftables
-    nft -f /etc/nftables.conf
+    systemctl start nftables
 
     gvisor_version='release-20261207.4'
     gvisor_sha256='f157f9b3e4d3697e66fa94fec803355471de95640a7588a4657b300a8bd89556'
@@ -113,17 +112,12 @@ runcmd:
     curl -fsSL -o "${sandbox_tmp}/gvisor.tar.bz2" \
       "https://github.com/gvisor/gvisor/releases/download/${gvisor_version}/gvisor-x86_64.tar.bz2"
     printf '%s  %s\n' "${gvisor_sha256}" "${sandbox_tmp}/gvisor.tar.bz2" | sha256sum -c --strict --quiet -
-    mkdir -p "${sandbox_tmp}/bin"
-    tar -xjf "${sandbox_tmp}/gvisor.tar.bz2" -C "${sandbox_tmp}/bin"
-    # NOTE: gVisor Sentry re-execs from gvisor-bin/ as an unprivileged user
-    chmod -R a+rX "${sandbox_tmp}/bin"
-    rm -rf /usr/local/bin/gvisor-bin
-    mv "${sandbox_tmp}/bin/runsc" "${sandbox_tmp}/bin/containerd-shim-runsc-v1" "${sandbox_tmp}/bin/gvisor-bin" /usr/local/bin/
+    tar -xjf "${sandbox_tmp}/gvisor.tar.bz2" -C /usr/local/bin
 
-    curl -fsSL -o "${sandbox_tmp}/k3s-install.sh" https://get.k3s.io
-    INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_AGENT_TOKEN}" sh "${sandbox_tmp}/k3s-install.sh" agent \
-      --server="${SERVER_API}" \
-      --node-ip="${NODE_IP}" \
-      --flannel-iface=enp7s0 \
-      --node-label=role=sandbox \
-      --node-taint=role=sandbox:NoSchedule
+    curl -sfL https://get.k3s.io | \
+      INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_AGENT_TOKEN}" sh -s - agent \
+        --server="${SERVER_API}" \
+        --node-ip="${NODE_IP}" \
+        --flannel-iface=enp7s0 \
+        --node-label=role=sandbox \
+        --node-taint=role=sandbox:NoSchedule

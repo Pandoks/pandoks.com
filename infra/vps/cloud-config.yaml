@@ -1,6 +1,7 @@
 #cloud-config
 # env variables:
 # PRIVATE_IP_RANGE
+# SANDBOX_IP_RANGE
 # STAGE_NAME
 # ROLE
 # K3S_TOKEN (for control-plane)
@@ -65,6 +66,9 @@ write_files:
           iifname "tailscale0" accept comment "Tailscale interface"
           iifname "cni0" accept comment "K3s CNI bridge"
           iifname "flannel.1" accept comment "K3s Flannel"
+          iifname "enp7s0" ip saddr ${SANDBOX_IP_RANGE} tcp dport 6443 accept comment "K3s API from sandbox nodes"
+          iifname "enp7s0" ip saddr ${SANDBOX_IP_RANGE} udp dport 8472 accept comment "K3s Flannel VXLAN from sandbox nodes"
+          iifname "enp7s0" ip saddr ${SANDBOX_IP_RANGE} drop comment "Drop other traffic from sandbox nodes"
           iifname "enp7s0" ip saddr ${PRIVATE_IP_RANGE} accept comment "Private network"
 
           udp dport 41641 accept comment "Tailscale"
@@ -77,6 +81,8 @@ write_files:
 
         chain forward {
           type filter hook forward priority filter; policy accept;
+
+          iifname "enp7s0" ip saddr ${SANDBOX_IP_RANGE} drop comment "Drop forwarded traffic from sandbox nodes"
         }
 
         chain output {
