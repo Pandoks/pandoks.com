@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import * as pulumi from '@pulumi/pulumi';
+import * as tailscale from '@pulumi/tailscale';
 import type { RegisterResourceRequest } from '@pulumi/pulumi/proto/resource_pb.js';
 import { MockMonitor } from '@pulumi/pulumi/runtime/mocks.js';
 import { renderCloudInit } from '@pandoks.com/infra/cloud-init';
@@ -49,7 +51,18 @@ class RecordingMonitor extends MockMonitor {
   }
 }
 
-async function deploy(createClusters: () => void, config: Record<string, string> = {}) {
+const VRACK_INTERFACE = {
+  enabled: true,
+  mode: 'vrack',
+  uuid: 'private',
+  nics: ['02:00:00:00:00:03']
+};
+
+async function deploy(
+  createClusters: () => void,
+  config: Record<string, string> = {},
+  vnis?: (typeof VRACK_INTERFACE)[]
+) {
   const imageId = randomUUID();
   const monitor = new RecordingMonitor({
     newResource: ({ name, inputs }) => ({
@@ -60,15 +73,10 @@ async function deploy(createClusters: () => void, config: Record<string, string>
       if (token === 'ovh:index/getServer:getServer') {
         const { serviceName } = inputs as { serviceName: string };
         return {
-          vnis: [
+          vnis: vnis ?? [
             { enabled: true, mode: 'public', uuid: 'public', nics: ['02:00:00:00:00:01'] },
             { enabled: false, mode: 'vrack', uuid: 'unused', nics: ['02:00:00:00:00:02'] },
-            {
-              enabled: true,
-              mode: 'vrack',
-              uuid: `${serviceName}-private`,
-              nics: ['02:00:00:00:00:03']
-            }
+            { ...VRACK_INTERFACE, uuid: `${serviceName}-private` }
           ]
         };
       }
@@ -100,6 +108,14 @@ const RETIREMENT_HOOKS = {
   beforeDelete: [{ name: 'leave-cluster', __pulumiResourceHook: true }],
   afterDelete: [{ name: 'leave-tailnet', __pulumiResourceHook: true }]
 } as unknown as pulumi.ResourceHookBinding;
+
+const OVH_CLUSTER = {
+  stage: 'dev',
+  providers: { ovh },
+  k3sToken: 'stage-token',
+  environment: ENVIRONMENT,
+  retirementHooks: RETIREMENT_HOOKS
+};
 const SMALL = ovh.vm({ flavor: 'd2-4' });
 const LARGE = ovh.vm({ flavor: 'b2-7' });
 const METAL = ovh.metal({ serviceName: 'ns1.example.com' });
@@ -146,15 +162,7 @@ function deployOvh(
 ) {
   return deploy(() => {
     for (const [name, cluster] of Object.entries(clusters)) {
-      createCluster({
-        stage: 'dev',
-        name,
-        cluster,
-        providers: { ovh },
-        k3sToken: 'stage-token',
-        environment: ENVIRONMENT,
-        retirementHooks: RETIREMENT_HOOKS
-      });
+      createCluster({ ...OVH_CLUSTER, name, cluster });
     }
   }, config);
 }
@@ -309,53 +317,61 @@ void test('new hardware is a new row; editing a row in place is a replacement', 
 });
 
 for (const [reason, vnis] of Object.entries({
-  'no enabled vRack interface': [{ enabled: false, mode: 'vrack', nics: ['02:00:00:00:00:01'] }],
-  'multiple NICs': [
-    { enabled: true, mode: 'vrack', nics: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }
-  ]
+  'no enabled vRack interface': [{ ...VRACK_INTERFACE, enabled: false }],
+  'multiple enabled vRack interfaces': [VRACK_INTERFACE, { ...VRACK_INTERFACE, uuid: 'other' }],
+  'no NICs': [{ ...VRACK_INTERFACE, nics: [] }],
+  'multiple NICs': [{ ...VRACK_INTERFACE, nics: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }]
 })) {
-  void test(`metal refuses a server with ${reason}`, () => {
-    const { status, stderr } = spawnSync(process.execPath, ['--input-type=module'], {
-      cwd: import.meta.dirname,
-      encoding: 'utf8',
-      input: `
-        import * as pulumi from '@pulumi/pulumi';
-        import * as ovh from './ovh.ts';
+  void test(`metal refuses a server with ${reason}`, async () => {
+    const listeners = process.rawListeners('unhandledRejection');
+    const errors = new Set<string>();
+    process.removeAllListeners('unhandledRejection');
+    process.on('unhandledRejection', (error) => errors.add(String(error)));
+    try {
+      const resources = await deploy(
+        () =>
+          createCluster({
+            ...OVH_CLUSTER,
+            name: 'east',
+            cluster: cluster({ servers: [10], workers: [{ machine: METAL, nodes: [40] }] })
+          }),
+        VRACK_CONFIG,
+        vnis
+      );
+      await setImmediate();
 
-        pulumi.runtime.setMocks({
-          newResource: ({ name, inputs }) => ({ id: name, state: inputs }),
-          call: () => ({ vnis: ${JSON.stringify(vnis)} })
-        }, 'project', 'dev');
-        pulumi.runtime.setAllConfig(${JSON.stringify(VRACK_CONFIG)});
-
-        ovh.createMachine({
-          node: { name: 'east-worker-40', machine: ${JSON.stringify(METAL)} },
-          network: { vlan: 17 },
-          renderUserData: () => pulumi.output(''),
-          options: { protect: true }
-        });
-        await pulumi.runtime.disconnect();
-      `
-    });
-
-    assert.equal(status, 1);
-    assert.match(stderr, /No single-NIC vRack interface on east-worker-40/);
+      assert.ok(errors.size);
+      for (const error of errors) {
+        assert.match(error, /Expected one enabled vRack interface with one NIC on east-worker-40/);
+      }
+      assert.deepEqual(
+        [...resources.keys()].filter((name) => name.startsWith('east-worker-40')),
+        []
+      );
+    } finally {
+      process.removeAllListeners('unhandledRejection');
+      for (const listener of listeners) process.on('unhandledRejection', listener);
+    }
   });
 }
 
 void test('metal joins its VM pool on the same VLAN using the enabled private NIC', async () => {
   const network = ovh.vrack({ cidr: '10.7.0.0/16', vlan: 17, region: 'US-EAST-VA-1' });
-  const resources = await deployOvh(
-    {
-      east: cluster({
-        network,
-        servers: [10],
-        workers: [
-          { machine: SMALL, nodes: [30] },
-          { machine: METAL, nodes: [40] }
-        ]
-      })
-    },
+  const resources = await deploy(
+    () =>
+      createCluster({
+        ...OVH_CLUSTER,
+        name: 'east',
+        dependsOn: new tailscale.Acl('acl', { acl: '{}' }),
+        cluster: cluster({
+          network,
+          servers: [10],
+          workers: [
+            { machine: SMALL, nodes: [30] },
+            { machine: METAL, nodes: [40] }
+          ]
+        })
+      }),
     VRACK_CONFIG
   );
 
@@ -398,10 +414,15 @@ void test('metal joins its VM pool on the same VLAN using the enabled private NI
     '--node-label=role=db',
     '--node-taint=role=db:NoSchedule'
   ]);
-  assert.equal(resources.get('east-worker-30-tailnet-key')!.inputs.expiry, 1800);
-  const key = resources.get('east-worker-40-tailnet-key')!;
-  assert.equal(key.inputs.reusable, false);
-  assert.equal(key.inputs.expiry, 5400);
+
+  const vmKey = resources.get('east-worker-30-tailnet-key')!;
+  assert.deepEqual(vmKey.dependencies, ['acl']);
+  assert.equal(vmKey.inputs.expiry, 1800);
+
+  const metalKey = resources.get('east-worker-40-tailnet-key')!;
+  assert.deepEqual(metalKey.dependencies, ['acl', 'east-worker-40-vrack']);
+  assert.equal(metalKey.inputs.reusable, false);
+  assert.equal(metalKey.inputs.expiry, 5400);
 });
 
 void test('metal ignores install changes and refuses a service name change', async () => {

@@ -72,7 +72,7 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
 - **Change hardware:** add a row to `machines` with a new `machine` (e.g.
   `ovh.vm({ flavor: 'b2-7' })`) and new numbers. Keep the row's `machine` unchanged while it has
   nodes.
-- **Add bare metal** by ordering a server in the OVHcloud console first. Use Vint Hill (`vin`) for
+- **Add bare metal:** order a server in the OVHcloud console first. Use Vint Hill (`vin`) for
   `US-EAST-VA-1` or Hillsboro (`hil`) for `US-WEST-OR-1`. Choose a plan with Bring Your Own Image
   support and one enabled single-NIC vRack interface. Put its service name and a single node number
   in a row such as `{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), nodes: [40] }`.
@@ -90,10 +90,12 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
   - Under `/vrack/<OvhVrackId>`, POST `/dedicatedServerInterface`, GET and DELETE
     `/dedicatedServerInterface/*`, and GET `/task/*`.
 
-  If installation fails or times out, check the OVHcloud task before redeploying. A retry reuses the
-  single-use Tailscale key. If spent or expired (90 minutes), it leaves the node without Tailscale
-  even if k3s joins. The node needs a fresh key first. Pulumi protects `<node>-tailnet-key` against
-  replacement. Production changes go through `main` only.
+  If installation fails or times out, check the OVHcloud task before redeploying. Pulumi has no
+  install in state, so the next deploy reinstalls the server even if the task finishes after the
+  timeout. This includes the deploy that marks the node as retiring. A retry reuses the single-use
+  Tailscale key. If it is spent or expired (90 minutes), the node can join k3s without Tailscale.
+  Pulumi protects `<node>-tailnet-key`, so retire the node and add it again for a fresh key.
+  Production changes go through `main` only.
 
 - **Add a pool:** add a key under `pools` with its `role`, `machines` (rows of
   `{ machine, nodes }`), and optional `labels` and `taints`, which apply when a node first
@@ -128,21 +130,26 @@ Removing a node takes two deploys, the same in every stage:
    proxy, Pulumi drains the node, waiting up to 15 minutes on PodDisruptionBudgets, and deletes its
    `Node`, which makes k3s remove its etcd member. Pulumi deletes a VM and its local data, then
    removes its Tailscale device. On bare metal it removes the Tailscale device and detaches the
-   vRack interface. The server stays installed and billed with cluster secrets on disk. Reinstall it
-   to wipe the secrets or terminate it to stop billing in the OVHcloud console.
+   vRack interface. The server stays installed and billed with cluster secrets on disk. Wait for
+   this deploy to succeed before reinstalling it to wipe the secrets or terminating it in the
+   OVHcloud console to stop billing.
 
 The second deploy needs `kubectl` and a tailnet identity that may drain nodes: a cluster admin for
 `pulumi up --stack dev`, and in production the deploy job, which joins as `tag:ci-production` and
 gets the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A failed drain or an unreachable
 API stops the deploy with the machine untouched. If draining moves the Tailscale operator and breaks
 the hook's connection, deploy again once it is back. If Tailscale device removal fails, delete the
-devices in the Tailscale admin console. A VM is already gone. On bare metal only the install task
-has left Pulumi state. Deploy again to delete the key and detach the vRack interface.
+devices in the Tailscale admin console. The VM or bare metal install task is gone, but the key stays
+in state. Deploy again to delete the key and, on bare metal, detach the vRack interface.
 
 - **Control-plane nodes:** change one per deploy, adding a replacement before retiring the old
   server so etcd keeps quorum.
 - **A dead node:** retire it normally; a `NotReady` node skips drain and deletes its `Node`
-  (removing its etcd member) while etcd still has quorum.
+  (removing its etcd member) while etcd still has quorum. Retire and remove a metal node while
+  OVHcloud still has the server. Every stack deploy looks up each metal server, including retiring
+  ones. If the server expires or is terminated first, the lookup fails on every deploy, including
+  retirement. Pulumi's `protect` blocks removing the row, so the only recovery is to edit state by
+  hand.
 - **A whole cluster or stage:** retire every node, then clear `nodes`, `retiring`, and `initialize`
   and deploy normally both times (never `pulumi destroy`: it still sees the configured servers, and
   the last server cannot leave its own etcd cluster). Empty a cluster this way before replacing its

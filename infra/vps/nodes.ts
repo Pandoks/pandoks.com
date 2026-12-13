@@ -17,7 +17,7 @@ export type MachineArgs<P extends ProviderSpec> = {
     privateInterface: string;
     netplan: pulumi.Input<Record<string, unknown>>;
     dependsOn?: pulumi.Resource;
-    installTimeoutSeconds?: number;
+    timeoutSeconds?: number;
   }) => pulumi.Output<string>;
   options: pulumi.CustomResourceOptions;
 };
@@ -72,7 +72,7 @@ export function createCluster<P extends ProviderSpec>({
           `${node.name}-tailnet-key`,
           {
             reusable: false,
-            expiry: 30 * 60 + (install.installTimeoutSeconds ?? 0),
+            expiry: 30 * 60 + (install.timeoutSeconds ?? 0),
             preauthorized: true,
             tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
           },

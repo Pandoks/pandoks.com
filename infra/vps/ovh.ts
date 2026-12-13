@@ -83,11 +83,11 @@ export function createMachine({ node, network, renderUserData, options }: Machin
     const { serviceName } = node.machine;
     const vrackId = new pulumi.Config().require('OvhVrackId');
     const privateInterface = ovh.getServerOutput({ serviceName }).vnis.apply((interfaces) => {
-      const vni = interfaces.find(({ enabled, mode }) => enabled && mode === 'vrack');
-      if (!vni || vni.nics.length !== 1) {
-        throw new Error(`No single-NIC vRack interface on ${node.name}`);
+      const vrackInterfaces = interfaces.filter(({ enabled, mode }) => enabled && mode === 'vrack');
+      if (vrackInterfaces.length !== 1 || vrackInterfaces[0].nics.length !== 1) {
+        throw new Error(`Expected one enabled vRack interface with one NIC on ${node.name}`);
       }
-      return vni;
+      return vrackInterfaces[0];
     });
     const attachment = new ovh.vrack.DedicatedServerInterface(
       `${node.name}-vrack`,
@@ -102,7 +102,8 @@ export function createMachine({ node, network, renderUserData, options }: Machin
         vlans: { vrack: { id: network.vlan, link: 'private', addresses: [`${node.privateIp}/16`] } }
       },
       dependsOn: attachment,
-      installTimeoutSeconds: 60 * 60
+      // NOTE: the provider hardcodes a 60-minute install wait and ignores custom timeouts
+      timeoutSeconds: 60 * 60
     });
     new ovh.dedicated.ServerReinstallTask(
       node.name,
