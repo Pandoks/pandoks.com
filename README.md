@@ -266,14 +266,14 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
    the old org's `secretsprovider`, `encryptedkey`, `secure:` keys, and `Pulumi.dev.yaml`'s
    `DeviceLoginCaCertificate` (otherwise init/bootstrap fails on old key/CA). This assumes the same
    Cloudflare, GitHub, Tailscale, and OVH accounts: for others, also replace the account-specific
-   values hard-coded in `infra/`, `k3s/`, `apps/example/kube/`, and `scripts/cluster/deploy.sh`
-   (domain & Pages project, GitHub org/repo & GHCR registry, tailnet owner & device hostnames, OVH
-   app key & VPS, cluster-admin user). Delete what the old org still holds first, or change the
-   names `infra/` creates: S3 runner buckets (`infra/storage.ts`) and API Gateway domains
-   (`infra/api.ts`) are unique across AWS accounts, and its Cloudflare and Hetzner resources block
-   the new ones. Also delete the old `AWS_ROLE_ARN` repo variable and, if you keep the state bucket,
-   its old `production` and `dev` stacks with `pulumi stack rm --preserve-config` (bootstrap stops
-   on the first and skips `stack init` for the second). Then continue at step 2 of
+   values hard-coded in `infra/`, `k3s/`, `apps/example/kube/`, `scripts/cluster/deploy.sh`,
+   `.github/workflows/`, and `renovate.json` (domain & Pages project, GitHub org/repo & GHCR
+   registry, tailnet owner/domain & device hostnames, OVH app key & VPS, cluster-admin user). Delete
+   what the old org still holds first, or change the names `infra/` creates: S3 runner buckets
+   (`infra/storage.ts`) and API Gateway domains (`infra/api.ts`) are unique across AWS accounts, and
+   its Cloudflare and Hetzner resources block the new ones. Also delete the old `AWS_ROLE_ARN` repo
+   variable and use a new `backend.url` bucket (bootstrap stops on the old variable and skips
+   `stack init` for stacks the bucket already holds). Then continue at step 2 of
    [New-Org Setup](#new-org-setup).
 
 #### Add a Developer (SSO user)
