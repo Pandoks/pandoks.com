@@ -135,6 +135,9 @@ pnpm local:build && pnpm local:push
 ./scripts/cluster/main.sh k3d deps destroy
 ```
 
+`k3d up` caches gVisor in `~/.pandoks/gvisor` and bind-mounts it into `agent-2`. If that directory
+is deleted, recreate the cluster with `k3d down` and `k3d up`.
+
 ### Cloud Cluster (Hetzner via Tailscale)
 
 ```sh
