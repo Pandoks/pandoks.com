@@ -146,69 +146,149 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
 
 ---
 
-> **Warning: new-account EC2 GPU quota.** Both core stacks (`production`, `dev`) bake GPU runner
-> AMIs in `us-west-2` (`infra/runner/ami.ts`). New accounts start at `0` for **Running On-Demand G
-> and VT instances** (`L-DB2E81BA`), so the first deploy fails in `RunInstances`
-> (`PendingVerification` while AWS is still verifying the account, or `VcpuLimitExceeded`). Request
-> the increase on both accounts before step 4 and wait for approval (if a deploy already failed,
-> re-run the failed `deploy-infra.yaml` job for `production`, or `pulumi up --stack dev` for `dev`):
->
-> ```sh
-> for profile in pandoks-production pandoks-dev; do
->   aws service-quotas request-service-quota-increase --profile "$profile" \
->     --region us-west-2 --service-code ec2 --quota-code L-DB2E81BA --desired-value 64
-> done
-> ```
+### Initial AWS Setup (once)
 
-1. **Set up AWS org, SSO & repo config:** follow [Initial AWS Setup](#initial-aws-setup-once) below.
+#### 1. Create AWS accounts & admin SSO user
 
-2. **Bootstrap accounts & empty stacks** (idempotent — rerun anytime; installs tools/deps, prompts
-   for AWS SSO, GitHub, Cloudflare, and 3 R2 API tokens; stacks start empty — full list below):
+- **Prerequisites:** Cloudflare account with R2 and the `pandoks.com` zone, plus GitHub repo admin.
+- **Management account:** Create an AWS management account.
+- **Member accounts:** Open **AWS Organizations → AWS accounts** and create two member accounts:
+  `pandoks-production` and `pandoks-dev` (unique root email alias each).
+- **IAM Identity Center:** Enable it in `us-west-1` and create the `AdministratorAccess` permission
+  set (plus `ReadOnlyAccess` if needed).
+- **Admin SSO user:** Open **Users → Add user** and assign your SSO user `AdministratorAccess` on
+  **both** accounts.
 
-   ```sh
-   ./scripts/bootstrap.sh
-   ```
+#### 2. Update repo config
 
-3. **Set every `infra/secrets.ts` secret on both stacks** (see [Infrastructure](#infrastructure) for
-   value kinds and the `pandoks-production` caveat):
+| File                     | What to change                                                                                        |
+| ------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `.aws/config`            | Update `sso_start_url` and both account IDs                                                           |
+| `Pulumi.yaml`            | Update `backend.url` bucket and Cloudflare account ID                                                 |
+| `Pulumi.production.yaml` | Update `aws:allowedAccountIds`; strip old org's `secretsprovider`, `encryptedkey`, and `secure:` keys |
+| `Pulumi.dev.yaml`        | Same as above, plus strip `DeviceLoginCaCertificate`                                                  |
 
-   ```sh
-   # A new HetznerOriginTlsKey also needs infra/vps/vps.origin.<stage>.csr (see infra/cloudflare.ts)
-   pulumi config set --secret --stack dev <Name>
-   AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
-   ```
+- **Why strip old values:** Otherwise init and bootstrap fail on the old key or CA.
+- **Common path:** Assumes the same Cloudflare, GitHub, Tailscale, and OVH accounts and no existing
+  old org.
 
-4. **Deploy `production` by merging a PR to `main`** (every file edited above is tracked, so `-u`
-   stages them all and never a stray key file):
+<details>
+<summary><strong>Rare: different provider accounts or existing old org</strong></summary>
 
-   ```sh
-   git switch -c infra/new-org
-   git add -u
-   git commit -m "update(infra): configure new org stacks" && git push -u origin HEAD && gh pr create
-   ```
+---
 
-   Merging triggers `.github/workflows/deploy-infra.yaml` to deploy `production`. Wait for it before
-   `dev` (`production` owns the tailnet ACL defining `dev`'s tags in `infra/tailscale.ts`). Never
-   deploy `production` locally (`workflow_dispatch` is for recovery only).
+**Different Cloudflare, GitHub, Tailscale, or OVH accounts**
 
-5. **Deploy `dev` by hand** (once up, developers and device-login hosts can onboard):
+Replace hard-coded account-specific values:
 
-   ```sh
-   git switch main && git pull
-   pulumi up --stack dev
-   ```
+- **Files:** `infra/`, `k3s/`, `apps/example/kube/`, `scripts/cluster/deploy.sh`,
+  `.github/workflows/`, and `renovate.json`.
+- **Values:** domain & Pages project, GitHub org/repo & GHCR registry, tailnet owner/domain & device
+  hostnames, OVH app key & VPS, and cluster-admin user.
 
-6. **Bring up cloud clusters (optional).** Raise `CONTROL_PLANE_NODE_COUNT` (`infra/vps/vps.ts`) via
-   a merged PR (merging deploys `production`; for `dev`, run `pulumi up --stack dev` from `main`).
-   Once the cluster API proxy joins Tailscale as `<dev|prod>-cluster` (nodes join as
-   `<stage>-hetzner-<type>-server-<i>`), bootstrap once, then apply (one-time `prod` bring-up:
-   [scripts/cluster/README.md](./scripts/cluster/README.md#cloud-cluster-hetzner-via-tailscale)):
+**If an old org still exists**
 
-   ```sh
-   # From an up-to-date main: dev image tags follow the branch name
-   tailscale configure kubeconfig dev-cluster
-   pnpm cluster deploy dev --bootstrap && pnpm cluster deploy dev
-   ```
+- **Cloud resources:** Delete what the old org still holds first, or change the names `infra/`
+  creates.
+  - S3 runner buckets in `infra/storage.ts` and API Gateway domains in `infra/api.ts` are unique
+    across AWS accounts.
+  - The old org's Cloudflare and Hetzner resources block the new ones.
+- **`AWS_ROLE_ARN` repo variable:** Delete the old variable (bootstrap stops on the old variable).
+- **`backend.url` bucket:** Use a new bucket (bootstrap skips `stack init` for stacks the bucket
+  already holds).
+
+---
+
+</details>
+
+### Bootstrap & deploy
+
+#### 3. Bootstrap accounts & empty stacks
+
+```sh
+./scripts/bootstrap.sh
+```
+
+- **Idempotent:** Rerun anytime; installs tools and deps.
+- **Prompts for:** AWS SSO, GitHub, Cloudflare, and 3 R2 API tokens.
+- **Result:** Stacks start empty (full list in **What `./scripts/bootstrap.sh` provisions** below).
+
+#### 4. Request EC2 GPU quota on both accounts
+
+```sh
+for profile in pandoks-production pandoks-dev; do
+  aws service-quotas request-service-quota-increase --profile "$profile" \
+    --region us-west-2 --service-code ec2 --quota-code L-DB2E81BA --desired-value 64
+done
+```
+
+- **Why:** Both core stacks (`production`, `dev`) bake GPU runner AMIs in `us-west-2`; see
+  `infra/runner/ami.ts`.
+- **Default limit:** New accounts start at `0` for **Running On-Demand G and VT instances**
+  (`L-DB2E81BA`).
+- **Timing:** Request on both accounts before step 6 and wait for approval; otherwise the first
+  deploy fails in `RunInstances`.
+
+| `RunInstances` error  | Cause                              | Fix                                           |
+| --------------------- | ---------------------------------- | --------------------------------------------- |
+| `PendingVerification` | AWS is still verifying the account | Wait for verification, then re-run            |
+| `VcpuLimitExceeded`   | Quota `L-DB2E81BA` is `0`          | Request above, wait for approval, then re-run |
+
+**Re-running a failed deploy:** Re-run the failed `deploy-infra.yaml` job for `production`, or
+`pulumi up --stack dev` for `dev`.
+
+#### 5. Set every `infra/secrets.ts` secret on both stacks
+
+```sh
+# A new HetznerOriginTlsKey also needs infra/vps/vps.origin.<stage>.csr (see infra/cloudflare.ts)
+pulumi config set --secret --stack dev <Name>
+AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
+```
+
+- **Details:** See [Infrastructure](#infrastructure) for value kinds and the `pandoks-production`
+  caveat.
+
+#### 6. Deploy `production` by merging a PR to `main`
+
+```sh
+git switch -c infra/new-org
+git add -u
+git commit -m "update(infra): configure new org stacks" && git push -u origin HEAD && gh pr create
+```
+
+- **Staging:** Every file edited above is tracked, so `git add -u` stages them all and never a stray
+  key file.
+- **Trigger:** Merging runs `.github/workflows/deploy-infra.yaml` to deploy `production`.
+- **Wait before step 7 (`dev`):** `production` owns the tailnet ACL defining `dev`'s tags in
+  `infra/tailscale.ts`.
+- **Never deploy `production` locally:** `workflow_dispatch` is for recovery only.
+
+#### 7. Deploy `dev` by hand
+
+```sh
+git switch main && git pull
+pulumi up --stack dev
+```
+
+- **Ready for onboarding:** Once up, developers and device-login hosts can onboard.
+
+#### 8. Bring up cloud clusters (optional)
+
+- **Provision nodes:** Raise `CONTROL_PLANE_NODE_COUNT` in `infra/vps/vps.ts` via a merged PR.
+  Merging deploys `production`; for `dev`, run `pulumi up --stack dev` from `main`.
+- **Wait for Tailscale:** Wait until the cluster API proxy joins as `<dev|prod>-cluster` (nodes join
+  as `<stage>-hetzner-<type>-server-<i>`).
+
+**Bootstrap once, then apply (`dev`):**
+
+```sh
+# From an up-to-date main: dev image tags follow the branch name
+tailscale configure kubeconfig dev-cluster
+pnpm cluster deploy dev --bootstrap && pnpm cluster deploy dev
+```
+
+**One-time `prod` bring-up:**
+[scripts/cluster/README.md](./scripts/cluster/README.md#cloud-cluster-hetzner-via-tailscale).
 
 ---
 
@@ -219,72 +299,52 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
 
 ---
 
-- **`pandoks-production`** (production)
-  - Cloudflare R2 state bucket (`pandoks-pulumi-state`)
-  - KMS key `alias/pulumi-production`
-  - SSM R2 tokens (`/pulumi/r2-state-credentials`, `/pulumi/r2-state-read-credentials`) and
-    device-login CA key (`/device-login/ca-key`, ML-DSA-65 seed)
-  - Pulumi `production` stack (initialized if missing)
-  - GitHub OIDC provider, `PandoksGithubActions` CI role, and repo vars (`AWS_ROLE_ARN`,
-    `AWS_REGION`)
-- **`pandoks-dev`** (non-production)
-  - KMS key `alias/pulumi-nonproduction`
-  - SSM R2 token (`/pulumi/r2-state-credentials`)
-  - Pulumi `dev` stack (initialized if missing)
-- **Repo**
-  - `DeviceLoginCaCertificate` in `Pulumi.dev.yaml`
-  - `secretsprovider` and `encryptedkey` in `Pulumi.<stack>.yaml`, when `production` or `dev` is
-    initialized without them
+| Target                            | Resource                | Details                                                                                        |
+| --------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `pandoks-production` (production) | R2 state bucket         | Cloudflare R2 bucket `pandoks-pulumi-state`                                                    |
+| `pandoks-production`              | KMS key                 | `alias/pulumi-production`                                                                      |
+| `pandoks-production`              | SSM R2 tokens           | `/pulumi/r2-state-credentials`, `/pulumi/r2-state-read-credentials`                            |
+| `pandoks-production`              | SSM device-login CA key | `/device-login/ca-key` (ML-DSA-65 seed)                                                        |
+| `pandoks-production`              | Pulumi stack            | `production` (initialized if missing)                                                          |
+| `pandoks-production`              | GitHub CI               | GitHub OIDC provider, `PandoksGithubActions` CI role, repo vars (`AWS_ROLE_ARN`, `AWS_REGION`) |
+| `pandoks-dev` (non-production)    | KMS key                 | `alias/pulumi-nonproduction`                                                                   |
+| `pandoks-dev`                     | SSM R2 token            | `/pulumi/r2-state-credentials`                                                                 |
+| `pandoks-dev`                     | Pulumi stack            | `dev` (initialized if missing)                                                                 |
+| Repo                              | `Pulumi.dev.yaml`       | `DeviceLoginCaCertificate`                                                                     |
+| Repo                              | `Pulumi.<stack>.yaml`   | `secretsprovider` and `encryptedkey` (when `production` or `dev` is initialized without them)  |
 
 ---
 
 </details>
 
 <details>
-<summary><strong>AWS Organizations &amp; IAM Identity Center (SSO) setup</strong></summary>
+<summary><strong>AWS terms</strong></summary>
 
 ---
 
-> **AWS terms**
->
-> - **Management account:** top-level account for billing, AWS Organizations, and IAM Identity
->   Center (`us-west-1`) — runs no workloads.
-> - **Member accounts (`pandoks-production`, `pandoks-dev`):** hard-siloed child accounts under the
->   management account; resources and permissions never cross accounts.
-> - **SSO users:** personal logins (with MFA) used to access member accounts — always add an **SSO
->   user** for new developers, never a new AWS account (CI uses OIDC, not SSO).
+| Term                   | Meaning                                                                                                                                            |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Management account** | Top-level account for billing, AWS Organizations, and IAM Identity Center (`us-west-1`). Runs no workloads.                                        |
+| **Member accounts**    | Hard-siloed child accounts (`pandoks-production`, `pandoks-dev`) under the management account; resources and permissions never cross accounts.     |
+| **SSO users**          | Personal MFA logins used to access member accounts. Always add an **SSO user** for new developers, never a new AWS account; CI uses OIDC, not SSO. |
 
-#### Initial AWS Setup (once)
+---
 
-1. Create an AWS **management account**, open **AWS Organizations → AWS accounts**, and create two
-   member accounts (`pandoks-production` and `pandoks-dev`, unique root email alias each). Also
-   required: a Cloudflare account with R2 and the `pandoks.com` zone, plus GitHub repo admin.
-2. Enable **IAM Identity Center** in `us-west-1`, create the `AdministratorAccess` permission set
-   (plus `ReadOnlyAccess` if needed), create your SSO user (**Users → Add user**), and assign it
-   `AdministratorAccess` on **both** accounts.
-3. Update `.aws/config` (`sso_start_url`, both account IDs), `Pulumi.yaml` (`backend.url` bucket &
-   Cloudflare account ID), and `Pulumi.{production,dev}.yaml` (`aws:allowedAccountIds`), stripping
-   the old org's `secretsprovider`, `encryptedkey`, `secure:` keys, and `Pulumi.dev.yaml`'s
-   `DeviceLoginCaCertificate` (otherwise init/bootstrap fails on old key/CA). This assumes the same
-   Cloudflare, GitHub, Tailscale, and OVH accounts: for others, also replace the account-specific
-   values hard-coded in `infra/`, `k3s/`, `apps/example/kube/`, `scripts/cluster/deploy.sh`,
-   `.github/workflows/`, and `renovate.json` (domain & Pages project, GitHub org/repo & GHCR
-   registry, tailnet owner/domain & device hostnames, OVH app key & VPS, cluster-admin user). Delete
-   what the old org still holds first, or change the names `infra/` creates: S3 runner buckets
-   (`infra/storage.ts`) and API Gateway domains (`infra/api.ts`) are unique across AWS accounts, and
-   its Cloudflare and Hetzner resources block the new ones. Also delete the old `AWS_ROLE_ARN` repo
-   variable and use a new `backend.url` bucket (bootstrap stops on the old variable and skips
-   `stack init` for stacks the bucket already holds). Then continue at step 2 of
-   [New-Org Setup](#new-org-setup).
+</details>
 
-#### Add a Developer (SSO user)
+<details>
+<summary><strong>Add a developer (SSO user)</strong></summary>
 
-1. In **IAM Identity Center** (`us-west-1`) → **Users → Add user**.
-2. Assign their user `AdministratorAccess` on **`pandoks-dev`** (no access on `pandoks-production`,
-   or `ReadOnlyAccess` for logs; admins get `AdministratorAccess` on both).
-3. Add them to the GitHub repo (and Tailscale if they need cloud `dev` cluster access).
-4. Point them to [Developer Setup](#developer-setup) to run `./scripts/setup.sh` (`.aws/config`
-   already configures `pandoks-dev`, so it prompts only for SSO sign-in).
+---
+
+1. **Create SSO user:** Open **IAM Identity Center** (`us-west-1`) → **Users → Add user**.
+2. **Assign AWS access:** Grant `AdministratorAccess` on **`pandoks-dev`**.
+   - `pandoks-production`: no access, or `ReadOnlyAccess` for logs.
+   - Admins: `AdministratorAccess` on both accounts.
+3. **Grant repo & cluster access:** Add them to the GitHub repo (and Tailscale if they need cloud
+   `dev` cluster access).
+4. **Onboard:** Point them to [Developer Setup](#developer-setup) to run `./scripts/setup.sh`
+   (`.aws/config` already configures `pandoks-dev`, so it prompts only for SSO sign-in).
 
 ---
 
