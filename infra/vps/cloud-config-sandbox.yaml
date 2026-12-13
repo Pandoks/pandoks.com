@@ -1,0 +1,126 @@
+#cloud-config
+# env variables:
+# PRIVATE_IP_RANGE
+# K3S_AGENT_TOKEN
+# SERVER_API
+# NODE_IP
+package_update: true
+package_upgrade: true
+ssh_pwauth: false
+disable_root: true
+
+packages:
+  - bzip2
+  - curl
+
+write_files:
+  - path: /etc/nftables.conf
+    owner: root:root
+    permissions: '0755'
+    content: |
+      #!/usr/sbin/nft -f
+
+      flush ruleset
+
+      table bridge filter {
+        chain input {
+          type filter hook input priority filter; policy accept;
+
+          meta ibrname "cni0" ether type != { ip, arp } drop comment "Drop IPv6 and non-IPv4/ARP frames from pod bridge to host"
+        }
+
+        chain forward {
+          type filter hook forward priority filter; policy accept;
+
+          meta ibrname "cni0" drop comment "Drop same-bridge pod-to-pod frames (IPv4, IPv6, ARP)"
+        }
+      }
+
+      table inet filter {
+        chain sandbox_pod_pre_dnat {
+          ct state established,related accept comment "Return traffic"
+          ct state invalid drop comment "Invalid packets"
+
+          # NOTE: 10.43.0.0/16 is k3s's default service-cidr and 10.43.0.1 is kubernetes.default.svc.
+          ip daddr 10.43.0.1 drop comment "Block Kubernetes API Service VIP"
+          ip daddr 10.43.0.0/16 accept comment "Allow ClusterIP services"
+          drop comment "Default-drop pod egress"
+        }
+
+        chain sandbox_pod_post_dnat {
+          ct state established,related accept comment "Return traffic"
+
+          ip daddr { 169.254.0.0/16, ${PRIVATE_IP_RANGE} } drop comment "Block post-DNAT traffic to link-local/metadata and private node subnet"
+        }
+
+        chain prerouting {
+          # NOTE: runs after conntrack (-200) and before kube-proxy dstnat (-100) to allowlist pod destinations pre-DNAT.
+          type filter hook prerouting priority -110; policy accept;
+
+          iifname "cni0" jump sandbox_pod_pre_dnat
+        }
+
+        chain input {
+          type filter hook input priority -100; policy drop;
+
+          ct state established,related accept comment "Return traffic"
+          ct state invalid drop comment "Invalid packets"
+
+          iif "lo" accept comment "Loopback"
+          iifname "flannel.1" accept comment "K3s Flannel"
+          iifname "enp7s0" ip saddr ${PRIVATE_IP_RANGE} accept comment "Private network"
+
+          ip6 nexthdr ipv6-icmp accept comment "ICMPv6 (required for IPv6)"
+
+          limit rate 5/minute counter log prefix "nft-drop: "
+          counter drop
+        }
+
+        chain forward {
+          # NOTE: re-checks post-DNAT destinations (e.g. a ClusterIP backed by a host-network endpoint).
+          type filter hook forward priority filter; policy accept;
+
+          iifname "cni0" jump sandbox_pod_post_dnat
+        }
+      }
+  - path: /etc/systemd/system/k3s-agent.service.d/nftables.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [Unit]
+      Requires=nftables.service
+      After=nftables.service
+  - path: /etc/systemd/system/nftables.service.d/keep-rules.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [Service]
+      ExecStop=
+  - path: /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/runsc.toml
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
+        runtime_type = "io.containerd.runsc.v1"
+
+runcmd:
+  - |
+    set -eu
+
+    gvisor_version='release-20261207.4'
+    gvisor_sha256='f157f9b3e4d3697e66fa94fec803355471de95640a7588a4657b300a8bd89556'
+    sandbox_tmp=$(mktemp -d)
+    trap 'rm -rf "${sandbox_tmp}"' EXIT
+
+    curl -fsSL -o "${sandbox_tmp}/gvisor.tar.bz2" \
+      "https://github.com/gvisor/gvisor/releases/download/${gvisor_version}/gvisor-x86_64.tar.bz2"
+    printf '%s  %s\n' "${gvisor_sha256}" "${sandbox_tmp}/gvisor.tar.bz2" | sha256sum -c --strict --quiet -
+    tar -xjf "${sandbox_tmp}/gvisor.tar.bz2" -C /usr/local/bin
+
+    curl -sfL https://get.k3s.io | \
+      INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_AGENT_TOKEN}" sh -s - agent \
+        --server="${SERVER_API}" \
+        --node-ip="${NODE_IP}" \
+        --flannel-iface=enp7s0 \
+        --node-label=role=sandbox \
+        --node-taint=role=sandbox:NoSchedule

@@ -79,6 +79,7 @@
       "customType": "regex",
       "managerFilePatterns": [
         "/^infra/vps/cloud-config\\.yaml$/",
+        "/^infra/vps/cloud-config-sandbox\\.yaml$/",
         "/^k3s/overlays/cluster/cluster-upgrade-plan\\.yaml$/",
         "/^scripts/cluster/k3d\\.sh$/"
       ],
@@ -88,7 +89,10 @@
     },
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^scripts/cluster/k3d\\.sh$/"],
+      "managerFilePatterns": [
+        "/^infra/vps/cloud-config-sandbox\\.yaml$/",
+        "/^scripts/cluster/k3d\\.sh$/"
+      ],
       "matchStrings": ["(?<currentValue>release-\\d{8}\\.\\d+)"],
       "depNameTemplate": "gvisor/gvisor",
       "datasourceTemplate": "github-releases",
@@ -226,7 +230,7 @@
       "matchUpdateTypes": ["minor", "major"],
       "dependencyDashboardApproval": true,
       "prBodyNotes": [
-        "Check that k3s's [stable channel](https://update.k3s.io/v1-release/channels) has reached this minor, and read its [upgrade notes](https://docs.k3s.io/upgrades/manual). The Plans upgrade servers first, then agents."
+        "Check that k3s's [stable channel](https://update.k3s.io/v1-release/channels) has reached this minor, and read its [upgrade notes](https://docs.k3s.io/upgrades/manual). The Plans upgrade servers first, then workers; sandbox nodes are excluded and move to a new k3s only when replaced."
       ]
     },
     {
@@ -235,7 +239,7 @@
       "groupName": "gvisor",
       "dependencyDashboardApproval": true,
       "prBodyNotes": [
-        "Update the pinned SHA-256 checksums in `scripts/cluster/k3d.sh` from the release's `SHA256SUMS`."
+        "Update the pinned SHA-256 checksums in `infra/vps/cloud-config-sandbox.yaml` and `scripts/cluster/k3d.sh` from the release's `SHA256SUMS`."
       ]
     },
     {

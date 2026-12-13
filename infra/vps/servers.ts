@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as pulumi from '@pulumi/pulumi';
@@ -11,6 +12,14 @@ import { secrets } from '../secrets.ts';
 import { backupBucket, s3Endpoint } from '../storage.ts';
 
 const cloudInitConfig = readFileSync(join(import.meta.dirname, 'cloud-config.yaml'), 'utf8');
+const sandboxCloudInitConfig = readFileSync(
+  join(import.meta.dirname, 'cloud-config-sandbox.yaml'),
+  'utf8'
+);
+
+const k3sAgentToken = secrets.hetzner.K3sToken.apply((token) =>
+  createHmac('sha256', token).update('k3s-agent-token').digest('hex')
+);
 
 export const deleteServerFromTailnet = new pulumi.ResourceHook(
   'DeleteServerFromTailnet',
@@ -38,13 +47,12 @@ export const deleteServerFromTailnet = new pulumi.ResourceHook(
 
 export function createServers(
   serverArgs: {
-    type: 'control-plane' | 'worker';
     serverCount: number;
     network: { network: hcloud.Network; subnet: hcloud.NetworkSubnet };
-    startingOctet: number;
+    sandboxIpRange: string;
     loadBalancersPerNode: number;
     loadBalancers: { loadbalancer: hcloud.LoadBalancer; network: hcloud.LoadBalancerNetwork }[];
-  },
+  } & ({ type: 'control-plane' | 'worker'; startingOctet: number } | { type: 'sandbox' }),
   hcloudServerArgs: {
     type: string;
     image: string;
@@ -61,9 +69,23 @@ export function createServers(
     );
   }
 
+  const isSandbox = serverArgs.type === 'sandbox';
+  const [sandboxBaseIp, sandboxPrefix] = serverArgs.sandboxIpRange.split('/');
+  const sandboxOctets = sandboxBaseIp.split('.');
+  const sandboxCapacity = 2 ** (32 - Number(sandboxPrefix));
+  if (isSandbox && serverArgs.serverCount > sandboxCapacity) {
+    throw new Error(
+      `You can only have ${sandboxCapacity} sandbox nodes in ${serverArgs.sandboxIpRange}. Currently: ${serverArgs.serverCount}`
+    );
+  }
+
   const servers: hcloud.Server[] = [];
 
-  const nodeResourceName = serverArgs.type === 'control-plane' ? 'ControlPlane' : 'Worker';
+  const nodeResourceName = {
+    'control-plane': 'ControlPlane',
+    worker: 'Worker',
+    sandbox: 'Sandbox'
+  }[serverArgs.type];
 
   const placementGroups =
     serverArgs.type === 'control-plane'
@@ -74,8 +96,8 @@ export function createServers(
           })
         ]
       : Array.from({ length: Math.ceil(serverArgs.serverCount / 10) }).map((_, i) => {
-          return new hcloud.PlacementGroup(`HetznerWorkerPlacementGroup${i}`, {
-            name: `workers-${i}`,
+          return new hcloud.PlacementGroup(`Hetzner${nodeResourceName}PlacementGroup${i}`, {
+            name: `${serverArgs.type === 'worker' ? 'workers' : serverArgs.type}-${i}`,
             type: 'spread'
           });
         });
@@ -84,35 +106,42 @@ export function createServers(
     const serverRole: 'bootstrap' | 'server' | 'worker' =
       serverArgs.type === 'control-plane' ? (i === 0 ? 'bootstrap' : 'server') : 'worker';
 
-    const ip = serverArgs.network.subnet.ipRange.apply(
-      (ipRange) => `${ipRange.split('.').slice(0, 3).join('.')}.${serverArgs.startingOctet + i}`
-    );
+    const ip = isSandbox
+      ? `${sandboxOctets.slice(0, 3).join('.')}.${Number(sandboxOctets[3]) + i}`
+      : serverArgs.network.subnet.ipRange.apply(
+          (ipRange) => `${ipRange.split('.').slice(0, 3).join('.')}.${serverArgs.startingOctet + i}`
+        );
     const clusterTailscaleHostname = `${STAGE_NAME}-cluster`;
     if (serverRole === 'bootstrap') {
       bootstrap.ip = ip;
     }
 
-    const registrationTailnetAuthKey = new tailscale.TailnetKey(
-      `Hetzner${nodeResourceName}Server${i}TailnetRegistrationAuthKey`,
-      {
-        description: `hcloud ${serverArgs.type} ${i} node reg`,
-        reusable: false,
-        expiry: 1800, // 30 minutes
-        preauthorized: true,
-        tags: ['tag:hetzner', `tag:${STAGE_NAME}`, `tag:${serverArgs.type}`]
-      },
-      { dependsOn: tailscaleAcl }
-    );
+    const registrationTailnetAuthKey = isSandbox
+      ? undefined
+      : new tailscale.TailnetKey(
+          `Hetzner${nodeResourceName}Server${i}TailnetRegistrationAuthKey`,
+          {
+            description: `hcloud ${serverArgs.type} ${i} node reg`,
+            reusable: false,
+            expiry: 1800, // 30 minutes
+            preauthorized: true,
+            tags: ['tag:hetzner', `tag:${STAGE_NAME}`, `tag:${serverArgs.type}`]
+          },
+          { dependsOn: tailscaleAcl }
+        );
 
-    const tailscaleHostname = `${STAGE_NAME}-hetzner-${serverArgs.type}-server-${i}`;
+    const tailscaleHostname = isSandbox
+      ? undefined
+      : `${STAGE_NAME}-hetzner-${serverArgs.type}-server-${i}`;
 
     const userData = pulumi
       .all([
         serverArgs.network.subnet.ipRange,
-        secrets.hetzner.K3sToken,
+        serverRole === 'worker' ? undefined : secrets.hetzner.K3sToken,
+        k3sAgentToken,
         ip,
         bootstrap.ip,
-        registrationTailnetAuthKey.key,
+        registrationTailnetAuthKey?.key,
         kubernetesOperatorOauthClient?.id,
         kubernetesOperatorOauthClient?.key,
         s3Endpoint,
@@ -124,6 +153,7 @@ export function createServers(
         ([
           PRIVATE_IP_RANGE,
           K3S_TOKEN,
+          K3S_AGENT_TOKEN,
           NODE_IP,
           bootstrapIp,
           REGISTRATION_TAILNET_AUTH_KEY,
@@ -137,7 +167,9 @@ export function createServers(
           const environments = {
             STAGE_NAME,
             PRIVATE_IP_RANGE,
+            SANDBOX_IP_RANGE: serverArgs.sandboxIpRange,
             K3S_TOKEN,
+            K3S_AGENT_TOKEN,
             SERVER_API: `https://${bootstrapIp}:6443`,
             NODE_IP,
             ROLE: serverRole,
@@ -151,7 +183,10 @@ export function createServers(
             S3_ACCESS_KEY,
             S3_SECRET_KEY
           };
-          return renderCloudInit({ config: cloudInitConfig, environment: environments });
+          return renderCloudInit({
+            config: isSandbox ? sandboxCloudInitConfig : cloudInitConfig,
+            environment: environments
+          });
         }
       );
 
@@ -175,16 +210,14 @@ export function createServers(
         networks: [{ networkId: serverArgs.network.network.id.apply((id) => parseInt(id)), ip }],
         publicNets: [{ ipv4Enabled: true, ipv6Enabled: true }],
         shutdownBeforeDeletion: true,
-        labels: { tailscale: tailscaleHostname },
+        ...(tailscaleHostname ? { labels: { tailscale: tailscaleHostname } } : {}),
         userData
       },
       {
         dependsOn: dependencies,
         ignoreChanges: isProduction ? ['userData'] : [],
         protect: isProduction,
-        hooks: {
-          afterDelete: [deleteServerFromTailnet]
-        }
+        ...(isSandbox ? {} : { hooks: { afterDelete: [deleteServerFromTailnet] } })
       }
     );
     bootstrap.server = bootstrap.server ?? server;
