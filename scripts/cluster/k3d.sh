@@ -15,27 +15,28 @@ ensure_gvisor() {
     *) die "Unsupported Docker architecture for gVisor: ${ensure_gvisor_arch}" ;;
   esac
 
-  ensure_gvisor_parent="${GVISOR_CACHE_ROOT}/${GVISOR_VERSION}/${ensure_gvisor_arch}"
-  GVISOR_BIN_DIR="${ensure_gvisor_parent}/bin"
+  ensure_gvisor_version_dir="${GVISOR_CACHE_ROOT}/${GVISOR_VERSION}/${ensure_gvisor_arch}"
+  GVISOR_BIN_DIR="${ensure_gvisor_version_dir}/bin"
 
-  if [ ! -d "${GVISOR_BIN_DIR}" ]; then
+  if [ ! -x "${GVISOR_BIN_DIR}/runsc" ]; then
     ensure_gvisor_url="https://github.com/gvisor/gvisor/releases/download/${GVISOR_VERSION}/gvisor-${ensure_gvisor_arch}.tar.bz2"
-    mkdir -p "${ensure_gvisor_parent}"
-    ensure_gvisor_tmp=$(mktemp -d "${ensure_gvisor_parent}/tmp.XXXXXX")
-    ensure_gvisor_tarball="${ensure_gvisor_tmp}/gvisor.tar.bz2"
+    ensure_gvisor_staging_dir="${ensure_gvisor_version_dir}/staging"
+    ensure_gvisor_tarball="${ensure_gvisor_version_dir}/gvisor.tar.bz2"
+
+    rm -rf "${ensure_gvisor_staging_dir}" "${ensure_gvisor_tarball}"
+    mkdir -p "${ensure_gvisor_staging_dir}"
 
     echo "Downloading gVisor ${GVISOR_VERSION} (${ensure_gvisor_arch})..."
     curl -fsSL -o "${ensure_gvisor_tarball}" "${ensure_gvisor_url}"
-    printf '%s  %s\n' "${ensure_gvisor_sha256}" "${ensure_gvisor_tarball}" | sha256sum -c - > /dev/null 2>&1 \
-      || die "gVisor checksum mismatch (expected ${ensure_gvisor_sha256})"
+    printf '%s  %s\n' "${ensure_gvisor_sha256}" "${ensure_gvisor_tarball}" | sha256sum -c --strict --quiet -
 
-    mkdir -p "${ensure_gvisor_tmp}/bin"
-    tar -xjf "${ensure_gvisor_tarball}" -C "${ensure_gvisor_tmp}/bin"
+    tar -xjf "${ensure_gvisor_tarball}" -C "${ensure_gvisor_staging_dir}"
     # NOTE: gVisor Sentry re-execs from gvisor-bin/ as an unprivileged user
-    chmod -R a+rX "${ensure_gvisor_tmp}/bin"
+    chmod -R a+rX "${ensure_gvisor_staging_dir}"
 
-    mv "${ensure_gvisor_tmp}/bin" "${GVISOR_BIN_DIR}"
-    rm -rf "${ensure_gvisor_tmp}"
+    rm -rf "${GVISOR_BIN_DIR}"
+    mv "${ensure_gvisor_staging_dir}" "${GVISOR_BIN_DIR}"
+    rm -f "${ensure_gvisor_tarball}"
     log_ok "gVisor ${GVISOR_VERSION} (${ensure_gvisor_arch}) cached"
   fi
 
@@ -166,8 +167,6 @@ cmd_k3d_start() {
     echo "k3d cluster 'local-cluster' not found. Nothing to start."
     return 0
   fi
-
-  ensure_gvisor
 
   echo "Starting k3d cluster 'local-cluster'..."
   k3d cluster start local-cluster

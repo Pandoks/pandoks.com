@@ -66,7 +66,7 @@ var _ = SynchronizedBeforeSuite(func() {
 	}
 	e2e.MustRun("", "kubectl", "-n", "agent-sandbox-system", "rollout", "status", "deploy/agent-sandbox-controller", "--timeout=180s")
 
-	renderedSandbox, err := runLocal("kustomize", "build", filepath.Join(root, "k3s/sandbox"), "--load-restrictor", "LoadRestrictionsNone")
+	renderedSandbox, err := runLocal("kustomize", "build", filepath.Join(root, "k3s/overlays/sandbox"), "--load-restrictor", "LoadRestrictionsNone")
 	Expect(err).NotTo(HaveOccurred())
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox:${ImageTag}", sandboxImage)
 

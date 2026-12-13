@@ -16,7 +16,7 @@ pnpm --filter @pandoks.com/sandbox local:push
 
 ## Cluster Manifests
 
-`k3s/sandbox/` provisions the `gvisor` `RuntimeClass`, `sandbox` namespace (Pod Security
+`k3s/overlays/sandbox/` provisions the `gvisor` `RuntimeClass`, `sandbox` namespace (Pod Security
 `restricted`, `ResourceQuota`, `LimitRange`, `ValidatingAdmissionPolicy` requiring
 `runtimeClassName: gvisor`, default-deny `NetworkPolicy`), `SandboxTemplate/sandbox`, and
 `SandboxWarmPool/sandbox` (`2` replicas on dev, patched to `1` on local). `scripts/cluster/k3d.sh`

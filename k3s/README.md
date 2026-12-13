@@ -20,9 +20,9 @@ k3s/
     core/                    # MetalLB pool, cert-manager issuers, shared ClusterRoles, Tailscale credentials
     apps/                    # References to apps/*/kube
     monitoring/              # HAProxy Grafana dashboards
-  sandbox/                   # Sandbox platform (local + dev): gVisor RuntimeClass, namespace guardrails, template, warm pool
   overlays/                  # deploy <env> (includes base + bootstrap/<env>)
     local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
+    sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, template, warm pool
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
     dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, ghcr-auth)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
