@@ -221,7 +221,8 @@
         "kubernetes-sigs/agent-sandbox",
         "registry.k8s.io/agent-sandbox/agent-sandbox-controller"
       ],
-      "groupName": "agent-sandbox"
+      "groupName": "agent-sandbox",
+      "dependencyDashboardApproval": true
     },
     {
       "description": "Kubernetes can't skip minors, so each k3s minor is its own PR.",

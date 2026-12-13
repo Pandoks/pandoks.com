@@ -38,9 +38,9 @@ mise exec -- go tool ginkgo -p ./packages/sandbox/e2e -- \
   --sandbox-image=local-registry:5000/sandbox:latest
 ```
 
-The chart is read from the checkout on every run. An image flag left out uses the chart's default,
-main's image on GHCR, which is `linux/amd64` only, so on Apple Silicon pass every image; rebuild and
-push one after changing it.
+Each run reads the chart or overlay from the checkout. Omitted image flags default to main's images
+on GHCR, which are `linux/amd64` only. On Apple Silicon, pass every image and rebuild and push any
+image you change.
 
 Run some specs with `--label-filter`, list them with `--dry-run -v`, and tear the cluster down with
 `pnpm local:destroy`.
