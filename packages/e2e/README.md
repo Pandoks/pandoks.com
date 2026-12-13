@@ -35,7 +35,8 @@ mise exec -- go tool ginkgo -p ./packages/valkey/e2e -- \
 
 # Or the sandbox platform suite (after building/pushing @pandoks.com/sandbox):
 mise exec -- go tool ginkgo -p ./packages/sandbox/e2e -- \
-  --sandbox-image=local-registry:5000/sandbox:latest
+  --sandbox-image=local-registry:5000/sandbox:latest \
+  --sandbox-gateway-image=local-registry:5000/sandbox-gateway:latest
 ```
 
 The chart is read from the checkout on every run. An image flag left out uses the chart's default,

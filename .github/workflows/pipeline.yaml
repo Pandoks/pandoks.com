@@ -42,6 +42,10 @@ on:
         description: 'Image · sandbox'
         type: boolean
         default: false
+      sandbox-gateway:
+        description: 'Image · sandbox-gateway'
+        type: boolean
+        default: false
       postgres-chart:
         description: 'Chart · postgres'
         type: boolean

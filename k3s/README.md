@@ -22,9 +22,9 @@ k3s/
     monitoring/              # HAProxy Grafana dashboards
   overlays/                  # deploy <env> (includes base + bootstrap/<env>)
     local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
-    sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, template, warm pool
+    sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, gateway, template, warm pool
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
-    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, ghcr-auth)
+    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, ghcr-auth, CLIProxyAPI egress Service)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
 ```
 

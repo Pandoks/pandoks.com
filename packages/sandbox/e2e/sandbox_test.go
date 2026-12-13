@@ -12,7 +12,11 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-const sandboxNamespace = "sandbox"
+const (
+	sandboxNamespace       = "sandbox"
+	sandboxSystemNamespace = "sandbox-system"
+	gatewayClusterIP       = "10.43.0.50"
+)
 
 func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%s", prefix, strings.ToLower(rand.Text()[:6]))
@@ -22,6 +26,8 @@ func dumpSandboxDiagnostics() {
 	for _, kubectlArguments := range [][]string{
 		{"-n", sandboxNamespace, "get", "sandboxwarmpools,sandboxclaims,sandboxes,pods", "-o", "wide"},
 		{"-n", sandboxNamespace, "get", "events", "--sort-by=.lastTimestamp"},
+		{"-n", sandboxSystemNamespace, "get", "deployments,services,pods,networkpolicies", "-o", "wide"},
+		{"-n", sandboxSystemNamespace, "logs", "deploy/sandbox-gateway", "--tail=40"},
 		{"-n", "agent-sandbox-system", "logs", "deploy/agent-sandbox-controller", "--tail=40"},
 	} {
 		output, err := e2e.Run("", "kubectl", kubectlArguments...)
@@ -295,6 +301,8 @@ Promise.all([probe('127.0.0.1'), probe('::1')])
 				"get", "pod", peerPod, "-o", "jsonpath={.status.podIP}"))
 			coreDNSPodIP := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", "kube-system", "get", "pods",
 				"-l", "k8s-app=kube-dns", "-o", "jsonpath={.items[0].status.podIP}"))
+			gatewayPodIP := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxSystemNamespace, "get", "pods",
+				"-l", "app.kubernetes.io/name=sandbox-gateway", "-o", "jsonpath={.items[0].status.podIP}"))
 
 			cni0IP4Raw, err := runLocal("docker", "exec", sandboxNode, "sh", "-c",
 				`ip -4 -o addr show dev cni0 | awk '{split($4,a,"/"); print a[1]}'`)
@@ -333,6 +341,7 @@ console.log(ll.address);
 				{Name: "peer-pod-ipv4", Host: peerPodIP4, Port: 8080},
 				{Name: "peer-pod-ipv6-ll", Host: peerLL + "%eth0", Port: 8080},
 				{Name: "coredns-pod-ipv4", Host: coreDNSPodIP, Port: 53},
+				{Name: "gateway-health-port", Host: gatewayPodIP, Port: 8081},
 				{Name: "external-ipv4", Host: "1.1.1.1", Port: 443},
 				{Name: "external-ipv6", Host: "2606:4700:4700::1111", Port: 443},
 			}
@@ -395,6 +404,186 @@ async function checkTCP(target) {
 					result.Name, result.Host, result.Port, result.Connected, result.Reason)
 				Expect(result.Connected).To(BeFalse(),
 					"expected %s (%s:%d) to be blocked, but connection succeeded", result.Name, result.Host, result.Port)
+			}
+		})
+	})
+
+	Context("gateway", Ordered, func() {
+		var sandboxPod string
+
+		BeforeAll(func() {
+			claimName := uniqueName("e2e-gateway")
+			createClaim(claimName, 5*time.Minute, true)
+			sandboxPod = waitForClaimReady(claimName)
+		})
+
+		It("runs sandbox-gateway on an ordinary node with ordinary runtime", func() {
+			runtimeClass := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxSystemNamespace,
+				"get", "pods", "-l", "app.kubernetes.io/name=sandbox-gateway", "-o", "jsonpath={.items[0].spec.runtimeClassName}"))
+			Expect(runtimeClass).To(BeEmpty())
+
+			nodeName := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxSystemNamespace,
+				"get", "pods", "-l", "app.kubernetes.io/name=sandbox-gateway", "-o", "jsonpath={.items[0].spec.nodeName}"))
+			nodeRole := strings.TrimSpace(e2e.MustRun("", "kubectl",
+				"get", "node", nodeName, "-o", "jsonpath={.metadata.labels.role}"))
+			Expect(nodeRole).NotTo(Equal("sandbox"))
+		})
+
+		It("allows allowlisted HTTPS hosts through the egress proxy", func() {
+			gitOutput, err := sandboxExec(sandboxPod, "git", "ls-remote", "https://github.com/octocat/Hello-World.git", "HEAD")
+			Expect(err).NotTo(HaveOccurred(), "git ls-remote failed: %s", gitOutput)
+			Expect(gitOutput).To(ContainSubstring("HEAD"))
+
+			npmOutput, err := sandboxExec(sandboxPod, "sh", "-c",
+				"curl -fsS --max-time 20 https://registry.npmjs.org/left-pad/latest | jq -er .name")
+			Expect(err).NotTo(HaveOccurred(), "npm registry fetch failed: %s", npmOutput)
+			Expect(strings.TrimSpace(npmOutput)).To(Equal("left-pad"))
+		})
+
+		It("refuses unlisted hosts, IP literals, non-443 ports, plain HTTP, and cluster-internal names", func() {
+			probeScript := fmt.Sprintf(`
+const net = require('net');
+
+function sendRaw(raw) {
+  return new Promise((resolve, reject) => {
+    const sock = net.createConnection({ host: %q, port: 3128 });
+    let data = '';
+    sock.setTimeout(5000, () => { sock.destroy(); reject(new Error('timeout')); });
+    sock.on('connect', () => sock.write(raw));
+    sock.on('data', chunk => {
+      data += chunk.toString();
+      if (data.includes('\r\n\r\n')) {
+        sock.destroy();
+        resolve(data.split('\r\n')[0]);
+      }
+    });
+    sock.on('end', () => resolve(data.split('\r\n')[0]));
+    sock.on('error', reject);
+  });
+}
+
+(async () => {
+  const checks = [
+    { name: 'unlisted-host', req: 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n', want: '403' },
+    { name: 'ip-literal', req: 'CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\n\r\n', want: '403' },
+    { name: 'port-80', req: 'CONNECT github.com:80 HTTP/1.1\r\nHost: github.com:80\r\n\r\n', want: '403' },
+    { name: 'cluster-internal', req: 'CONNECT kubernetes.default.svc.cluster.local:443 HTTP/1.1\r\nHost: kubernetes.default.svc.cluster.local:443\r\n\r\n', want: '403' },
+    { name: 'plain-http', req: 'GET http://github.com/ HTTP/1.1\r\nHost: github.com\r\n\r\n', want: '405' },
+  ];
+  const results = [];
+  for (const check of checks) {
+    const statusLine = await sendRaw(check.req);
+    results.push({ name: check.name, statusLine, want: check.want });
+  }
+  console.log(JSON.stringify(results));
+})();
+`, gatewayClusterIP)
+
+			output, err := sandboxExec(sandboxPod, "node", "-e", probeScript)
+			Expect(err).NotTo(HaveOccurred(), "egress refusal probe failed: %s", output)
+
+			var results []struct {
+				Name       string `json:"name"`
+				StatusLine string `json:"statusLine"`
+				Want       string `json:"want"`
+			}
+			Expect(json.Unmarshal([]byte(output), &results)).To(Succeed(), "raw output: %s", output)
+			for _, res := range results {
+				GinkgoWriter.Printf("egress probe %-18s -> %s\n", res.Name, res.StatusLine)
+				Expect(res.StatusLine).To(ContainSubstring(" "+res.Want+" "), "probe %s returned %q", res.Name, res.StatusLine)
+			}
+		})
+
+		It("enforces LLM routes and api/ models and fails clearly when no upstream is configured", func() {
+			checkScript := `
+set -eu
+status() {
+  curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$@"
+}
+test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"claude-opus-5-5"}' "${ANTHROPIC_BASE_URL}/v1/messages")" = "403"
+test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/claude-haiku-5-5"}' "${ANTHROPIC_BASE_URL}/v1/models")" = "404"
+test "$(status -X GET "${ANTHROPIC_BASE_URL}/v1/messages")" = "405"
+test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/claude-haiku-5-5"}' "${ANTHROPIC_BASE_URL}/v1/messages")" = "503"
+test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"gpt-5"}' "${OPENAI_BASE_URL}/chat/completions")" = "403"
+test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/gpt-5"}' "${OPENAI_BASE_URL}/chat/completions")" = "503"
+test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/gpt-5"}' "${OPENAI_BASE_URL}/responses")" = "503"
+echo LLM_POLICY_OK
+`
+			output, err := sandboxExec(sandboxPod, "sh", "-c", checkScript)
+			Expect(err).NotTo(HaveOccurred(), "LLM proxy check failed: %s", output)
+			Expect(strings.TrimSpace(output)).To(Equal("LLM_POLICY_OK"))
+		})
+
+		It("blocks pods outside the sandbox namespace from reaching the gateway", func() {
+			outsiderName := uniqueName("e2e-outsider")
+			manifest := fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: default
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: %s
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+`, outsiderName, sandboxImage)
+			e2e.MustRun(manifest, "kubectl", "create", "-f", "-")
+			DeferCleanup(func() {
+				_, _ = e2e.Run("", "kubectl", "-n", "default", "delete", "pod", outsiderName, "--ignore-not-found", "--wait=false")
+			})
+
+			e2e.MustRun("", "kubectl", "-n", "default", "wait", "--for=condition=Ready", "pod/"+outsiderName, "--timeout=90s")
+
+			gatewayPodIP := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxSystemNamespace, "get", "pods",
+				"-l", "app.kubernetes.io/name=sandbox-gateway", "-o", "jsonpath={.items[0].status.podIP}"))
+
+			probeScript := fmt.Sprintf(`
+const net = require('net');
+const targets = [
+  { name: 'svc-egress', host: %q, port: 3128 },
+  { name: 'svc-llm', host: %q, port: 8080 },
+  { name: 'pod-egress', host: %q, port: 3128 },
+  { name: 'pod-llm', host: %q, port: 8080 },
+];
+Promise.all(targets.map(t => new Promise(resolve => {
+  const sock = net.createConnection({ host: t.host, port: t.port });
+  let done = false;
+  const finish = (connected, reason) => {
+    if (done) return;
+    done = true;
+    sock.destroy();
+    resolve({ name: t.name, connected, reason });
+  };
+  sock.setTimeout(2500, () => finish(false, 'timeout'));
+  sock.on('connect', () => finish(true, 'connected'));
+  sock.on('error', err => finish(false, err.code || err.message));
+}))).then(res => console.log(JSON.stringify(res)));
+`, gatewayClusterIP, gatewayClusterIP, gatewayPodIP, gatewayPodIP)
+
+			output, err := e2e.Run("", "kubectl", "-n", "default", "exec", outsiderName, "--", "node", "-e", probeScript)
+			Expect(err).NotTo(HaveOccurred(), "outsider probe failed: %s", output)
+
+			var results []struct {
+				Name      string `json:"name"`
+				Connected bool   `json:"connected"`
+				Reason    string `json:"reason"`
+			}
+			Expect(json.Unmarshal([]byte(output), &results)).To(Succeed(), "raw output: %s", output)
+			for _, res := range results {
+				GinkgoWriter.Printf("outsider probe %-12s -> connected=%v (%s)\n", res.Name, res.Connected, res.Reason)
+				Expect(res.Connected).To(BeFalse(), "outsider pod unexpectedly reached %s", res.Name)
 			}
 		})
 	})

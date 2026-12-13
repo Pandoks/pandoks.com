@@ -4,7 +4,12 @@
   "type": "module",
   "sideEffects": false,
   "scripts": {
-    "local:build": "docker build -f ./Dockerfile ../../ -t localhost:12345/sandbox:latest",
-    "local:push": "docker push localhost:12345/sandbox:latest"
+    "local:build": "pnpm run /^local:build:/",
+    "local:build:image": "docker build -f ./Dockerfile ../../ -t localhost:12345/sandbox:latest",
+    "local:build:gateway": "docker build -f ./gateway/Dockerfile ../../ -t localhost:12345/sandbox-gateway:latest",
+    "local:push": "pnpm run /^local:push:/",
+    "local:push:image": "docker push localhost:12345/sandbox:latest",
+    "local:push:gateway": "docker push localhost:12345/sandbox-gateway:latest",
+    "test": "go test -C ./gateway -v ./..."
   }
 }

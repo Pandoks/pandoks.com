@@ -18,10 +18,11 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var sandboxImage string
+var sandboxImage, gatewayImage string
 
 func init() {
 	flag.StringVar(&sandboxImage, "sandbox-image", "ghcr.io/pandoks/sandbox:latest", "Sandbox image to test")
+	flag.StringVar(&gatewayImage, "sandbox-gateway-image", "ghcr.io/pandoks/sandbox-gateway:latest", "Sandbox gateway image to test")
 }
 
 func TestSandbox(t *testing.T) {
@@ -69,14 +70,25 @@ var _ = SynchronizedBeforeSuite(func() {
 	renderedSandbox, err := runLocal("kustomize", "build", filepath.Join(root, "k3s/overlays/sandbox"), "--load-restrictor", "LoadRestrictionsNone")
 	Expect(err).NotTo(HaveOccurred())
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox:${ImageTag}", sandboxImage)
+	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-gateway:${ImageTag}", gatewayImage)
 
 	e2e.MustRun(renderedSandbox, "kubectl", "apply", "--server-side", "--force-conflicts", "-f", "-")
 	e2e.MustRun("", "kubectl", "-n", "sandbox", "patch", "sandboxwarmpool", "sandbox",
 		"--type=merge", "--patch-file", filepath.Join(root, "k3s/overlays/local/sandbox-patch.yaml"))
 
+	e2e.MustRun("", "kubectl", "-n", "sandbox-system", "rollout", "status", "deploy/sandbox-gateway", "--timeout=180s")
+
 	Eventually(func(g Gomega) {
 		readyReplicas, err := e2e.Run("", "kubectl", "-n", "sandbox", "get", "sandboxwarmpool", "sandbox", "-o", "jsonpath={.status.readyReplicas}")
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(strings.TrimSpace(readyReplicas)).To(Equal("1"))
+
+		// Ensure the warm pod reflects the current SandboxTemplate env after template updates.
+		warmPods := warmPoolPodNames()
+		g.Expect(warmPods).To(HaveLen(1))
+		proxyEnv, err := e2e.Run("", "kubectl", "-n", "sandbox", "get", "pod", warmPods[0],
+			"-o", `jsonpath={.spec.containers[0].env[?(@.name=="HTTPS_PROXY")].value}`)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(strings.TrimSpace(proxyEnv)).To(Equal("http://10.43.0.50:3128"))
 	}).WithTimeout(3 * time.Minute).Should(Succeed())
 }, func() {})
