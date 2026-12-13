@@ -11,6 +11,9 @@ usage() {
   printf "  %bdeploy%b          Deploy environment overlay to cluster\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Usage: deploy <local|dev|prod> [--bootstrap] [--dry-run]\n\n" >&2
 
+  printf "  %bsandbox%b         Manage isolated gVisor agent sandboxes\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Usage: sandbox <local|dev> <create|exec|run|list|delete>\n\n" >&2
+
   printf "Run '%s <command> --help' for more information on a command.\n\n" "$0" >&2
 
   exit "${1:-0}"
@@ -123,6 +126,49 @@ usage_deploy() {
   printf "  %s deploy dev --dry-run\n" "$0" >&2
   printf "  %s deploy prod\n" "$0" >&2
   printf "  %s deploy prod --kubeconfig ~/.kube/prod-config\n\n" "$0" >&2
+
+  exit "${1:-0}"
+}
+
+usage_sandbox() {
+  printf "%bUsage:%b %s sandbox <local|dev> <subcommand> [options] [args...]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
+  printf "Manage isolated gVisor sandboxes (local and dev only; prod is refused).\n\n" >&2
+
+  printf "%bEnvironments:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %blocal%b           Local k3d cluster (context: k3d-local-cluster)\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bdev%b             Dev cluster via Tailscale (context: dev-cluster.tailb2c81d.ts.net)\n\n" "${GREEN}" "${NORMAL}" >&2
+
+  printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %bcreate%b [--ttl <dur>] [--timeout <dur>]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Create a SandboxClaim against the warm pool, wait until Ready,\n" >&2
+  printf "      and print its name to stdout.\n\n" >&2
+
+  printf "  %bexec%b <name> [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Run a command inside a sandbox, streaming stdout/stderr and\n" >&2
+  printf "      returning its exit code. Opens an interactive shell when no\n" >&2
+  printf "      command is given and a terminal is attached.\n\n" >&2
+
+  printf "  %brun%b [--ttl <dur>] [--timeout <dur>] [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      One-shot: create a sandbox, run the command (or interactive\n" >&2
+  printf "      shell), delete the sandbox on any outcome, and exit with the\n" >&2
+  printf "      command's exit code.\n\n" >&2
+
+  printf "  %blist%b\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      List active sandbox claims (name, ready state, age, expiry).\n\n" >&2
+
+  printf "  %bdelete%b <name>\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Delete a sandbox claim and wait until its backing pod is gone.\n\n" >&2
+
+  printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %b--ttl%b <dur>     Sandbox lifetime (<N><s|m|h>, default: 1h)\n" "${YELLOW}" "${NORMAL}" >&2
+  printf "  %b--timeout%b <dur> Ready wait timeout (<N><s|m|h>, default: 120s)\n\n" "${YELLOW}" "${NORMAL}" >&2
+
+  printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %s sandbox local run -- uname -a\n" "$0" >&2
+  printf "  %s sandbox local create --ttl 30m\n" "$0" >&2
+  printf "  %s sandbox local exec <name> -- git status\n" "$0" >&2
+  printf "  %s sandbox local list\n" "$0" >&2
+  printf "  %s sandbox local delete <name>\n\n" "$0" >&2
 
   exit "${1:-0}"
 }

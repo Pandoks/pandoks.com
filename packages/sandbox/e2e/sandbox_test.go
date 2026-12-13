@@ -1,10 +1,14 @@
 package sandbox_test
 
 import (
+	"bytes"
 	"crypto/rand"
 	"e2e"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -585,6 +589,65 @@ Promise.all(targets.map(t => new Promise(resolve => {
 				GinkgoWriter.Printf("outsider probe %-12s -> connected=%v (%s)\n", res.Name, res.Connected, res.Reason)
 				Expect(res.Connected).To(BeFalse(), "outsider pod unexpectedly reached %s", res.Name)
 			}
+		})
+	})
+
+	Context("cli", func() {
+		runClusterCLI := func(arguments ...string) (string, string, int) {
+			command := exec.Command(filepath.Join(repoRoot(), "scripts/cluster/main.sh"), arguments...)
+			var stdout, stderr bytes.Buffer
+			command.Stdout, command.Stderr = &stdout, &stderr
+			err := command.Run()
+			if err == nil {
+				return stdout.String(), stderr.String(), 0
+			}
+			var exitErr *exec.ExitError
+			Expect(errors.As(err, &exitErr)).To(BeTrue(), "unexpected exec error: %v", err)
+			return stdout.String(), stderr.String(), exitErr.ExitCode()
+		}
+
+		It("refuses prod and supports run, create, list, exec, and delete through the real CLI", func() {
+			_, prodStderr, prodCode := runClusterCLI("sandbox", "prod", "list")
+			Expect(prodCode).To(Equal(1))
+			Expect(prodStderr).To(ContainSubstring("prod"))
+
+			runStdout, runStderr, runCode := runClusterCLI(
+				"sandbox", "local", "run", "--ttl", "5m", "--",
+				"sh", "-c", "echo CLI_OUT; echo CLI_ERR >&2; exit 42",
+			)
+			Expect(runCode).To(Equal(42), "stderr: %s", runStderr)
+			Expect(runStdout).To(Equal("CLI_OUT\n"))
+			Expect(runStderr).To(ContainSubstring("CLI_ERR"))
+
+			remainingAfterRun := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxNamespace,
+				"get", "sandboxclaims", "-o", "jsonpath={.items[*].metadata.name}"))
+			Expect(remainingAfterRun).To(BeEmpty(), "sandbox run leaked claim(s): %s", remainingAfterRun)
+
+			createStdout, createStderr, createCode := runClusterCLI("sandbox", "local", "create", "--ttl", "5m")
+			Expect(createCode).To(Equal(0), "stderr: %s", createStderr)
+			claimName := strings.TrimSpace(createStdout)
+			Expect(claimName).To(HavePrefix("sandbox-"))
+			Expect(createStdout).To(Equal(claimName + "\n"))
+			DeferCleanup(func() {
+				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
+			})
+
+			listStdout, listStderr, listCode := runClusterCLI("sandbox", "local", "list")
+			Expect(listCode).To(Equal(0), "stderr: %s", listStderr)
+			Expect(listStdout).To(ContainSubstring("NAME"))
+			Expect(listStdout).To(ContainSubstring(claimName))
+
+			execStdout, execStderr, execCode := runClusterCLI("sandbox", "local", "exec", claimName, "--", "uname", "-a")
+			Expect(execCode).To(Equal(0), "stderr: %s", execStderr)
+			Expect(strings.ToLower(execStdout)).To(ContainSubstring("gvisor"))
+
+			deleteStdout, deleteStderr, deleteCode := runClusterCLI("sandbox", "local", "delete", claimName)
+			Expect(deleteCode).To(Equal(0), "stderr: %s", deleteStderr)
+			Expect(deleteStdout).To(BeEmpty())
+
+			_, claimErr := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claimName)
+			Expect(claimErr).To(HaveOccurred())
+			Expect(claimErr.Error()).To(ContainSubstring("NotFound"))
 		})
 	})
 })

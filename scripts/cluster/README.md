@@ -10,16 +10,17 @@ scripts—no Bash-specific features are required.
 ./scripts/cluster/main.sh <command> [subcommand] [options]
 ```
 
-Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, or `deploy` to view
-detailed options. Package scripts in `package.json` are wired directly to
+Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, `deploy`, or `sandbox` to
+view detailed options. Package scripts in `package.json` are wired directly to
 `./scripts/cluster/main.sh`, so you can invoke everything via `pnpm` as well.
 
 ## Top-Level Commands
 
-| Command  | Description                                       |
-| -------- | ------------------------------------------------- |
-| `k3d`    | Manage the local k3d cluster and dependencies.    |
-| `deploy` | Deploy environment overlay (local, dev, or prod). |
+| Command   | Description                                       |
+| --------- | ------------------------------------------------- |
+| `k3d`     | Manage the local k3d cluster and dependencies.    |
+| `deploy`  | Deploy environment overlay (local, dev, or prod). |
+| `sandbox` | Manage isolated gVisor sandboxes (local or dev).  |
 
 ## k3d Subcommands
 
@@ -76,6 +77,38 @@ The `deploy` command renders templates with these substitutions before applying:
 | `${IsLocal}`            | `'true'` or `'false'` for conditional logic. |
 | `${<Output>}`           | Any Pulumi stack output by name.             |
 | `${<Secret> \| base64}` | Base64 encode a secret value.                |
+
+## sandbox
+
+`sandbox` creates, executes commands in, lists, and deletes isolated gVisor sandboxes via
+`SandboxClaim`s in the `sandbox` namespace:
+
+```sh
+pnpm cluster sandbox <local|dev> <subcommand> [options] [args...]
+```
+
+`prod` is always refused. Every `kubectl` call passes `--context` explicitly (`k3d-local-cluster`
+for `local`, `dev-cluster.tailb2c81d.ts.net` for `dev` after
+`tailscale configure kubeconfig dev-cluster`) and never changes your current kube context.
+
+| Subcommand | Description                                                                                             |
+| ---------- | ------------------------------------------------------------------------------------------------------- |
+| `create`   | Claim a sandbox from the warm pool, wait until Ready, and print only its name to stdout.                |
+| `exec`     | Run a command in a sandbox (streaming stdout/stderr and exit code), or open `bash` on an attached TTY.  |
+| `run`      | One-shot: create, run command (or interactive shell), delete on any outcome/signal, exit with its code. |
+| `list`     | Print active claims (`NAME`, `READY`, `AGE`, `EXPIRES`).                                                |
+| `delete`   | Delete a claim and wait until its backing pod is gone.                                                  |
+
+| Option      | Subcommands     | Description                                          |
+| ----------- | --------------- | ---------------------------------------------------- |
+| `--ttl`     | `create`, `run` | Lifetime (`<N><s\|m\|h>`, default `1h`).             |
+| `--timeout` | `create`, `run` | Ready wait timeout (`<N><s\|m\|h>`, default `120s`). |
+
+### One-Shot Example
+
+```sh
+pnpm cluster sandbox local run --ttl 15m -- sh -c 'uname -a && git clone --depth 1 https://github.com/octocat/Hello-World.git /workspace/hello && ls /workspace/hello'
+```
 
 ## Examples
 
