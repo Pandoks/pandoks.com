@@ -14,7 +14,7 @@ import (
 
 const (
 	egressDialTimeout    = 15 * time.Second
-	maxConcurrentTunnels = 64
+	maxConcurrentTunnels = 512
 )
 
 var (
