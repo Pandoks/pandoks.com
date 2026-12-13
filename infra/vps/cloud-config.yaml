@@ -4,6 +4,7 @@
 # STAGE_NAME
 # ROLE
 # K3S_TOKEN
+# K3S_AGENT_TOKEN
 # SERVER_API
 # NODE_IP
 # TAILSCALE_HOSTNAME
@@ -96,7 +97,7 @@ runcmd:
     set -eu
     if [ "${ROLE}" = "bootstrap" ]; then
       curl -sfL https://get.k3s.io | \
-        INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_TOKEN}" sh -s - server \
+        INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_TOKEN}" K3S_AGENT_TOKEN="${K3S_AGENT_TOKEN}" sh -s - server \
           --cluster-init \
           --disable=traefik \
           --disable=servicelb \
@@ -164,7 +165,7 @@ runcmd:
         --dry-run=client -o yaml | kubectl apply --server-side -f -
     elif [ "${ROLE}" = "server" ]; then
       curl -sfL https://get.k3s.io | \
-        INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_TOKEN}" sh -s - server \
+        INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_TOKEN}" K3S_AGENT_TOKEN="${K3S_AGENT_TOKEN}" sh -s - server \
           --server="${SERVER_API}" \
           --disable=traefik \
           --disable=servicelb \

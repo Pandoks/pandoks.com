@@ -12,8 +12,11 @@ const CONTROL_PLANE_NODE_COUNT = isProduction ? 0 : 0;
 const CONTROL_PLANE_HOST_START_OCTET = 10; // starts at 10.0.1.<CONTROL_PLANE_HOST_START_OCTET>
 const WORKER_NODE_COUNT = isProduction ? 0 : 0;
 const WORKER_HOST_START_OCTET = 20; // starts at 10.0.1.<WORKER_HOST_START_OCTET> 20 allows for 10 control plane nodes
+const SANDBOX_NODE_COUNT = isProduction ? 0 : 0;
+const SANDBOX_HOST_START_OCTET = 210; // starts at 10.0.1.<SANDBOX_HOST_START_OCTET> after MetalLB's 10.0.1.100-200 pool
 // NOTE: servers can only be upgraded, not downgraded because disk size needs to be >= than the previous type
 const SERVER_TYPE = isProduction ? 'ccx13' : 'cx23';
+const SANDBOX_SERVER_TYPE = isProduction ? 'ccx23' : 'cx33';
 const LOAD_BALANCERS_PER_NODE = isProduction ? 1 : 0;
 const LOAD_BALANCER_TYPE = isProduction ? 'lb11' : 'lb11';
 const LOAD_BALANCER_ALGORITHM = 'least_connections'; // round_robin, least_connections
@@ -128,9 +131,29 @@ createServers(
   },
   bootstrapServer
 );
+createServers(
+  {
+    type: 'sandbox',
+    serverCount: SANDBOX_NODE_COUNT,
+    network: { network: privateNetwork, subnet },
+    startingOctet: SANDBOX_HOST_START_OCTET,
+    loadBalancersPerNode: 0,
+    loadBalancers: []
+  },
+  {
+    type: SANDBOX_SERVER_TYPE,
+    image: SERVER_IMAGE,
+    location: LOCATION,
+    firewalls: [inboundFirewall]
+  },
+  bootstrapServer
+);
 
 // NOTE: only on update, so a preview never deletes devices.
-if (CONTROL_PLANE_NODE_COUNT + WORKER_NODE_COUNT === 0 && !pulumi.runtime.isDryRun()) {
+if (
+  CONTROL_PLANE_NODE_COUNT + WORKER_NODE_COUNT + SANDBOX_NODE_COUNT === 0 &&
+  !pulumi.runtime.isDryRun()
+) {
   const { devices = [] } = await tailscale.getDevices({ namePrefix: `${STAGE_NAME}` });
 
   const kubernetesDevices = devices.filter(

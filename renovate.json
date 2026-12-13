@@ -79,6 +79,7 @@
       "customType": "regex",
       "managerFilePatterns": [
         "/^infra/vps/cloud-config\\.yaml$/",
+        "/^infra/vps/cloud-config-sandbox\\.yaml$/",
         "/^k3s/overlays/cluster/cluster-upgrade-plan\\.yaml$/",
         "/^scripts/cluster/k3d\\.sh$/"
       ],
@@ -88,7 +89,10 @@
     },
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^scripts/cluster/k3d\\.sh$/"],
+      "managerFilePatterns": [
+        "/^scripts/cluster/k3d\\.sh$/",
+        "/^infra/vps/cloud-config-sandbox\\.yaml$/"
+      ],
       "matchStrings": ["(?<currentValue>release-\\d{8}\\.\\d+)"],
       "depNameTemplate": "gvisor/gvisor",
       "datasourceTemplate": "github-releases",
@@ -235,7 +239,7 @@
       "groupName": "gvisor",
       "dependencyDashboardApproval": true,
       "prBodyNotes": [
-        "Update the pinned SHA-256 checksums in `scripts/cluster/k3d.sh` from the release's `SHA256SUMS`."
+        "Update the pinned SHA-256 checksums in `scripts/cluster/k3d.sh` and `infra/vps/cloud-config-sandbox.yaml` from the release's `SHA256SUMS`."
       ]
     },
     {

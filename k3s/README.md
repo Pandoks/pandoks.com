@@ -81,6 +81,20 @@ kubectl --context <tailscale-context> get pods
 
 For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
 
+### Sandbox Node Pool
+
+`infra/vps/vps.ts` defines a dedicated `sandbox` node pool (`SANDBOX_NODE_COUNT`, defaulting to `0`
+in both stacks) for untrusted gVisor workloads (`role=sandbox`, taint `role=sandbox:NoSchedule`).
+
+- Before deploying `dev` (or raising `SANDBOX_NODE_COUNT`), generate and store the agent-only k3s
+  join token:
+  ```sh
+  openssl rand -hex 32 | pulumi config set --secret --stack dev HetznerK3sAgentToken
+  ```
+- Sandbox nodes join with `infra/vps/cloud-config-sandbox.yaml` (gVisor + pod egress nftables, no
+  Tailscale, no server token or S3/Tailscale secrets) and are excluded from
+  `system-upgrade-controller`'s `agent-plan`; replace them rather than upgrading in place.
+
 ### ArgoCD (prod)
 
 `bootstrap/prod` installs ArgoCD, and `overlays/prod/argocd.yaml` adds the `prod-cluster`

@@ -1,0 +1,106 @@
+#cloud-config
+# env variables:
+# PRIVATE_IP_RANGE
+# K3S_AGENT_TOKEN
+# SERVER_API
+# NODE_IP
+package_update: true
+package_upgrade: true
+ssh_pwauth: false
+disable_root: true
+
+packages:
+  - bzip2
+  - curl
+  - nftables
+
+write_files:
+  - path: /etc/nftables.conf
+    owner: root:root
+    permissions: '0755'
+    content: |
+      #!/usr/sbin/nft -f
+
+      flush ruleset
+
+      table inet filter {
+        chain sandbox_pod_egress {
+          ct state established,related accept comment "Return traffic"
+          ct state invalid drop comment "Invalid packets"
+
+          fib daddr type local drop comment "Block pod traffic to host"
+          tcp dport { 6443, 10250 } drop comment "Block pod traffic to kube API and kubelet"
+          ip daddr { 127.0.0.0/8, 169.254.0.0/16, ${PRIVATE_IP_RANGE} } drop comment "Block pod IPv4 traffic to loopback, metadata/link-local, and private subnet"
+          ip6 daddr { ::1, fe80::/10, fc00::/7 } drop comment "Block pod IPv6 traffic to loopback, metadata/link-local, and private ranges"
+        }
+
+        chain prerouting {
+          # NOTE: runs after conntrack (-200) and before kube-proxy dstnat (-100) so NodePort/host DNAT cannot bypass pod egress blocks.
+          type filter hook prerouting priority -110; policy accept;
+
+          iifname "cni0" jump sandbox_pod_egress
+          iifname != { "lo", "flannel.1" } ip saddr 10.42.0.0/16 jump sandbox_pod_egress
+        }
+
+        chain input {
+          type filter hook input priority -100; policy drop;
+
+          ct state established,related accept comment "Return traffic"
+          ct state invalid drop comment "Invalid packets"
+
+          iif "lo" accept comment "Loopback"
+          iifname "flannel.1" accept comment "K3s Flannel"
+          iifname "enp7s0" ip saddr ${PRIVATE_IP_RANGE} accept comment "Private network"
+
+          iifname != "cni0" ip6 nexthdr ipv6-icmp accept comment "ICMPv6 (required for IPv6)"
+
+          limit rate 5/minute counter log prefix "nft-drop: "
+          counter drop
+        }
+
+        chain forward {
+          # NOTE: re-checks post-DNAT destinations (e.g. kubernetes.default.svc 10.43.0.1 -> control-plane:6443).
+          type filter hook forward priority filter; policy accept;
+
+          iifname "cni0" jump sandbox_pod_egress
+          iifname != { "lo", "flannel.1" } ip saddr 10.42.0.0/16 jump sandbox_pod_egress
+        }
+
+        chain output {
+          type filter hook output priority filter; policy accept;
+        }
+      }
+  - path: /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/runsc.toml
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
+        runtime_type = "io.containerd.runsc.v1"
+
+runcmd:
+  - systemctl enable nftables
+  - nft -f /etc/nftables.conf
+  - |
+    set -eu
+    gvisor_version='release-20261207.4'
+    gvisor_sha256='f157f9b3e4d3697e66fa94fec803355471de95640a7588a4657b300a8bd89556'
+    gvisor_tmp=$(mktemp -d)
+    trap 'rm -rf "${gvisor_tmp}"' EXIT
+    curl -fsSL -o "${gvisor_tmp}/gvisor.tar.bz2" \
+      "https://github.com/gvisor/gvisor/releases/download/${gvisor_version}/gvisor-x86_64.tar.bz2"
+    printf '%s  %s\n' "${gvisor_sha256}" "${gvisor_tmp}/gvisor.tar.bz2" | sha256sum -c -
+    mkdir -p "${gvisor_tmp}/bin"
+    tar -xjf "${gvisor_tmp}/gvisor.tar.bz2" -C "${gvisor_tmp}/bin"
+    # NOTE: gVisor Sentry re-execs from gvisor-bin/ as an unprivileged user
+    chmod -R a+rX "${gvisor_tmp}/bin"
+    rm -rf /usr/local/bin/gvisor-bin
+    mv "${gvisor_tmp}/bin/runsc" "${gvisor_tmp}/bin/containerd-shim-runsc-v1" "${gvisor_tmp}/bin/gvisor-bin" /usr/local/bin/
+  - |
+    set -eu
+    curl -sfL https://get.k3s.io | \
+      INSTALL_K3S_VERSION="v1.36.5+k3s1" K3S_TOKEN="${K3S_AGENT_TOKEN}" sh -s - agent \
+        --server="${SERVER_API}" \
+        --node-ip="${NODE_IP}" \
+        --flannel-iface=enp7s0 \
+        --node-label=role=sandbox \
+        --node-taint=role=sandbox:NoSchedule

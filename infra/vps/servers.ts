@@ -11,6 +11,18 @@ import { secrets } from '../secrets.ts';
 import { backupBucket, s3Endpoint } from '../storage.ts';
 
 const cloudInitConfig = readFileSync(join(import.meta.dirname, 'cloud-config.yaml'), 'utf8');
+const sandboxCloudInitConfig = readFileSync(
+  join(import.meta.dirname, 'cloud-config-sandbox.yaml'),
+  'utf8'
+);
+
+type ServerType = 'control-plane' | 'worker' | 'sandbox';
+
+const nodeResourceNames: Record<ServerType, string> = {
+  'control-plane': 'ControlPlane',
+  worker: 'Worker',
+  sandbox: 'Sandbox'
+};
 
 export const deleteServerFromTailnet = new pulumi.ResourceHook(
   'DeleteServerFromTailnet',
@@ -18,10 +30,13 @@ export const deleteServerFromTailnet = new pulumi.ResourceHook(
     const outputs = serverOutput.oldOutputs as {
       labels: pulumi.Unwrap<hcloud.Server['labels']>;
     };
-    const serverLabels = outputs.labels ?? {};
+    const tailscaleName = outputs.labels?.['tailscale'];
+    if (!tailscaleName) {
+      return;
+    }
 
     const { devices = [] } = await tailscale.getDevices({
-      namePrefix: `${serverLabels['tailscale'] ?? ''}`
+      namePrefix: tailscaleName
     });
     const serverHetznerDevices = devices.filter(
       (device) => device.tags.includes('tag:hetzner') && device.tags.includes(`tag:${STAGE_NAME}`)
@@ -36,9 +51,114 @@ export const deleteServerFromTailnet = new pulumi.ResourceHook(
   }
 );
 
+function getSandboxAgentToken(): pulumi.Output<string> {
+  if (!secrets.hetzner.K3sAgentToken) {
+    throw new Error('HetznerK3sAgentToken must be configured before creating sandbox servers');
+  }
+  return secrets.hetzner.K3sAgentToken;
+}
+
+function renderSandboxUserData({
+  ipRange,
+  agentToken,
+  nodeIp,
+  bootstrapIp
+}: {
+  ipRange: pulumi.Input<string>;
+  agentToken: pulumi.Input<string>;
+  nodeIp: pulumi.Input<string>;
+  bootstrapIp: pulumi.Input<string> | undefined;
+}): pulumi.Output<string> {
+  return pulumi
+    .all([ipRange, agentToken, nodeIp, bootstrapIp])
+    .apply(([PRIVATE_IP_RANGE, K3S_AGENT_TOKEN, NODE_IP, resolvedBootstrapIp]) =>
+      renderCloudInit({
+        config: sandboxCloudInitConfig,
+        environment: {
+          PRIVATE_IP_RANGE,
+          K3S_AGENT_TOKEN,
+          SERVER_API: `https://${resolvedBootstrapIp}:6443`,
+          NODE_IP
+        }
+      })
+    );
+}
+
+function renderClusterUserData({
+  serverType,
+  serverRole,
+  ipRange,
+  nodeIp,
+  bootstrapIp,
+  tailscaleHostname,
+  registrationTailnetAuthKey
+}: {
+  serverType: 'control-plane' | 'worker';
+  serverRole: 'bootstrap' | 'server' | 'worker';
+  ipRange: pulumi.Input<string>;
+  nodeIp: pulumi.Input<string>;
+  bootstrapIp: pulumi.Input<string> | undefined;
+  tailscaleHostname: string;
+  registrationTailnetAuthKey: pulumi.Input<string>;
+}): pulumi.Output<string> {
+  return pulumi
+    .all([
+      ipRange,
+      secrets.hetzner.K3sToken,
+      secrets.hetzner.K3sAgentToken,
+      nodeIp,
+      bootstrapIp,
+      registrationTailnetAuthKey,
+      kubernetesOperatorOauthClient?.id,
+      kubernetesOperatorOauthClient?.key,
+      s3Endpoint,
+      backupBucket.name,
+      secrets.cloudflare.BackupAccessKey,
+      secrets.cloudflare.BackupSecretKey
+    ])
+    .apply(
+      ([
+        PRIVATE_IP_RANGE,
+        K3S_TOKEN,
+        K3S_AGENT_TOKEN,
+        NODE_IP,
+        resolvedBootstrapIp,
+        REGISTRATION_TAILNET_AUTH_KEY,
+        KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID,
+        KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET,
+        S3_HOST,
+        BACKUP_BUCKET,
+        S3_ACCESS_KEY,
+        S3_SECRET_KEY
+      ]) =>
+        renderCloudInit({
+          config: cloudInitConfig,
+          environment: {
+            STAGE_NAME,
+            PRIVATE_IP_RANGE,
+            // NOTE: once servers set K3S_AGENT_TOKEN, k3s authenticates all agents against it.
+            K3S_TOKEN: serverType === 'worker' && K3S_AGENT_TOKEN ? K3S_AGENT_TOKEN : K3S_TOKEN,
+            K3S_AGENT_TOKEN: serverType === 'control-plane' ? (K3S_AGENT_TOKEN ?? '') : '',
+            SERVER_API: `https://${resolvedBootstrapIp}:6443`,
+            NODE_IP,
+            ROLE: serverRole,
+            TAILSCALE_HOSTNAME: tailscaleHostname,
+            REGISTRATION_TAILNET_AUTH_KEY,
+            KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID,
+            KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET,
+            KUBERNETES_TAILSCALE_HOSTNAME: `${STAGE_NAME}-cluster`,
+            S3_HOST,
+            BACKUP_BUCKET,
+            S3_ACCESS_KEY,
+            S3_SECRET_KEY
+          }
+        })
+    );
+}
+
 export function createServers(
   serverArgs: {
-    type: 'control-plane' | 'worker';
+    type: ServerType;
     serverCount: number;
     network: { network: hcloud.Network; subnet: hcloud.NetworkSubnet };
     startingOctet: number;
@@ -61,9 +181,15 @@ export function createServers(
     );
   }
 
+  const isSandbox = serverArgs.type === 'sandbox';
+  if (isSandbox) {
+    getSandboxAgentToken();
+  }
+
   const servers: hcloud.Server[] = [];
 
-  const nodeResourceName = serverArgs.type === 'control-plane' ? 'ControlPlane' : 'Worker';
+  const nodeResourceName = nodeResourceNames[serverArgs.type];
+  const placementGroupPrefix = serverArgs.type === 'worker' ? 'workers' : serverArgs.type;
 
   const placementGroups =
     serverArgs.type === 'control-plane'
@@ -74,86 +200,59 @@ export function createServers(
           })
         ]
       : Array.from({ length: Math.ceil(serverArgs.serverCount / 10) }).map((_, i) => {
-          return new hcloud.PlacementGroup(`HetznerWorkerPlacementGroup${i}`, {
-            name: `workers-${i}`,
+          return new hcloud.PlacementGroup(`Hetzner${nodeResourceName}PlacementGroup${i}`, {
+            name: `${placementGroupPrefix}-${i}`,
             type: 'spread'
           });
         });
 
   for (let i = 0; i < serverArgs.serverCount; i++) {
-    const serverRole: 'bootstrap' | 'server' | 'worker' =
-      serverArgs.type === 'control-plane' ? (i === 0 ? 'bootstrap' : 'server') : 'worker';
-
     const ip = serverArgs.network.subnet.ipRange.apply(
       (ipRange) => `${ipRange.split('.').slice(0, 3).join('.')}.${serverArgs.startingOctet + i}`
     );
-    const clusterTailscaleHostname = `${STAGE_NAME}-cluster`;
-    if (serverRole === 'bootstrap') {
-      bootstrap.ip = ip;
-    }
 
-    const registrationTailnetAuthKey = new tailscale.TailnetKey(
-      `Hetzner${nodeResourceName}Server${i}TailnetRegistrationAuthKey`,
-      {
-        description: `hcloud ${serverArgs.type} ${i} node reg`,
-        reusable: false,
-        expiry: 1800, // 30 minutes
-        preauthorized: true,
-        tags: ['tag:hetzner', `tag:${STAGE_NAME}`, `tag:${serverArgs.type}`]
-      },
-      { dependsOn: tailscaleAcl }
-    );
+    let userData: pulumi.Output<string>;
+    let tailscaleHostname: string | undefined;
 
-    const tailscaleHostname = `${STAGE_NAME}-hetzner-${serverArgs.type}-server-${i}`;
+    if (serverArgs.type === 'sandbox') {
+      userData = renderSandboxUserData({
+        ipRange: serverArgs.network.subnet.ipRange,
+        agentToken: getSandboxAgentToken(),
+        nodeIp: ip,
+        bootstrapIp: bootstrap.ip
+      });
+    } else {
+      const serverRole: 'bootstrap' | 'server' | 'worker' =
+        serverArgs.type === 'control-plane' ? (i === 0 ? 'bootstrap' : 'server') : 'worker';
 
-    const userData = pulumi
-      .all([
-        serverArgs.network.subnet.ipRange,
-        secrets.hetzner.K3sToken,
-        ip,
-        bootstrap.ip,
-        registrationTailnetAuthKey.key,
-        kubernetesOperatorOauthClient?.id,
-        kubernetesOperatorOauthClient?.key,
-        s3Endpoint,
-        backupBucket.name,
-        secrets.cloudflare.BackupAccessKey,
-        secrets.cloudflare.BackupSecretKey
-      ])
-      .apply(
-        ([
-          PRIVATE_IP_RANGE,
-          K3S_TOKEN,
-          NODE_IP,
-          bootstrapIp,
-          REGISTRATION_TAILNET_AUTH_KEY,
-          KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID,
-          KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET,
-          S3_HOST,
-          BACKUP_BUCKET,
-          S3_ACCESS_KEY,
-          S3_SECRET_KEY
-        ]) => {
-          const environments = {
-            STAGE_NAME,
-            PRIVATE_IP_RANGE,
-            K3S_TOKEN,
-            SERVER_API: `https://${bootstrapIp}:6443`,
-            NODE_IP,
-            ROLE: serverRole,
-            TAILSCALE_HOSTNAME: tailscaleHostname,
-            REGISTRATION_TAILNET_AUTH_KEY,
-            KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID,
-            KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET,
-            KUBERNETES_TAILSCALE_HOSTNAME: clusterTailscaleHostname,
-            S3_HOST,
-            BACKUP_BUCKET,
-            S3_ACCESS_KEY,
-            S3_SECRET_KEY
-          };
-          return renderCloudInit({ config: cloudInitConfig, environment: environments });
-        }
+      if (serverRole === 'bootstrap') {
+        bootstrap.ip = ip;
+      }
+
+      const registrationTailnetAuthKey = new tailscale.TailnetKey(
+        `Hetzner${nodeResourceName}Server${i}TailnetRegistrationAuthKey`,
+        {
+          description: `hcloud ${serverArgs.type} ${i} node reg`,
+          reusable: false,
+          expiry: 1800, // 30 minutes
+          preauthorized: true,
+          tags: ['tag:hetzner', `tag:${STAGE_NAME}`, `tag:${serverArgs.type}`]
+        },
+        { dependsOn: tailscaleAcl }
       );
+
+      tailscaleHostname = `${STAGE_NAME}-hetzner-${serverArgs.type}-server-${i}`;
+
+      userData = renderClusterUserData({
+        serverType: serverArgs.type,
+        serverRole,
+        ipRange: serverArgs.network.subnet.ipRange,
+        nodeIp: ip,
+        bootstrapIp: bootstrap.ip,
+        tailscaleHostname,
+        registrationTailnetAuthKey: registrationTailnetAuthKey.key
+      });
+    }
 
     const dependencies = [bootstrap.server, servers.at(-1)].filter(
       (resource) => resource !== undefined
@@ -175,19 +274,19 @@ export function createServers(
         networks: [{ networkId: serverArgs.network.network.id.apply((id) => parseInt(id)), ip }],
         publicNets: [{ ipv4Enabled: true, ipv6Enabled: true }],
         shutdownBeforeDeletion: true,
-        labels: { tailscale: tailscaleHostname },
+        ...(tailscaleHostname ? { labels: { tailscale: tailscaleHostname } } : {}),
         userData
       },
       {
         dependsOn: dependencies,
         ignoreChanges: isProduction ? ['userData'] : [],
         protect: isProduction,
-        hooks: {
-          afterDelete: [deleteServerFromTailnet]
-        }
+        ...(isSandbox ? {} : { hooks: { afterDelete: [deleteServerFromTailnet] } })
       }
     );
-    bootstrap.server = bootstrap.server ?? server;
+    if (!isSandbox) {
+      bootstrap.server = bootstrap.server ?? server;
+    }
     servers.push(server);
   }
 
