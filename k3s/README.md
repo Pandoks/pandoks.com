@@ -93,8 +93,8 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
   If install fails or times out, check the OVHcloud task before redeploying: Pulumi has no install
   in state, so any deploy (even after a late finish or when marking the node `retiring`) reinstalls
   the server and reuses its single-use 90-minute Tailscale key. If that key is spent or expired, the
-  node can join k3s without Tailscale; retire and re-add it for a fresh key (production changes go
-  through `main` only).
+  node can join k3s without Tailscale. Pulumi protects `<node>-tailnet-key`, so retire and re-add
+  the node for a fresh key (production changes go through `main` only).
 
 - **Add a pool:** add a key under `pools` with its `role`, `machines` (rows of
   `{ machine, nodes }`), and optional `labels` and `taints`, which apply when a node first
@@ -129,16 +129,17 @@ Removing a node takes two deploys, the same in every stage:
    proxy, Pulumi drains the node, waiting up to 15 minutes on PodDisruptionBudgets, and deletes its
    `Node`, which makes k3s remove its etcd member. On a VM, Pulumi deletes the instance (and its
    local data) and its Tailscale device. On bare metal, it removes the Tailscale device and detaches
-   the vRack interface; the server stays installed, billed, and holds cluster secrets until you wipe
-   or terminate it in the OVHcloud console after this deploy succeeds.
+   the vRack interface; the server stays installed and billed with cluster secrets on disk. After
+   this deploy succeeds, reinstall it to wipe the secrets or terminate it in the OVHcloud console to
+   stop billing.
 
 The second deploy needs `kubectl` and a tailnet identity that may drain nodes: a cluster admin for
 `pulumi up --stack dev`, and in production the deploy job, which joins as `tag:ci-production` and
 gets the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A failed drain or an unreachable
 API stops the deploy with the machine untouched. If draining moves the Tailscale operator and breaks
-the hook's connection, deploy again once it is back. If Tailscale device removal fails, delete the
-devices in the Tailscale admin console and deploy again to remove the remaining key (and, on bare
-metal, detach the vRack interface).
+the hook's connection, deploy again once it is back. If Tailscale device removal fails, the VM or
+bare metal install is already gone: delete the devices in the Tailscale admin console and deploy
+again to remove the remaining key (and, on bare metal, detach the vRack interface).
 
 - **Control-plane nodes:** change one per deploy, adding a replacement before retiring the old
   server so etcd keeps quorum.
