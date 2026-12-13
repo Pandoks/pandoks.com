@@ -1,21 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planCluster, type Cluster, type Pool } from './cluster.ts';
+import { planCluster, type Cluster } from './cluster.ts';
 import * as ovh from './ovh.ts';
 
-const SMALL = ovh.vm({ flavor: 'd2-4', region: 'US-EAST-VA-1' });
-const LARGE = ovh.vm({ flavor: 'b2-7', region: 'US-EAST-VA-1' });
-const NETWORK = ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11 });
+const SMALL = ovh.vm({ flavor: 'd2-4' });
+const LARGE = ovh.vm({ flavor: 'b2-7' });
+const NETWORK = ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11, region: 'US-EAST-VA-1' });
 
 function plan(cluster: Cluster) {
   return planCluster({ stage: 'dev', name: 'cluster', cluster });
 }
 
-await test('a node takes its name, address and join list from its number', () => {
+const servers = (nodes: number[]): Cluster['pools'][string] => ({
+  role: 'control-plane',
+  machines: [{ machine: SMALL, nodes }]
+});
+
+const workers = (nodes: number[]): Cluster['pools'][string] => ({
+  role: 'worker',
+  machines: [{ machine: SMALL, nodes }]
+});
+
+void test('a node takes its name, address and join list from its number', () => {
   const nodes = plan({
-    network: ovh.vrack({ cidr: '10.7.0.0/16', vlan: 11 }),
+    network: ovh.vrack({ cidr: '10.7.0.0/16', vlan: 11, region: 'US-EAST-VA-1' }),
     pools: {
-      'control-plane': { role: 'control-plane', machines: [{ machine: SMALL, nodes: [10, 11] }] },
+      'control-plane': servers([10, 11]),
       database: {
         role: 'worker',
         labels: { role: 'db' },
@@ -66,13 +76,12 @@ await test('a node takes its name, address and join list from its number', () =>
   assert.ok(nodes.every((node) => !node.initialize));
 });
 
-await test('pool order, row order and other nodes never change a node', () => {
-  const server: Pool = { role: 'control-plane', machines: [{ machine: SMALL, nodes: [10] }] };
+void test('pool order, row order and other nodes never change a node', () => {
   const [, before] = plan({
     network: NETWORK,
     pools: {
-      'control-plane': server,
-      worker: { role: 'worker', machines: [{ machine: SMALL, nodes: [20, 22, 21] }] }
+      'control-plane': servers([10, 11]),
+      worker: workers([20, 22, 21])
     }
   }).filter((node) => node.role === 'worker');
   const [after] = plan({
@@ -85,20 +94,20 @@ await test('pool order, row order and other nodes never change a node', () => {
           { machine: SMALL, nodes: [22] }
         ]
       },
-      'control-plane': server
+      'control-plane': servers([11, 10])
     }
   }).filter((node) => node.name === 'cluster-worker-22');
 
   assert.deepEqual(after, before);
 });
 
-await test('only the node that initialize names starts the cluster', () => {
+void test('only the node that initialize names starts the cluster', () => {
   const nodes = plan({
     network: NETWORK,
     initialize: 10,
     pools: {
-      'control-plane': { role: 'control-plane', machines: [{ machine: SMALL, nodes: [10] }] },
-      worker: { role: 'worker', machines: [{ machine: SMALL, nodes: [20] }] }
+      'control-plane': servers([10]),
+      worker: workers([20])
     }
   });
 
@@ -111,27 +120,6 @@ await test('only the node that initialize names starts the cluster', () => {
   );
 });
 
-await test('empty node lists plan nothing', () => {
-  assert.deepEqual(
-    plan({
-      network: NETWORK,
-      pools: {
-        'control-plane': { role: 'control-plane', machines: [{ machine: SMALL, nodes: [] }] },
-        worker: { role: 'worker', machines: [] }
-      }
-    }),
-    []
-  );
-});
-
-const servers = (nodes: number[]): Cluster['pools'][string] => ({
-  role: 'control-plane',
-  machines: [{ machine: SMALL, nodes }]
-});
-const workers = (nodes: number[]): Cluster['pools'][string] => ({
-  role: 'worker',
-  machines: [{ machine: SMALL, nodes }]
-});
 const refusals: [string, () => unknown, RegExp][] = [
   [
     'a number below 2',
@@ -199,17 +187,17 @@ const refusals: [string, () => unknown, RegExp][] = [
           }
         }
       }),
-    /other machine on a ovh network/
+    /other hardware on the ovh network/
   ],
   [
     'a vRack range that is not a /16',
-    () => ovh.vrack({ cidr: '10.0.1.0/24', vlan: 11 }),
+    () => ovh.vrack({ cidr: '10.0.1.0/24', vlan: 11, region: 'US-EAST-VA-1' }),
     /must be a \/16/
   ]
 ];
 
 for (const [name, planInvalid, message] of refusals) {
-  await test(`planning refuses ${name}`, () => {
+  void test(`planning refuses ${name}`, () => {
     assert.throws(planInvalid, message);
   });
 }

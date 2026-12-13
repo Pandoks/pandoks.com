@@ -1,25 +1,30 @@
-import type { OvhMachine, OvhVrack } from './ovh.ts';
+import type { Ovh } from './ovh.ts';
 
-export type Machine = OvhMachine;
-export type Network = OvhVrack;
+export type Provider = Ovh;
 
-export type Pool<M = Machine> = {
+export type ProviderSpec = {
+  machine: { provider: string };
+  network: { provider: string; cidr: string };
+  resources: unknown;
+};
+
+type Pool<M> = {
   role: 'control-plane' | 'worker';
   labels?: Record<string, string>;
   taints?: `${string}:${'NoSchedule' | 'PreferNoSchedule' | 'NoExecute'}`[];
   machines: { machine: M; nodes: number[] }[];
 };
 
-export type Cluster<M = Machine, N = Network> = {
-  network: N;
+export type Cluster<P extends ProviderSpec = Provider> = {
+  network: P['network'];
   initialize?: number;
-  pools: Record<string, Pool<M>>;
+  pools: Record<string, Pool<P['machine']>>;
 };
 
-export type Node<M = Machine> = {
+export type Node<M> = {
   name: string;
   hostname: string;
-  role: Pool['role'];
+  role: Pool<M>['role'];
   machine: M;
   privateIp: string;
   initialize: boolean;
@@ -28,10 +33,15 @@ export type Node<M = Machine> = {
   taints: string[];
 };
 
-export function planCluster<
-  M extends { provider: string },
-  N extends { provider: string; cidr: string }
->({ stage, name, cluster }: { stage: string; name: string; cluster: Cluster<M, N> }): Node<M>[] {
+export function planCluster<P extends ProviderSpec>({
+  stage,
+  name,
+  cluster
+}: {
+  stage: string;
+  name: string;
+  cluster: Cluster<P>;
+}): Node<P['machine']>[] {
   const ipPrefix = cluster.network.cidr.split('.').slice(0, 2).join('.');
   const numbers = new Set<number>();
 
@@ -51,11 +61,12 @@ export function planCluster<
         numbers.add(number);
         if (machine.provider !== cluster.network.provider) {
           throw new Error(
-            `${nodeName} is a ${machine.provider} machine on a ${cluster.network.provider} network`
+            `${nodeName} uses ${machine.provider} hardware on the ${cluster.network.provider} network`
           );
         }
 
         return {
+          number,
           name: nodeName,
           hostname: `${stage}-${nodeName}`,
           role: pool.role,
@@ -69,7 +80,9 @@ export function planCluster<
     )
   );
 
-  const servers = nodes.filter((node) => node.role === 'control-plane');
+  const servers = nodes
+    .filter((node) => node.role === 'control-plane')
+    .sort((left, right) => left.number - right.number);
   if (nodes.length > 0 && servers.length === 0) {
     throw new Error(`Cluster ${name} has workers but no control-plane node to join`);
   }
@@ -79,8 +92,8 @@ export function planCluster<
     );
   }
 
-  return nodes.map((node) => ({
+  return nodes.map(({ number, ...node }) => ({
     ...node,
-    servers: servers.filter((server) => server !== node).map((server) => server.privateIp)
+    servers: servers.filter((server) => server.number !== number).map((server) => server.privateIp)
   }));
 }

@@ -115,7 +115,6 @@ runcmd:
       --accept-dns=false
   - |
     set -eu
-    # NOTE: only the bootstrap node starts a cluster; the rest wait for a server to answer
     server_api=""
     until [ "${ROLE}" = "bootstrap" ] || [ -n "$server_api" ]; do
       for server in ${SERVERS}; do

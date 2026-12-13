@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,8 +9,9 @@ import { isDeepStrictEqual } from 'node:util';
 import * as pulumi from '@pulumi/pulumi';
 import type { RegisterResourceRequest } from '@pulumi/pulumi/proto/resource_pb.js';
 import { MockMonitor } from '@pulumi/pulumi/runtime/mocks.js';
+import { renderCloudInit } from '@pandoks.com/infra/cloud-init';
 import type { Cluster } from './cluster.ts';
-import { createCluster, type Provider } from './nodes.ts';
+import { createCluster, type Providers } from './nodes.ts';
 import * as ovh from './ovh.ts';
 
 type Registration = {
@@ -39,6 +41,7 @@ class RecordingMonitor extends MockMonitor {
 }
 
 async function deploy(createClusters: () => void, config: Record<string, string> = {}) {
+  const imageId = randomUUID();
   const monitor = new RecordingMonitor({
     newResource: ({ name, inputs }) => ({
       id: `${name}-id`,
@@ -46,7 +49,7 @@ async function deploy(createClusters: () => void, config: Record<string, string>
     }),
     call: () => ({
       flavors: ['d2-4', 'b2-7'].map((name) => ({ name, id: `${name}-id` })),
-      images: [{ name: 'Ubuntu 24.04', id: 'ubuntu-id' }]
+      images: [{ name: 'Ubuntu 24.04', id: imageId }]
     })
   });
   pulumi.runtime.setMockOptions(monitor, 'project', 'dev');
@@ -57,20 +60,30 @@ async function deploy(createClusters: () => void, config: Record<string, string>
   return monitor.registrations;
 }
 
-const SMALL = ovh.vm({ flavor: 'd2-4', region: 'US-EAST-VA-1' });
-const LARGE = ovh.vm({ flavor: 'b2-7', region: 'US-EAST-VA-1' });
+const ENVIRONMENT = {
+  KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: 'client-id',
+  KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: 'client-secret',
+  S3_HOST: 's3.example.com',
+  BACKUP_BUCKET: 'backup',
+  S3_ACCESS_KEY: 'access-key',
+  S3_SECRET_KEY: 'secret-key'
+};
+
+const PROVIDERS: Providers<ovh.Ovh> = { ovh };
+const SMALL = ovh.vm({ flavor: 'd2-4' });
+const LARGE = ovh.vm({ flavor: 'b2-7' });
 
 function cluster({
   servers,
   workers = [],
   initialize,
-  network = ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11 })
+  network = ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11, region: 'US-EAST-VA-1' })
 }: {
   servers: number[];
-  workers?: Cluster['pools'][string]['machines'];
+  workers?: Cluster<ovh.Ovh>['pools'][string]['machines'];
   initialize?: number;
-  network?: Cluster['network'];
-}): Cluster {
+  network?: Cluster<ovh.Ovh>['network'];
+}): Cluster<ovh.Ovh> {
   return {
     network,
     initialize,
@@ -87,7 +100,7 @@ function cluster({
 }
 
 function deployOvh(
-  clusters: Record<string, Cluster>,
+  clusters: Record<string, Cluster<ovh.Ovh>>,
   config: Record<string, string> = { 'project:OvhCloudProjectId': 'p' }
 ) {
   return deploy(() => {
@@ -96,9 +109,9 @@ function deployOvh(
         stage: 'dev',
         name,
         cluster,
-        provider: ovh,
+        providers: PROVIDERS,
         k3sToken: 'stage-token',
-        environment: {}
+        environment: ENVIRONMENT
       });
     }
   }, config);
@@ -124,17 +137,19 @@ function addedNames(before: Map<string, Registration>, after: Map<string, Regist
   return [...after.keys()].filter((name) => !before.has(name)).sort();
 }
 
-await test('empty node lists register nothing and need no OVHcloud project', async () => {
+void test('empty node lists register nothing and need no OVHcloud project', async () => {
   const registrations = await deployOvh({ cluster: cluster({ servers: [] }) }, {});
 
   assert.deepEqual([...registrations.keys()], []);
 });
 
-await test('every resource of a node is protected', async () => {
+void test('every resource of a node is protected', async () => {
   const registrations = await deployOvh({
     cluster: cluster({ servers: [10], workers: [{ machine: SMALL, nodes: [20] }] })
   });
-  const nodeResources = [...registrations].filter(([name]) => /-\d+(-tailnet-key)?$/.test(name));
+  const nodeResources = [...registrations].filter(
+    ([name]) => name.startsWith('cluster-control-plane-10') || name.startsWith('cluster-worker-20')
+  );
 
   assert.deepEqual(nodeResources.map(([name]) => name).sort(), [
     'cluster-control-plane-10',
@@ -143,9 +158,10 @@ await test('every resource of a node is protected', async () => {
     'cluster-worker-20-tailnet-key'
   ]);
   assert.ok(nodeResources.every(([, { protect }]) => protect));
+  assert.ok(registrations.get('cluster-worker-20')!.replaceOnChanges.includes('networks'));
 });
 
-await test('adding a server registers only that server and changes nothing the engine diffs', async () => {
+void test('adding a server registers only that server and changes nothing the engine diffs', async () => {
   const before = await deployOvh({ cluster: cluster({ servers: [10], initialize: 10 }) });
   const after = await deployOvh({ cluster: cluster({ servers: [10, 11] }) });
 
@@ -160,7 +176,7 @@ await test('adding a server registers only that server and changes nothing the e
   );
 });
 
-await test('removing a node from the middle of a row leaves its neighbors untouched', async () => {
+void test('removing a node from the middle of a row leaves its neighbors untouched', async () => {
   const before = await deployOvh({
     cluster: cluster({ servers: [10], workers: [{ machine: SMALL, nodes: [20, 21, 22] }] })
   });
@@ -176,7 +192,7 @@ await test('removing a node from the middle of a row leaves its neighbors untouc
   assertUntouched(before, after);
 });
 
-await test('new hardware is a new row; editing a row in place is a replacement', async () => {
+void test('new hardware is a new row; editing a row in place is a replacement', async () => {
   const before = await deployOvh({
     cluster: cluster({ servers: [10], workers: [{ machine: SMALL, nodes: [20] }] })
   });
@@ -209,7 +225,7 @@ await test('new hardware is a new row; editing a row in place is a replacement',
   assert.ok(editedNode.protect && editedNode.replaceOnChanges.includes('flavorId'));
 });
 
-await test('a second cluster gets its own network, addresses, token, snapshots and proxy', async () => {
+void test('a second cluster gets its own network, addresses, token, snapshots and proxy', async () => {
   const first = cluster({ servers: [10], initialize: 10 });
   const alone = await deployOvh({ cluster: first });
   const both = await deployOvh({
@@ -217,7 +233,7 @@ await test('a second cluster gets its own network, addresses, token, snapshots a
     east: cluster({
       servers: [10],
       initialize: 10,
-      network: ovh.vrack({ cidr: '10.1.0.0/16', vlan: 12 })
+      network: ovh.vrack({ cidr: '10.1.0.0/16', vlan: 12, region: 'US-EAST-VA-1' })
     })
   });
 
@@ -255,8 +271,9 @@ await test('a second cluster gets its own network, addresses, token, snapshots a
 function installK3s(registration: Registration, { answering = '', silentPings = 0 } = {}) {
   const script = userData(registration);
   const directory = mkdtempSync(join(tmpdir(), 'k3s-install-'));
-  const stubs = {
-    curl: `for argument in "$@"; do url="$argument"; done
+  try {
+    const stubs = {
+      curl: `for argument in "$@"; do url="$argument"; done
 case "$url" in
   https://get.k3s.io) echo 'echo "$@" > "${directory}/k3s-arguments"' ;;
   */ping)
@@ -264,30 +281,45 @@ case "$url" in
     [ "$(wc -l < "${directory}/pings")" -gt ${silentPings} ] || exit 7
     case " ${answering} " in *" $url "*) ;; *) exit 7 ;; esac ;;
 esac`,
-    kubectl: '',
-    sleep: ''
-  };
-  for (const [command, body] of Object.entries(stubs)) {
-    writeFileSync(join(directory, command), `#!/bin/sh\n${body}\n`);
-    chmodSync(join(directory, command), 0o755);
-  }
+      kubectl: '',
+      sleep: `echo >> "${directory}/sleeps"
+[ "$(wc -l < "${directory}/sleeps")" -lt 3 ] || exit 42`
+    };
+    for (const [command, body] of Object.entries(stubs)) {
+      writeFileSync(join(directory, command), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(directory, command), 0o755);
+    }
 
-  execFileSync(
-    'sh',
-    ['-c', script.slice(script.lastIndexOf('\n  - |\n') + 7).replace(/^ {4}/gm, '')],
-    { env: { PATH: `${directory}:/usr/bin:/bin` } }
-  );
-  const install = {
-    k3sArguments: readFileSync(join(directory, 'k3s-arguments'), 'utf8').trim().split(' '),
-    pings: readFileSync(join(directory, 'pings'), { encoding: 'utf8', flag: 'a+' })
-      .trim()
-      .split('\n')
-  };
-  rmSync(directory, { recursive: true });
-  return install;
+    execFileSync(
+      'sh',
+      ['-c', script.slice(script.lastIndexOf('\n  - |\n') + 7).replace(/^ {4}/gm, '')],
+      { env: { PATH: `${directory}:/usr/bin:/bin` } }
+    );
+    return {
+      k3sArguments: readFileSync(join(directory, 'k3s-arguments'), 'utf8').trim().split(' '),
+      pings: readFileSync(join(directory, 'pings'), { encoding: 'utf8', flag: 'a+' })
+        .trim()
+        .split('\n')
+    };
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
 }
 
-await test('only the initializing node starts a cluster; the rest join the first server to answer', async () => {
+void test('cloud-init rejects a missing template variable', () => {
+  assert.throws(
+    () => renderCloudInit({ config: 'ip saddr ${PRIVATE_IP_RANGE} accept', environment: {} }),
+    /PRIVATE_IP_RANGE/
+  );
+});
+
+void test('a lone server without initialize waits instead of starting a cluster', async () => {
+  const registrations = await deployOvh({ cluster: cluster({ servers: [10] }) });
+
+  assert.throws(() => installK3s(registrations.get('cluster-control-plane-10')!), { status: 42 });
+});
+
+void test('only the initializing node starts a cluster; the rest join the first server to answer', async () => {
   const initial = await deployOvh({ cluster: cluster({ servers: [10], initialize: 10 }) });
   const grown = await deployOvh({
     cluster: cluster({ servers: [10, 11, 12], workers: [{ machine: SMALL, nodes: [20] }] })
@@ -324,27 +356,35 @@ await test('only the initializing node starts a cluster; the rest join the first
   ]);
 });
 
-await test('a provider outside this repository gets its nodes through the same cluster code', async () => {
-  type FakeMachine = { provider: 'fake'; size: string };
-  type FakeNetwork = { provider: 'fake'; cidr: string };
+void test('a provider outside this repository gets its nodes through the same cluster code', async () => {
+  type Fake = {
+    machine: { provider: 'fake'; size: string };
+    network: { provider: 'fake'; cidr: string };
+    resources: string;
+  };
+
   class FakeMachineResource extends pulumi.CustomResource {
     constructor(name: string, args: pulumi.Inputs, options: pulumi.CustomResourceOptions) {
       super('fake:index:Machine', name, args, options);
     }
   }
-  const fake: Provider<FakeMachine, FakeNetwork, string> = {
-    createNetwork: ({ name, network }) => `${name} ${network.cidr}`,
-    createMachine: ({ node, network, renderUserData, options }) => {
-      new FakeMachineResource(
-        node.name,
-        {
-          network,
-          size: node.machine.size,
-          address: node.privateIp,
-          userData: renderUserData({ name: 'eth1', netplan: {} })
-        },
-        options
-      );
+
+  const providers: Providers<ovh.Ovh | Fake> = {
+    ovh,
+    fake: {
+      createNetwork: ({ name, network }) => `${name} ${network.cidr}`,
+      createMachine: ({ node, network, renderUserData, options }) => {
+        new FakeMachineResource(
+          node.name,
+          {
+            network,
+            size: node.machine.size,
+            address: node.privateIp,
+            userData: renderUserData({ name: 'eth1', netplan: {} })
+          },
+          options
+        );
+      }
     }
   };
 
@@ -362,9 +402,9 @@ await test('a provider outside this repository gets its nodes through the same c
           }
         }
       },
-      provider: fake,
+      providers,
       k3sToken: 'stage-token',
-      environment: {}
+      environment: ENVIRONMENT
     })
   );
 

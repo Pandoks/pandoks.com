@@ -3,39 +3,39 @@ import { secrets } from '../secrets.ts';
 import { backupBucket, s3Endpoint } from '../storage.ts';
 import { kubernetesOperatorOauthClient, tailscaleAcl } from '../tailscale.ts';
 import type { Cluster } from './cluster.ts';
-import { createCluster } from './nodes.ts';
+import { createCluster, type Providers } from './nodes.ts';
 import * as ovh from './ovh.ts';
 
-const PROVIDERS = { ovh };
+const PROVIDERS: Providers = { ovh };
 
 // NOTE: the first cluster is keyed `cluster`, so its API proxy stays <stage>-cluster for deploys
 const CLUSTERS: Record<string, Cluster> = isProduction
   ? {
       cluster: {
-        network: ovh.vrack({ cidr: '10.0.0.0/16', vlan: 10 }),
+        network: ovh.vrack({ cidr: '10.0.0.0/16', vlan: 10, region: 'US-WEST-OR-1' }),
         pools: {
           'control-plane': {
             role: 'control-plane',
-            machines: [{ machine: ovh.vm({ flavor: 'b2-7', region: 'US-WEST-OR-1' }), nodes: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), nodes: [] }]
           },
           worker: {
             role: 'worker',
-            machines: [{ machine: ovh.vm({ flavor: 'b2-7', region: 'US-WEST-OR-1' }), nodes: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), nodes: [] }]
           }
         }
       }
     }
   : {
       cluster: {
-        network: ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11 }),
+        network: ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11, region: 'US-EAST-VA-1' }),
         pools: {
           'control-plane': {
             role: 'control-plane',
-            machines: [{ machine: ovh.vm({ flavor: 'd2-4', region: 'US-EAST-VA-1' }), nodes: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), nodes: [] }]
           },
           worker: {
             role: 'worker',
-            machines: [{ machine: ovh.vm({ flavor: 'd2-4', region: 'US-EAST-VA-1' }), nodes: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), nodes: [] }]
           }
         }
       }
@@ -46,7 +46,7 @@ for (const [name, cluster] of Object.entries(CLUSTERS)) {
     stage: STAGE_NAME,
     name,
     cluster,
-    provider: PROVIDERS[cluster.network.provider],
+    providers: PROVIDERS,
     k3sToken: secrets.hetzner.K3sToken,
     environment: {
       KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: kubernetesOperatorOauthClient?.id,

@@ -61,28 +61,31 @@ pnpm local:build && pnpm local:push
 ## Cloud Clusters
 
 Pulumi provisions the dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/vps.ts`, and
-`infra/vps/cloud-config.yaml` installs k3s and Tailscale on them. Every node list ships empty, so
-nothing exists until a number is added. A node is its number: `12` in pool `control-plane` of
-cluster `cluster` on `dev` is `dev-cluster-control-plane-12` (hostname, Kubernetes node, Tailscale
-device) at private IP `10.0.1.12`.
+`infra/vps/cloud-config.yaml` installs k3s and Tailscale on them. A cluster with no nodes creates no
+resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
+`dev-cluster-control-plane-12` (hostname, Kubernetes node, Tailscale device) at `10.0.1.12`.
 
 - **Add a node:** add an unused number from 2 to 99 to a row's `nodes`. Control-plane nodes of
   `cluster` take 10 to 19 (Prometheus scrapes etcd at `10.0.1.10-12`, MetalLB owns `.100-.200`).
 - **Start a cluster:** set its `initialize` to its only control-plane number and deploy, then remove
   `initialize` in the change that adds more servers. Every other node waits for a server to answer.
-- **Change hardware:** add a row with the new machine and new numbers. Never edit a row that has
-  nodes; Pulumi refuses to replace them.
-- **Add a pool:** a key under `pools` with its `role`, rows, and optional `labels` and `taints`,
-  which apply when a node first registers.
-- **Add a cluster:** a key in `CLUSTERS` with its own VLAN and `/16` (not `10.42` or `10.43`, which
-  k3s uses). It gets its own join token, etcd snapshots (`kubernetes/<cluster>/etcd`), and API proxy
-  (`<stage>-<cluster>`).
-- **Add a provider:** a module like `infra/vps/ovh.ts` exporting its machine and network
-  constructors, `createNetwork`, and `createMachine`, added to `PROVIDERS` and to `Machine` and
-  `Network` in `infra/vps/cluster.ts`.
+- **Change hardware:** add a row to `machines` with a new `machine` (e.g.
+  `ovh.vm({ flavor: 'b2-7' })`) and new numbers. Keep the row's `machine` unchanged while it has
+  nodes.
+- **Add a pool:** add a key under `pools` with its `role`, `machines` (rows of
+  `{ machine, nodes }`), and optional `labels` and `taints`, which apply when a node first
+  registers.
+- **Add a cluster:** add a key in `CLUSTERS` with `network: ovh.vrack({ cidr, vlan, region })`. All
+  nodes share one region. Give each cluster its own VLAN and `/16` outside the k3s ranges (`10.42`
+  and `10.43`). It gets its own join token, etcd snapshots (`kubernetes/<cluster>/etcd`), and API
+  proxy (`<stage>-<cluster>`).
+- **Add a provider:** follow `infra/vps/ovh.ts` for the machine and network constructors,
+  `createNetwork`, and `createMachine`. Add its type to the `Provider` union in
+  `infra/vps/cluster.ts` and its module to `PROVIDERS` in `infra/vps/vps.ts`. Add `tag:<provider>`
+  to `tagOwners` and the SSH rule in `infra/tailscale.ts` for the node keys.
 
-Nodes can't be removed yet: each is protected, so deleting a number fails the deploy. Before a
-stack's first node, attach its Public Cloud project to a vRack and set
+Pulumi protects each node, so removing its number or replacing its machine fails the deploy. Before
+a stack's first node, attach its Public Cloud project to a vRack and set
 `pulumi config set --stack <stack> OvhCloudProjectId <project-id>`.
 
 Nodes accept nothing new on their public interface except Tailscale's UDP port and ICMPv6, NodePorts

@@ -4,42 +4,48 @@ import { join } from 'node:path';
 import * as pulumi from '@pulumi/pulumi';
 import * as tailscale from '@pulumi/tailscale';
 import { renderCloudInit } from '@pandoks.com/infra/cloud-init';
-import { planCluster, type Cluster, type Node } from './cluster.ts';
+import {
+  planCluster,
+  type Cluster,
+  type Node,
+  type Provider,
+  type ProviderSpec
+} from './cluster.ts';
 
 const cloudInitConfig = readFileSync(join(import.meta.dirname, 'cloud-config.yaml'), 'utf8');
 
-export type NetworkArgs<M, N> = { name: string; network: N; nodes: Node<M>[] };
-export type MachineArgs<M, P> = {
-  node: Node<M>;
-  network: P;
+export type MachineArgs<P extends ProviderSpec> = {
+  node: Node<P['machine']>;
+  network: P['resources'];
   renderUserData: (privateInterface: {
     name: string;
     netplan: pulumi.Input<Record<string, unknown>>;
   }) => pulumi.Output<string>;
   options: pulumi.CustomResourceOptions;
 };
-export type Provider<M, N, P> = {
-  createNetwork: (args: NetworkArgs<M, N>) => P;
-  createMachine: (args: MachineArgs<M, P>) => void;
+
+type Adapter<P extends ProviderSpec> = {
+  createNetwork: (args: { name: string; network: P['network'] }) => P['resources'];
+  createMachine: (args: MachineArgs<P>) => void;
 };
 
-export function createCluster<
-  M extends { provider: string },
-  N extends { provider: string; cidr: string },
-  P
->({
+export type Providers<P extends ProviderSpec = Provider> = {
+  [K in P['network']['provider']]: Adapter<Extract<P, { network: { provider: K } }>>;
+};
+
+export function createCluster<P extends ProviderSpec>({
   stage,
   name,
   cluster,
-  provider,
+  providers,
   k3sToken,
   environment,
   dependsOn
 }: {
   stage: string;
   name: string;
-  cluster: Cluster<M, N>;
-  provider: Provider<M, N, P>;
+  cluster: Cluster<P>;
+  providers: Providers<P>;
   k3sToken: pulumi.Input<string>;
   environment: Record<string, pulumi.Input<string> | undefined>;
   dependsOn?: pulumi.Resource;
@@ -47,30 +53,32 @@ export function createCluster<
   const nodes = planCluster({ stage, name, cluster });
   if (nodes.length === 0) return;
 
-  const network = provider.createNetwork({ name, network: cluster.network, nodes });
+  const providerName: P['network']['provider'] = cluster.network.provider;
+  const provider = providers[providerName];
+  const network = provider.createNetwork({ name, network: cluster.network });
   const clusterK3sToken = pulumi
     .output(k3sToken)
     .apply((token) => createHmac('sha256', token).update(name).digest('hex'));
   const options = { protect: true };
 
   for (const node of nodes) {
+    const registrationTailnetAuthKey = new tailscale.TailnetKey(
+      `${node.name}-tailnet-key`,
+      {
+        reusable: false,
+        expiry: 30 * 60,
+        preauthorized: true,
+        tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
+      },
+      { ...options, dependsOn }
+    );
+
     provider.createMachine({
       node,
       network,
       options,
-      renderUserData: (privateInterface) => {
-        const registrationTailnetAuthKey = new tailscale.TailnetKey(
-          `${node.name}-tailnet-key`,
-          {
-            reusable: false,
-            expiry: 1800, // 30 minutes
-            preauthorized: true,
-            tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
-          },
-          { ...options, dependsOn }
-        );
-
-        return pulumi
+      renderUserData: (privateInterface) =>
+        pulumi
           .all({
             ...environment,
             STAGE_NAME: stage,
@@ -100,8 +108,7 @@ export function createCluster<
             REGISTRATION_TAILNET_AUTH_KEY: registrationTailnetAuthKey.key,
             KUBERNETES_TAILSCALE_HOSTNAME: `${stage}-${name}`
           })
-          .apply((environment) => renderCloudInit({ config: cloudInitConfig, environment }));
-      }
+          .apply((environment) => renderCloudInit({ config: cloudInitConfig, environment }))
     });
   }
 }
