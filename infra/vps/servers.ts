@@ -72,8 +72,6 @@ export function createServers(
   const isSandbox = serverArgs.type === 'sandbox';
   const [sandboxBaseIp, sandboxPrefix] = serverArgs.sandboxIpRange.split('/');
   const sandboxOctets = sandboxBaseIp.split('.');
-  const sandboxSubnetPrefix = sandboxOctets.slice(0, 3).join('.');
-  const sandboxStartOctet = Number(sandboxOctets[3]);
   const sandboxCapacity = 2 ** (32 - Number(sandboxPrefix));
   if (isSandbox && serverArgs.serverCount > sandboxCapacity) {
     throw new Error(
@@ -109,7 +107,7 @@ export function createServers(
       serverArgs.type === 'control-plane' ? (i === 0 ? 'bootstrap' : 'server') : 'worker';
 
     const ip = isSandbox
-      ? `${sandboxSubnetPrefix}.${sandboxStartOctet + i}`
+      ? `${sandboxOctets.slice(0, 3).join('.')}.${Number(sandboxOctets[3]) + i}`
       : serverArgs.network.subnet.ipRange.apply(
           (ipRange) => `${ipRange.split('.').slice(0, 3).join('.')}.${serverArgs.startingOctet + i}`
         );

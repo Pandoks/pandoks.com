@@ -83,15 +83,15 @@ For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
 
 ### Sandbox Node Pool
 
-`infra/vps/vps.ts` defines a dedicated `sandbox` node pool (`SANDBOX_NODE_COUNT`, `SANDBOX_IP_RANGE`
-`10.0.1.208/28`) for untrusted gVisor workloads (`role=sandbox`, taint `role=sandbox:NoSchedule`).
-Sandbox nodes boot from `infra/vps/cloud-config-sandbox.yaml` with gVisor, a default-deny pod egress
-firewall (`k3s-agent.service` requires `nftables.service` so boots fail closed, and stopping
-`nftables.service` keeps rules loaded), an agent-only join token derived from `HetznerK3sToken`, and
-no Tailscale, server token, or S3 secrets. Ordinary nodes block new forwarded traffic from that
-range and accept only TCP 6443, UDP 8472, and replies from it on the private interface. Sandbox
-nodes are excluded from `system-upgrade-controller`'s `agent-plan` and are replaced rather than
-upgraded in place.
+`infra/vps/vps.ts` defines a dedicated `sandbox` node pool (`SANDBOX_NODE_COUNT`,
+`SANDBOX_IP_RANGE = '10.0.1.208/28'`) for untrusted gVisor workloads (`role=sandbox`, taint
+`role=sandbox:NoSchedule`). Sandbox nodes boot from `infra/vps/cloud-config-sandbox.yaml` with
+gVisor, a default-deny pod egress firewall (`k3s-agent.service` requires `nftables.service` so boots
+fail closed, and stopping `nftables.service` keeps rules loaded), an agent-only join token derived
+from `HetznerK3sToken`, and no Tailscale, server token, or S3 secrets. Ordinary nodes block new
+forwarded traffic from that range and accept only TCP 6443, UDP 8472, and replies from it on the
+private interface. Sandbox nodes are excluded from `system-upgrade-controller`'s `agent-plan` and
+are replaced rather than upgraded in place.
 
 Known limits after a root-level escape from gVisor:
 
