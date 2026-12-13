@@ -22,8 +22,8 @@ usage_k3d() {
 
   printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %bup%b\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Create k3d cluster with 3 servers and 3 agents (agent-2 runs gVisor\n" >&2
-  printf "      for role=sandbox; attaches to pandoks-net docker network)\n\n" >&2
+  printf "      Create k3d cluster with 3 servers and 3 agents (agent-2 is the gVisor\n" >&2
+  printf "      sandbox node; attaches to pandoks-net docker network)\n\n" >&2
 
   printf "  %bdown%b\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Delete k3d cluster\n\n" >&2

@@ -3,7 +3,7 @@ kind: Kustomization
 resources:
   - ../../bootstrap/local
   - ../../base
-  - ../../sandbox
+  - ../sandbox
   - prom-etcd-config.yaml
 patches:
   - path: dev-patch.yaml
