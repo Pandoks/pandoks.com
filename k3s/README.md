@@ -22,7 +22,7 @@ k3s/
     local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, apps/*/kube/dev-patch.yaml
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, etcd endpoints
     dev/                     # cluster + bootstrap/dev
-    prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
+    prod/                    # cluster + bootstrap/prod + ArgoCD and node-drainer RBAC
 ```
 
 Pulumi stack outputs are substituted inline (`${Secret}`) by `pnpm cluster deploy`. See
@@ -97,8 +97,10 @@ AWS_PROFILE=pandoks-production pulumi config set --stack production OvhCloudProj
 Pulumi protects each node, so removing its number or replacing its machine fails the deploy.
 Removing a node takes two deploys, the same in every stage:
 
-1. Add its number to the cluster's `retiring` and deploy. Nothing is deleted; the node loses its
-   protection and gains its delete hooks.
+1. Add its number to the cluster's `retiring` and deploy. Change nothing else about the node or its
+   cluster's network. The node loses protection and gains delete hooks. Pulumi runs the hooks from
+   the previous deploy, so replacing the node now skips the drain. Never edit a retiring node's
+   machine row. Its hooks can delete the replacement's `Node` and Tailscale device.
 2. Remove the number from its `nodes` row and from `retiring`, and deploy. Through the cluster's API
    proxy, Pulumi drains the node, waiting up to 15 minutes on PodDisruptionBudgets, and deletes its
    `Node`, which makes k3s remove its etcd member. Then it deletes the machine, with any data on its
@@ -107,16 +109,21 @@ Removing a node takes two deploys, the same in every stage:
 The second deploy needs `kubectl` and a tailnet identity that may drain nodes: a cluster admin for
 `pulumi up --stack dev`, and in production the deploy job, which joins as `tag:ci-production` and
 gets the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A failed drain or an unreachable
-API fails the deploy with the machine untouched; fix the cause and deploy again. If only the
-Tailscale device removal fails, the machine is already gone, so delete the device in the Tailscale
-admin console.
+API stops the deploy with the machine untouched. Draining the node hosting the Tailscale operator
+can break the hook's own connection. Deploy again once the operator is back. If Tailscale device
+removal fails, the machine is already gone, so delete the devices in the Tailscale admin console.
 
 - **Control-plane nodes:** change one per deploy, and add a replacement before retiring the node it
   replaces, so etcd keeps a majority throughout.
 - **A dead node:** retire it the same way. A `NotReady` node is not drained; its `Node` is deleted
   and k3s removes its etcd member, as long as a majority of servers is still up.
-- **A whole cluster:** retire every node, then empty the `nodes` lists. With no control-plane node
-  left in `CLUSTERS`, the machines are deleted without contacting the cluster.
+- **A whole cluster or stage:** retire every node, then clear both `nodes` and `retiring` in each
+  affected cluster. Use normal deploys for both steps. `pulumi destroy` still sees the configured
+  servers, and the last server cannot leave its own etcd cluster. Empty a cluster this way before
+  replacing its only server with a new initializer. With no control-plane node left in a cluster,
+  the hooks skip its API and remove its `<stage>-<cluster>` proxy from the tailnet. When no cluster
+  in the stage has a control-plane node, they also remove all devices tagged with both `tag:k8s` and
+  `tag:<stage>` (including Grafana and ArgoCD).
 - **After quorum loss** (most servers dead, the API down), the drain cannot run. First restore etcd
   to one member on a surviving server with `k3s server --cluster-reset`
   ([k3s docs](https://docs.k3s.io/cli/server)), then retire the dead servers.
@@ -141,11 +148,11 @@ For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
 ### ArgoCD (prod)
 
 `bootstrap/prod` installs ArgoCD, and `overlays/prod/argocd.yaml` adds the `prod-cluster`
-Application, its credentials, and a repo-server sidecar (`packages/argocd`) that renders kustomize
-with Pulumi stack outputs. Once the first `deploy prod` creates it, ArgoCD syncs `k3s/overlays/prod`
-from `main`. The `deploy-infra.yaml` workflow triggers a hard refresh when `k3s/**`,
-`apps/*/kube/**`, or `scripts/cluster/**` changes, and fails unless prod becomes Synced and Healthy
-at `main` within 10 minutes.
+Application, its credentials, the `node-drainer` ClusterRole and binding, and a repo-server sidecar
+(`packages/argocd`) that renders kustomize with Pulumi stack outputs. Once the first `deploy prod`
+creates the Application, ArgoCD syncs `k3s/overlays/prod` from `main`. The `deploy-infra.yaml`
+workflow triggers a hard refresh when `k3s/**`, `apps/*/kube/**`, or `scripts/cluster/**` changes,
+and fails unless prod becomes Synced and Healthy at `main` within 10 minutes.
 
 ## k9s
 

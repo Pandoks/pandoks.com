@@ -85,7 +85,7 @@ jobs:
 
       - uses: ./.github/actions/setup-mise
         with:
-          tools: aqua:pulumi/pulumi
+          tools: aqua:pulumi/pulumi kubectl
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
@@ -104,12 +104,16 @@ jobs:
       - name: Read the Tailscale OAuth secret
         id: tailscale-oauth
         run: |
-          oauth_secret=$(pulumi stack output --stack production --show-secrets TailscaleProductionOauthSecret)
-          echo "::add-mask::${oauth_secret}"
-          echo "secret=${oauth_secret}" >> "${GITHUB_OUTPUT}"
+          outputs=$(pulumi stack output --stack production --json --show-secrets)
+          oauth_secret=$(jq -r '.TailscaleProductionOauthSecret // empty' <<<"${outputs}")
+          if [ -n "${oauth_secret}" ]; then
+            echo "::add-mask::${oauth_secret}"
+            echo "secret=${oauth_secret}" >> "${GITHUB_OUTPUT}"
+          fi
 
       # NOTE: with an OAuth client, the action reads only the secret, not the client ID.
       - name: Setup Tailscale
+        if: steps.tailscale-oauth.outputs.secret != ''
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           oauth-secret: ${{ steps.tailscale-oauth.outputs.secret }}

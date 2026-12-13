@@ -177,36 +177,41 @@ void test('every resource of a node is protected', async () => {
   assert.ok(nodeResources.every(([, { protect }]) => protect));
 });
 
-void test('retiring unprotects one node and binds its delete hooks, changing nothing else', async () => {
-  const nodes = { servers: [10, 11], workers: [{ machine: SMALL, nodes: [20, 21] }] };
-  const before = await deployOvh({ cluster: cluster(nodes) });
-  const after = await deployOvh({ cluster: cluster({ ...nodes, retiring: [21] }) });
-  const comparable = (registrations: Map<string, Registration>) =>
-    new Map(
-      [...registrations].map(([name, registration]) => [
-        name,
-        { ...registration, inputs: { ...registration.inputs, imageId: undefined } }
-      ])
-    );
+for (const [number, name] of [
+  [21, 'cluster-worker-21'],
+  [11, 'cluster-control-plane-11']
+] as const) {
+  void test(`retiring ${name} only unprotects it and binds its delete hooks`, async () => {
+    const nodes = { servers: [10, 11], workers: [{ machine: SMALL, nodes: [20, 21] }] };
+    const before = await deployOvh({ cluster: cluster(nodes) });
+    const after = await deployOvh({ cluster: cluster({ ...nodes, retiring: [number] }) });
+    const comparable = (registrations: Map<string, Registration>) =>
+      new Map(
+        [...registrations].map(([name, registration]) => [
+          name,
+          { ...registration, inputs: { ...registration.inputs, imageId: undefined } }
+        ])
+      );
 
-  assert.ok(
-    [...before.values()].every(
-      ({ beforeDelete, afterDelete }) => beforeDelete.length + afterDelete.length === 0
-    )
-  );
-  const expected = comparable(before);
-  expected.set('cluster-worker-21-tailnet-key', {
-    ...expected.get('cluster-worker-21-tailnet-key')!,
-    protect: false
+    assert.ok(
+      [...before.values()].every(
+        ({ beforeDelete, afterDelete }) => beforeDelete.length + afterDelete.length === 0
+      )
+    );
+    const expected = comparable(before);
+    expected.set(`${name}-tailnet-key`, {
+      ...expected.get(`${name}-tailnet-key`)!,
+      protect: false
+    });
+    expected.set(name, {
+      ...expected.get(name)!,
+      protect: false,
+      beforeDelete: ['leave-cluster'],
+      afterDelete: ['leave-tailnet']
+    });
+    assert.deepEqual(comparable(after), expected);
   });
-  expected.set('cluster-worker-21', {
-    ...expected.get('cluster-worker-21')!,
-    protect: false,
-    beforeDelete: ['leave-cluster'],
-    afterDelete: ['leave-tailnet']
-  });
-  assert.deepEqual(comparable(after), expected);
-});
+}
 
 void test('adding a server registers only that server and changes nothing the engine diffs', async () => {
   const before = await deployOvh({ cluster: cluster({ servers: [10], initialize: 10 }) });

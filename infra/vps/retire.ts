@@ -1,26 +1,47 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { deleteTailscaleDevices } from '@pandoks.com/infra/tailscale';
+import type { Cluster } from './cluster.ts';
 
 const run = promisify(execFile);
 
-export async function removeNodeFromCluster({
-  node,
-  servers,
-  kubectl
-}: {
-  node: string;
-  servers: number;
-  kubectl: string[];
-}) {
-  // NOTE: with no control-plane nodes left this is a teardown, and the last server cannot leave
-  if (servers === 0) return;
+type Retirement = {
+  stage: string;
+  name: string;
+  clusters: Record<string, Cluster>;
+};
 
+function hasServers(cluster: Cluster | undefined) {
+  return (
+    cluster &&
+    Object.values(cluster.pools).some(
+      ({ role, machines }) =>
+        role === 'control-plane' && machines.some(({ nodes }) => nodes.length > 0)
+    )
+  );
+}
+
+export async function removeNodeFromCluster({
+  stage,
+  name,
+  clusters,
+  tailnet
+}: Retirement & { tailnet: string }) {
+  const [cluster] = name.split('-');
+  // NOTE: with no control-plane nodes left this is a teardown, and the last server cannot leave
+  if (!hasServers(clusters[cluster])) return;
+
+  const node = `${stage}-${name}`;
+  const target = ['node', node, '--ignore-not-found'];
+  const kubectl = [
+    '--kubeconfig=/dev/null',
+    `--server=https://${stage}-${cluster}.${tailnet}`,
+    '--token=unused'
+  ];
   const { stdout: ready } = await run('kubectl', [
     ...kubectl,
     'get',
-    'node',
-    node,
-    '--ignore-not-found',
+    ...target,
     '--output=jsonpath={.status.conditions[?(@.type=="Ready")].status}'
   ]);
   if (ready === 'True') {
@@ -33,6 +54,33 @@ export async function removeNodeFromCluster({
       '--timeout=15m'
     ]);
   }
-  // NOTE: k3s holds the Node until its etcd member is removed, so this returns once it has left
-  await run('kubectl', [...kubectl, 'delete', 'node', node, '--ignore-not-found', '--timeout=5m']);
+
+  try {
+    await run('kubectl', [...kubectl, 'delete', ...target, '--timeout=5m']);
+  } catch (error) {
+    // NOTE: the retiring server's API can lose the delete event when k3s removes its etcd member
+    const { stdout } = await run('kubectl', [...kubectl, 'get', ...target, '--output=name']);
+    if (stdout) throw error;
+  }
+}
+
+export function removeNodeFromTailnet({
+  stage,
+  name,
+  clusters,
+  clientId,
+  clientSecret
+}: Retirement & { clientId: string; clientSecret: string }) {
+  const [cluster] = name.split('-');
+  const removeProxy = !hasServers(clusters[cluster]);
+  const removeServices = !Object.values(clusters).some(hasServers);
+
+  return deleteTailscaleDevices({
+    clientId,
+    clientSecret,
+    matches: ({ hostname, tags }) =>
+      hostname === `${stage}-${name}` ||
+      (removeProxy && hostname === `${stage}-${cluster}`) ||
+      (removeServices && tags?.includes('tag:k8s') && tags.includes(`tag:${stage}`))
+  });
 }

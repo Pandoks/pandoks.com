@@ -23,14 +23,16 @@ async function tailscaleApiToken({
   return accessToken;
 }
 
+type Device = { nodeId: string; hostname: string; tags?: string[] };
+
 export async function deleteTailscaleDevices({
   clientId,
   clientSecret,
-  hostname
+  matches
 }: {
   clientId: string;
   clientSecret: string;
-  hostname: string;
+  matches: (device: Device) => boolean | undefined;
 }) {
   const accessToken = await tailscaleApiToken({ clientId, clientSecret });
   const headers = { Authorization: `Bearer ${accessToken}` };
@@ -38,23 +40,19 @@ export async function deleteTailscaleDevices({
   if (!response.ok) {
     throw new Error(`Listing Tailscale devices failed: ${response.status} ${response.statusText}`);
   }
-  const { devices } = (await response.json()) as {
-    devices: { nodeId: string; hostname: string }[];
-  };
+  const { devices } = (await response.json()) as { devices: Device[] };
 
   await Promise.all(
-    devices
-      .filter((device) => device.hostname === hostname)
-      .map(async ({ nodeId }) => {
-        const response = await fetch(`https://api.tailscale.com/api/v2/device/${nodeId}`, {
-          method: 'DELETE',
-          headers
-        });
-        if (!response.ok) {
-          throw new Error(
-            `Deleting Tailscale device ${hostname} failed: ${response.status} ${response.statusText}`
-          );
-        }
-      })
+    devices.filter(matches).map(async ({ nodeId, hostname }) => {
+      const response = await fetch(`https://api.tailscale.com/api/v2/device/${nodeId}`, {
+        method: 'DELETE',
+        headers
+      });
+      if (!response.ok && response.status !== 404) {
+        throw new Error(
+          `Deleting Tailscale device ${hostname} failed: ${response.status} ${response.statusText}`
+        );
+      }
+    })
   );
 }
