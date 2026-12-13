@@ -272,8 +272,9 @@ mise-activated shell (`mise exec` and shims reset it to `pandoks-dev`; see `mise
    names `infra/` creates: S3 runner buckets (`infra/storage.ts`) and API Gateway domains
    (`infra/api.ts`) are unique across AWS accounts, and its Cloudflare and Hetzner resources block
    the new ones. Also delete the old `AWS_ROLE_ARN` repo variable and, if you keep the state bucket,
-   its old `production` and `dev` stacks (bootstrap stops on the first and skips `stack init` for
-   the second). Then continue at step 2 of [New-Org Setup](#new-org-setup).
+   its old `production` and `dev` stacks with `pulumi stack rm --preserve-config` (bootstrap stops
+   on the first and skips `stack init` for the second). Then continue at step 2 of
+   [New-Org Setup](#new-org-setup).
 
 #### Add a Developer (SSO user)
 
