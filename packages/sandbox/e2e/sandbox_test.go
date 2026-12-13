@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -668,6 +670,41 @@ Promise.all(targets.map(t => new Promise(resolve => {
 	})
 
 	Context("cli", func() {
+		claimNames := func() ([]string, error) {
+			output, err := e2e.Run("", "kubectl", "-n", sandboxNamespace,
+				"get", "sandboxclaims", "-o", "jsonpath={.items[*].metadata.name}")
+			return strings.Fields(output), err
+		}
+
+		It("deletes the claim when sandbox run receives SIGTERM", func() {
+			claimsBefore, err := claimNames()
+			Expect(err).NotTo(HaveOccurred())
+
+			command := exec.Command("../../../scripts/cluster/main.sh", "sandbox", "local", "run", "--ttl", "5m", "--", "sleep", "300")
+			Expect(command.Start()).To(Succeed())
+
+			var claimName string
+			Eventually(func(g Gomega) {
+				claims, err := claimNames()
+				g.Expect(err).NotTo(HaveOccurred())
+				for _, name := range claims {
+					if !slices.Contains(claimsBefore, name) {
+						claimName = name
+						break
+					}
+				}
+				g.Expect(claimName).NotTo(BeEmpty())
+			}).Should(Succeed())
+			DeferCleanup(func() {
+				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
+			})
+			waitForClaimReady(claimName)
+
+			Expect(command.Process.Signal(syscall.SIGTERM)).To(Succeed())
+			Expect(command.Wait()).To(HaveOccurred())
+			Expect(claimNames()).NotTo(ContainElement(claimName))
+		})
+
 		It("refuses prod and supports run, create, list, exec, and delete through the real CLI", func() {
 			runCLI := func(stdin string, arguments ...string) (string, error) {
 				command := exec.Command("../../../scripts/cluster/main.sh", append([]string{"sandbox"}, arguments...)...)
@@ -680,18 +717,14 @@ Promise.all(targets.map(t => new Promise(resolve => {
 				}
 				return string(stdout), nil
 			}
-			claimNames := func() []string {
-				output := e2e.MustRun("", "kubectl", "-n", sandboxNamespace,
-					"get", "sandboxclaims", "-o", "jsonpath={.items[*].metadata.name}")
-				return strings.Fields(output)
-			}
 
 			_, prodErr := runCLI("", "prod", "list")
 			Expect(prodErr).To(HaveOccurred())
 			Expect(prodErr.Error()).To(ContainSubstring("exit status 1"))
 			Expect(prodErr.Error()).To(ContainSubstring("Sandboxes are not supported on 'prod'"))
 
-			claimsBefore := claimNames()
+			claimsBefore, err := claimNames()
+			Expect(err).NotTo(HaveOccurred())
 
 			runStdout, runErr := runCLI("", "local", "run", "--ttl", "5m", "--",
 				"sh", "-c", "echo CLI_OUT; echo CLI_ERR >&2; exit 42",
@@ -705,17 +738,21 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(pipedStdout).To(Equal("CLI_STDIN\n"))
 
-			Expect(claimNames()).To(ConsistOf(claimsBefore), "sandbox run leaked a claim")
+			claimsAfter, err := claimNames()
+			Expect(err).NotTo(HaveOccurred())
+			for _, name := range claimsAfter {
+				Expect(claimsBefore).To(ContainElement(name), "sandbox run leaked a claim")
+			}
 
 			createStdout, err := runCLI("", "local", "create", "--ttl", "5m")
 			Expect(err).NotTo(HaveOccurred())
 			claimName := strings.TrimSpace(createStdout)
-			Expect(claimName).NotTo(BeEmpty())
-			Expect(claimName).NotTo(ContainSubstring("\n"))
-			Expect(createStdout).To(Equal(claimName + "\n"))
 			DeferCleanup(func() {
 				_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
 			})
+			Expect(claimName).NotTo(BeEmpty())
+			Expect(claimName).NotTo(ContainSubstring("\n"))
+			Expect(createStdout).To(Equal(claimName + "\n"))
 
 			listStdout, err := runCLI("", "local", "list")
 			Expect(err).NotTo(HaveOccurred())
