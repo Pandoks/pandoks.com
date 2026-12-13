@@ -111,7 +111,8 @@ The second deploy needs `kubectl` and a tailnet identity that may drain nodes: a
 gets the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A failed drain or an unreachable
 API stops the deploy with the machine untouched. If draining moves the Tailscale operator and breaks
 the hook's connection, deploy again once it is back. If Tailscale device removal fails, the machine
-is already gone, so delete the devices in the Tailscale admin console.
+is already gone; delete the devices in the Tailscale admin console and deploy again to remove the
+remaining key.
 
 - **Control-plane nodes:** change one per deploy, adding a replacement before retiring the old
   server so etcd keeps quorum.
