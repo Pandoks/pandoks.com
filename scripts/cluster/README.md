@@ -109,7 +109,8 @@ terminals. Otherwise stdout and stderr stay separate. With no command, both requ
 open `/bin/bash`.
 
 An interrupt within about 1 ms of a step finishing can leave a waiting `kubectl` or a sandbox that
-is deleted when its `--ttl` expires.
+is deleted when its `--ttl` expires. A signal to `exec` stops the local `kubectl`; the command
+inside the sandbox keeps running until the sandbox is deleted.
 
 ## Examples
 
