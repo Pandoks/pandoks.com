@@ -73,7 +73,7 @@ export function createCluster<P extends ProviderSpec>({
       node,
       network,
       options,
-      renderUserData: ({ privateInterface, netplan }) =>
+      renderUserData: (install) =>
         pulumi
           .all({
             ...environment,
@@ -88,11 +88,11 @@ export function createCluster<P extends ProviderSpec>({
             SERVERS: node.servers.join(' '),
             NODE_IP: node.privateIp,
             PRIVATE_IP_RANGE: cluster.network.cidr,
-            PRIVATE_INTERFACE: privateInterface,
+            PRIVATE_INTERFACE: install.privateInterface,
             PRIVATE_NETPLAN: pulumi
-              .output(netplan)
-              .apply((config) =>
-                Buffer.from(JSON.stringify({ network: { version: 2, ...config } })).toString(
+              .output(install.netplan)
+              .apply((netplan) =>
+                Buffer.from(JSON.stringify({ network: { version: 2, ...netplan } })).toString(
                   'base64'
                 )
               ),
