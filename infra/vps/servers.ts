@@ -71,6 +71,9 @@ export function createServers(
 
   const isSandbox = serverArgs.type === 'sandbox';
   const [sandboxBaseIp, sandboxPrefix] = serverArgs.sandboxIpRange.split('/');
+  const sandboxOctets = sandboxBaseIp.split('.');
+  const sandboxSubnetPrefix = sandboxOctets.slice(0, 3).join('.');
+  const sandboxStartOctet = Number(sandboxOctets[3]);
   const sandboxCapacity = 2 ** (32 - Number(sandboxPrefix));
   if (isSandbox && serverArgs.serverCount > sandboxCapacity) {
     throw new Error(
@@ -80,13 +83,11 @@ export function createServers(
 
   const servers: hcloud.Server[] = [];
 
-  const nodeResourceName = (
-    {
-      'control-plane': 'ControlPlane',
-      worker: 'Worker',
-      sandbox: 'Sandbox'
-    } as const
-  )[serverArgs.type];
+  const nodeResourceName = {
+    'control-plane': 'ControlPlane',
+    worker: 'Worker',
+    sandbox: 'Sandbox'
+  }[serverArgs.type];
 
   const placementGroups =
     serverArgs.type === 'control-plane'
@@ -103,19 +104,15 @@ export function createServers(
           });
         });
 
-  const sandboxOctets = sandboxBaseIp.split('.');
-
   for (let i = 0; i < serverArgs.serverCount; i++) {
     const serverRole: 'bootstrap' | 'server' | 'worker' =
       serverArgs.type === 'control-plane' ? (i === 0 ? 'bootstrap' : 'server') : 'worker';
 
-    const ip =
-      serverArgs.type === 'sandbox'
-        ? `${sandboxOctets.slice(0, 3).join('.')}.${Number(sandboxOctets[3]) + i}`
-        : serverArgs.network.subnet.ipRange.apply(
-            (ipRange) =>
-              `${ipRange.split('.').slice(0, 3).join('.')}.${serverArgs.startingOctet + i}`
-          );
+    const ip = isSandbox
+      ? `${sandboxSubnetPrefix}.${sandboxStartOctet + i}`
+      : serverArgs.network.subnet.ipRange.apply(
+          (ipRange) => `${ipRange.split('.').slice(0, 3).join('.')}.${serverArgs.startingOctet + i}`
+        );
     const clusterTailscaleHostname = `${STAGE_NAME}-cluster`;
     if (serverRole === 'bootstrap') {
       bootstrap.ip = ip;

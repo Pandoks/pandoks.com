@@ -83,21 +83,24 @@ For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
 
 ### Sandbox Node Pool
 
-`infra/vps/vps.ts` defines a dedicated `sandbox` node pool (`SANDBOX_NODE_COUNT`, `10.0.1.208/28`)
-for untrusted gVisor workloads (`role=sandbox`, taint `role=sandbox:NoSchedule`). Sandbox nodes boot
-from `infra/vps/cloud-config-sandbox.yaml` with gVisor, a default-deny pod egress firewall
-(`k3s-agent.service` requires `nftables.service` so boots fail closed), an agent-only join token
-derived from `HetznerK3sToken`, and no Tailscale, server token, or S3 secrets. Ordinary nodes block
-forwarded traffic from `10.0.1.208/28` and accept only TCP 6443, UDP 8472, and replies from it.
-Sandbox nodes are excluded from `system-upgrade-controller`'s `agent-plan` and are replaced rather
-than upgraded in place.
+`infra/vps/vps.ts` defines a dedicated `sandbox` node pool (`SANDBOX_NODE_COUNT`, `SANDBOX_IP_RANGE`
+`10.0.1.208/28`) for untrusted gVisor workloads (`role=sandbox`, taint `role=sandbox:NoSchedule`).
+Sandbox nodes boot from `infra/vps/cloud-config-sandbox.yaml` with gVisor, a default-deny pod egress
+firewall (`k3s-agent.service` requires `nftables.service` so boots fail closed, and stopping
+`nftables.service` keeps rules loaded), an agent-only join token derived from `HetznerK3sToken`, and
+no Tailscale, server token, or S3 secrets. Ordinary nodes block new forwarded traffic from that
+range and accept only TCP 6443, UDP 8472, and replies from it on the private interface. Sandbox
+nodes are excluded from `system-upgrade-controller`'s `agent-plan` and are replaced rather than
+upgraded in place.
 
 Known limits after a root-level escape from gVisor:
 
 - Because k3s uses one agent token per cluster, a compromised sandbox host could enroll another node
   under a new name without the `role=sandbox` label or taint and attract ordinary pods.
-- A compromised sandbox host can send traffic directly into the pod overlay (`flannel.1`) and reach
-  pods in namespaces that have no ingress `NetworkPolicy`.
+- Because ordinary nodes accept all traffic arriving on `flannel.1` and keep UDP 8472 open to
+  sandbox nodes, a compromised sandbox host can send traffic through the overlay that reaches
+  ordinary nodes' host services (kubelet, SSH, etcd on control-plane nodes) as well as pods in
+  namespaces with no ingress `NetworkPolicy`.
 
 ### ArgoCD (prod)
 

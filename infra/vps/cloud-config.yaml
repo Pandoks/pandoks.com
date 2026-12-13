@@ -82,6 +82,7 @@ write_files:
         chain forward {
           type filter hook forward priority filter; policy accept;
 
+          ct state established,related accept comment "Return traffic"
           iifname "enp7s0" ip saddr ${SANDBOX_IP_RANGE} drop comment "Drop forwarded traffic from sandbox nodes"
         }
 

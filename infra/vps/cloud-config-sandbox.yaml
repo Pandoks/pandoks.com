@@ -90,6 +90,12 @@ write_files:
       [Unit]
       Requires=nftables.service
       After=nftables.service
+  - path: /etc/systemd/system/nftables.service.d/keep-rules.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [Service]
+      ExecStop=
   - path: /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/runsc.toml
     owner: root:root
     permissions: '0644'
@@ -100,9 +106,6 @@ write_files:
 runcmd:
   - |
     set -eu
-
-    systemctl enable nftables
-    systemctl start nftables
 
     gvisor_version='release-20261207.4'
     gvisor_sha256='f157f9b3e4d3697e66fa94fec803355471de95640a7588a4657b300a8bd89556'
