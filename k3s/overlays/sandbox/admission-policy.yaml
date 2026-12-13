@@ -40,7 +40,7 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [sandboxtemplates]
   validations:
-    - expression: has(object.spec.networkPolicyManagement) && object.spec.networkPolicyManagement == 'Unmanaged'
+    - expression: object.spec.networkPolicyManagement == 'Unmanaged'
       message: SandboxTemplate must set spec.networkPolicyManagement to Unmanaged
 ---
 apiVersion: admissionregistration.k8s.io/v1

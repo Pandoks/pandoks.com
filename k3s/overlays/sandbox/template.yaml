@@ -23,7 +23,6 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
-        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -57,11 +56,8 @@ spec:
               mountPath: /tmp
       volumes:
         - name: workspace
-          emptyDir:
-            sizeLimit: 2Gi
+          emptyDir: {}
         - name: home
-          emptyDir:
-            sizeLimit: 512Mi
+          emptyDir: {}
         - name: tmp
-          emptyDir:
-            sizeLimit: 512Mi
+          emptyDir: {}

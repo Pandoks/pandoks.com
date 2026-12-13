@@ -1,11 +1,8 @@
 package sandbox_test
 
 import (
-	"bytes"
 	"e2e"
 	"flag"
-	"fmt"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -24,20 +21,8 @@ func TestSandbox(t *testing.T) {
 	e2e.RunSuite(t, "Sandbox e2e")
 }
 
-func runLocal(executable string, arguments ...string) (string, error) {
-	command := exec.Command(executable, arguments...)
-	var stdout, stderr bytes.Buffer
-	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("%s %s: %v\n%s", executable, strings.Join(arguments, " "), err, stderr.String())
-	}
-	return stdout.String(), nil
-}
-
 var _ = SynchronizedBeforeSuite(func() {
-	if _, err := e2e.Run("", "kubectl", "get", "crd", "sandboxtemplates.extensions.agents.x-k8s.io"); err != nil {
-		e2e.MustRun("", "kubectl", "apply", "--server-side", "-k", "../../../k3s/bootstrap/sandbox")
-	}
+	e2e.MustRun("", "kubectl", "apply", "--server-side", "-k", "../../../k3s/bootstrap/sandbox")
 	for _, crdName := range []string{
 		"sandboxtemplates.extensions.agents.x-k8s.io",
 		"sandboxwarmpools.extensions.agents.x-k8s.io",
