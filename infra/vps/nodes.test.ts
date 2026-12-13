@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -52,13 +52,9 @@ class RecordingMonitor extends MockMonitor {
 async function deploy(createClusters: () => void, config: Record<string, string> = {}) {
   const imageId = randomUUID();
   const monitor = new RecordingMonitor({
-    newResource: ({ name, type, inputs }) => ({
+    newResource: ({ name, inputs }) => ({
       id: `${name}-id`,
-      state: {
-        ...(inputs as Record<string, unknown>),
-        key: `${name}-key`,
-        ...(type === 'ovh:Dedicated/server:Server' && { serviceName: `${name}.example.com` })
-      }
+      state: { ...(inputs as Record<string, unknown>), key: `${name}-key` }
     }),
     call: ({ token, inputs }) => {
       if (token === 'ovh:index/getServer:getServer') {
@@ -106,15 +102,8 @@ const RETIREMENT_HOOKS = {
 } as unknown as pulumi.ResourceHookBinding;
 const SMALL = ovh.vm({ flavor: 'd2-4' });
 const LARGE = ovh.vm({ flavor: 'b2-7' });
-const METAL = {
-  range: 'eco',
-  planCode: '24sys01-v1-us',
-  datacenter: 'vin',
-  memory: 'ram-32g-ecc-2666-24sys01-v1-us',
-  storage: 'softraid-2x512nvme-24sys01-v1-us',
-  bandwidth: 'bandwidth-1000-24sys-us',
-  vrack: 'vrack-bandwidth-500-24sys-us'
-} as const;
+const METAL = ovh.metal({ serviceName: 'ns1.example.com' });
+const OTHER_METAL = ovh.metal({ serviceName: 'ns2.example.com' });
 const VRACK_CONFIG = { 'project:OvhCloudProjectId': 'p', 'project:OvhVrackId': 'pn-123' };
 
 function cluster({
@@ -319,13 +308,40 @@ void test('new hardware is a new row; editing a row in place is a replacement', 
   assert.ok(editedNode.replaceOnChanges.includes('networks'));
 });
 
-void test('metal orders require valid plan and option codes', () => {
-  assert.throws(
-    () => ovh.metal({ ...METAL, planCode: 'SYS-1 | Xeon' }),
-    /Invalid OVHcloud plan code/
-  );
-  assert.throws(() => ovh.metal({ ...METAL, vrack: '' }), /Invalid OVHcloud plan code/);
-});
+for (const [reason, vnis] of Object.entries({
+  'no enabled vRack interface': [{ enabled: false, mode: 'vrack', nics: ['02:00:00:00:00:01'] }],
+  'multiple NICs': [
+    { enabled: true, mode: 'vrack', nics: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }
+  ]
+})) {
+  void test(`metal refuses a server with ${reason}`, () => {
+    const { status, stderr } = spawnSync(process.execPath, ['--input-type=module'], {
+      cwd: import.meta.dirname,
+      encoding: 'utf8',
+      input: `
+        import * as pulumi from '@pulumi/pulumi';
+        import * as ovh from './ovh.ts';
+
+        pulumi.runtime.setMocks({
+          newResource: ({ name, inputs }) => ({ id: name, state: inputs }),
+          call: () => ({ vnis: ${JSON.stringify(vnis)} })
+        }, 'project', 'dev');
+        pulumi.runtime.setAllConfig(${JSON.stringify(VRACK_CONFIG)});
+
+        ovh.createMachine({
+          node: { name: 'east-worker-40', machine: ${JSON.stringify(METAL)} },
+          network: { vlan: 17 },
+          renderUserData: () => pulumi.output(''),
+          options: { protect: true }
+        });
+        await pulumi.runtime.disconnect();
+      `
+    });
+
+    assert.equal(status, 1);
+    assert.match(stderr, /No single-NIC vRack interface on east-worker-40/);
+  });
+}
 
 void test('metal joins its VM pool on the same VLAN using the enabled private NIC', async () => {
   const network = ovh.vrack({ cidr: '10.7.0.0/16', vlan: 17, region: 'US-EAST-VA-1' });
@@ -336,48 +352,23 @@ void test('metal joins its VM pool on the same VLAN using the enabled private NI
         servers: [10],
         workers: [
           { machine: SMALL, nodes: [30] },
-          { machine: ovh.metal(METAL), nodes: [40] }
+          { machine: METAL, nodes: [40] }
         ]
       })
     },
     VRACK_CONFIG
   );
 
-  const order = resources.get('east-worker-40-server')!;
-  assert.equal(order.type, 'ovh:Dedicated/server:Server');
-  assert.equal(order.inputs.range, 'eco');
-  assert.equal(order.inputs.ovhSubsidiary, 'US');
-  assert.equal(order.inputs.preventInstallOnCreate, true);
-  assert.equal(order.inputs.keepServiceAfterDestroy, false);
-  const monthly = { duration: 'P1M', pricingMode: 'default', quantity: 1 };
-  assert.deepEqual(order.inputs.plans, [
-    {
-      ...monthly,
-      planCode: METAL.planCode,
-      configurations: [
-        { label: 'dedicated_datacenter', value: 'vin' },
-        { label: 'dedicated_os', value: 'none_64.en' },
-        { label: 'region', value: 'united_states' }
-      ]
-    }
-  ]);
-  assert.deepEqual(order.inputs.planOptions, [
-    { ...monthly, planCode: METAL.memory },
-    { ...monthly, planCode: METAL.storage },
-    { ...monthly, planCode: METAL.bandwidth },
-    { ...monthly, planCode: METAL.vrack }
-  ]);
-
   const attachment = resources.get('east-worker-40-vrack')!;
   assert.equal(attachment.type, 'ovh:Vrack/dedicatedServerInterface:DedicatedServerInterface');
   assert.deepEqual(attachment.inputs, {
     serviceName: 'pn-123',
-    interfaceId: 'east-worker-40-server.example.com-private'
+    interfaceId: 'ns1.example.com-private'
   });
 
   const install = resources.get('east-worker-40')!;
   assert.equal(install.type, 'ovh:Dedicated/serverReinstallTask:ServerReinstallTask');
-  assert.equal(install.inputs.serviceName, 'east-worker-40-server.example.com');
+  assert.equal(install.inputs.serviceName, 'ns1.example.com');
   assert.equal(install.inputs.os, 'byoi_64');
   const customizations = install.inputs.customizations as Record<string, string>;
   assert.equal(customizations.hostname, 'dev-east-worker-40');
@@ -413,8 +404,8 @@ void test('metal joins its VM pool on the same VLAN using the enabled private NI
   assert.equal(key.inputs.expiry, 5400);
 });
 
-void test('metal ignores install changes and refuses replacement for hardware edits', async () => {
-  const workers = [{ machine: ovh.metal(METAL), nodes: [40] }];
+void test('metal ignores install changes and refuses a service name change', async () => {
+  const workers = [{ machine: METAL, nodes: [40] }];
   const before = await deployOvh({ cluster: cluster({ servers: [10], workers }) }, VRACK_CONFIG);
   const grown = await deployOvh({ cluster: cluster({ servers: [10, 11], workers }) }, VRACK_CONFIG);
   const install = before.get('cluster-worker-40')!;
@@ -423,33 +414,30 @@ void test('metal ignores install changes and refuses replacement for hardware ed
   assert.ok(install.ignoreChanges.includes('os'));
   assert.ok(install.ignoreChanges.includes('customizations'));
 
-  const machine = ovh.metal({
-    ...METAL,
-    datacenter: 'hil',
-    memory: 'ram-64g-ecc-2666-24sys01-v1-us'
-  });
   const edited = await deployOvh(
-    {
-      cluster: cluster({ servers: [10], workers: [{ machine, nodes: [40] }] })
-    },
+    { cluster: cluster({ servers: [10], workers: [{ machine: OTHER_METAL, nodes: [40] }] }) },
     VRACK_CONFIG
   );
-  const order = before.get('cluster-worker-40-server')!;
-  const changed = edited.get('cluster-worker-40-server')!;
-  assert.ok(changed.protect);
-  assert.ok(changed.replaceOnChanges.includes('range'));
-  for (const input of ['plans', 'planOptions']) {
-    assert.notDeepEqual(diffedInputs(order)[input], diffedInputs(changed)[input]);
+  for (const [name, input] of [
+    ['cluster-worker-40', 'serviceName'],
+    ['cluster-worker-40-vrack', 'interfaceId']
+  ]) {
+    const changed = edited.get(name)!;
+    assert.notDeepEqual(diffedInputs(before.get(name)!)[input], diffedInputs(changed)[input]);
+    assert.ok(changed.protect);
     assert.ok(changed.replaceOnChanges.includes(input));
   }
 });
 
-void test('retiring metal drains before detaching the vRack or terminating the server', async () => {
+void test('retiring metal drains before removing its key and detaching the vRack', async () => {
   const resources = await deployOvh(
     {
       cluster: cluster({
         servers: [10],
-        workers: [{ machine: ovh.metal(METAL), nodes: [40, 41] }],
+        workers: [
+          { machine: METAL, nodes: [40] },
+          { machine: OTHER_METAL, nodes: [41] }
+        ],
         retiring: [40]
       })
     },
@@ -465,7 +453,6 @@ void test('retiring metal drains before detaching the vRack or terminating the s
   }
   assert.ok(resources.get(node)!.dependencies.includes(`${node}-tailnet-key`));
   assert.ok(resources.get(`${node}-tailnet-key`)!.dependencies.includes(`${node}-vrack`));
-  assert.ok(resources.get(`${node}-vrack`)!.dependencies.includes(`${node}-server`));
 });
 
 void test('a second cluster gets its own network, addresses, token, snapshots and proxy', async () => {

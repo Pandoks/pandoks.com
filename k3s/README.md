@@ -72,41 +72,28 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
 - **Change hardware:** add a row to `machines` with a new `machine` (e.g.
   `ovh.vm({ flavor: 'b2-7' })`) and new numbers. Keep the row's `machine` unchanged while it has
   nodes.
-- **Add bare metal** in the same pool as VMs with a row like the one below. Pick a server with one
-  enabled private vRack interface and Bring Your Own Image support. Check the plan and the four
-  required option codes in the US
-  [Eco](https://api.us.ovhcloud.com/1.0/order/catalog/public/eco?ovhSubsidiary=US) or
-  [standard](https://api.us.ovhcloud.com/1.0/order/catalog/public/baremetalServers?ovhSubsidiary=US)
-  catalog. Use `vin` for Virginia or `hil` for Oregon.
+- **Add bare metal** by ordering a server in the OVHcloud console first. Use Vint Hill (`vin`) for
+  `US-EAST-VA-1` or Hillsboro (`hil`) for `US-WEST-OR-1`. Choose a plan with Bring Your Own Image
+  support and one enabled single-NIC vRack interface. Put its service name and a single node number
+  in a row such as `{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), nodes: [40] }`.
 
-  ```ts
-  {
-    machine: ovh.metal({
-      range: 'eco',
-      planCode: '24sys01-v1-us',
-      datacenter: 'vin',
-      memory: 'ram-32g-ecc-2666-24sys01-v1-us',
-      storage: 'softraid-2x512nvme-24sys01-v1-us',
-      bandwidth: 'bandwidth-1000-24sys-us',
-      vrack: 'vrack-bandwidth-500-24sys-us'
-    }),
-    nodes: [40]
-  }
-  ```
+  Pulumi attaches the interface and installs Canonical's Ubuntu 24.04 cloud image on one disk
+  without software RAID. Check both NICs before ordering. The image includes `igb`, `ixgbe`, `i40e`,
+  `e1000e`, `tg3`, `bnx2x`, `mlx4` and `mlx5`. NICs requiring `bnxt_en`, `ice`, `igc` or `r8169`
+  have no network after install.
 
-  Set the stack's plain `OvhVrackId` to the Public Cloud project's vRack service name (`pn-…`). Use
-  a tagged VLAN from 1 to 4000. Pulumi attaches the private interface and installs Ubuntu 24.04 on
-  one disk without software RAID. The consumer key needs
-  [order, payment and termination access](https://github.com/ovh/terraform-provider-ovh/blob/v2.22.0/docs/guides/order_consumer_key_access_rules.md)
-  including order status and notification email history, dedicated server read, update and reinstall
-  access, and vRack interface attach, read, detach and task read access.
+  Set the stack's plain `OvhVrackId` to the Public Cloud project's vRack service name (`pn-…`) and
+  use a tagged VLAN from 1 to 4000. The consumer key needs the following permissions.
 
-  Each number buys a monthly service using the default payment method. Delivery can take hours. The
-  deploy holds the stack lock while waiting up to two hours for delivery. If it times out, the order
-  continues. Check the order and Pulumi state before deploying again to avoid buying twice. On metal
-  the drain and Tailscale removal run before detaching the interface and confirming service
-  termination. A failed hook can leave the server running. Verify cancellation and renewal status in
-  OVHcloud.
+  - Under `/dedicated/server/<serviceName>`, GET the server, `/ips`, `/virtualNetworkInterface`,
+    `/virtualNetworkInterface/*` and `/task/*`, and POST `/reinstall`.
+  - Under `/vrack/<OvhVrackId>`, POST `/dedicatedServerInterface`, GET and DELETE
+    `/dedicatedServerInterface/*`, and GET `/task/*`.
+
+  If installation fails or times out, check the OVHcloud task before redeploying. A retry reuses the
+  single-use Tailscale key. If spent or expired (90 minutes), it leaves the node without Tailscale
+  even if k3s joins. The node needs a fresh key first. Pulumi protects `<node>-tailnet-key` against
+  replacement. Production changes go through `main` only.
 
 - **Add a pool:** add a key under `pools` with its `role`, `machines` (rows of
   `{ machine, nodes }`), and optional `labels` and `taints`, which apply when a node first
@@ -139,16 +126,18 @@ Removing a node takes two deploys, the same in every stage:
    triggers the hooks against the replacement's `Node` and Tailscale device.
 2. Remove the number from its `nodes` row and from `retiring`, and deploy. Through the cluster's API
    proxy, Pulumi drains the node, waiting up to 15 minutes on PodDisruptionBudgets, and deletes its
-   `Node`, which makes k3s remove its etcd member. Then it deletes the machine, with any data on its
-   local volumes, and its Tailscale device.
+   `Node`, which makes k3s remove its etcd member. Pulumi deletes a VM and its local data, then
+   removes its Tailscale device. On bare metal it removes the Tailscale device and detaches the
+   vRack interface. The server stays installed and billed with cluster secrets on disk. Reinstall it
+   to wipe the secrets or terminate it to stop billing in the OVHcloud console.
 
 The second deploy needs `kubectl` and a tailnet identity that may drain nodes: a cluster admin for
 `pulumi up --stack dev`, and in production the deploy job, which joins as `tag:ci-production` and
 gets the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A failed drain or an unreachable
 API stops the deploy with the machine untouched. If draining moves the Tailscale operator and breaks
-the hook's connection, deploy again once it is back. If Tailscale device removal fails, the machine
-is already gone; delete the devices in the Tailscale admin console and deploy again to remove the
-remaining key.
+the hook's connection, deploy again once it is back. If Tailscale device removal fails, delete the
+devices in the Tailscale admin console. A VM is already gone. On bare metal only the install task
+has left Pulumi state. Deploy again to delete the key and detach the vRack interface.
 
 - **Control-plane nodes:** change one per deploy, adding a replacement before retiring the old
   server so etcd keeps quorum.

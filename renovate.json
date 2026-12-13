@@ -38,7 +38,7 @@
       "customType": "regex",
       "managerFilePatterns": ["/^infra/vps/ovh\\.ts$/"],
       "matchStrings": [
-        "release-(?<currentValue>\\d{8})/ubuntu-24\\.04-server-cloudimg-amd64\\.img',\\s+imageCheckSum:\\s*'(?<currentDigest>[a-f0-9]{64})'"
+        "release-(?<currentValue>\\d{8}(?:\\.\\d+)?)/ubuntu-24\\.04-server-cloudimg-amd64\\.img',\\s+imageCheckSum:\\s*'(?<currentDigest>[a-f0-9]{64})'"
       ],
       "depNameTemplate": "ubuntu-24.04-server-cloudimg-amd64",
       "datasourceTemplate": "custom.ubuntu-cloud",

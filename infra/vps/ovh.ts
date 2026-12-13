@@ -2,18 +2,9 @@ import * as pulumi from '@pulumi/pulumi';
 import * as ovh from '@ovhcloud/pulumi-ovh';
 import type { MachineArgs } from './nodes.ts';
 
-type Metal = {
-  range: 'standard' | 'eco';
-  planCode: string;
-  datacenter: 'vin' | 'hil';
-  memory: string;
-  storage: string;
-  bandwidth: string;
-  vrack: string;
-};
 type OvhMachine =
   | { provider: 'ovh'; kind: 'vm'; flavor: string }
-  | ({ provider: 'ovh'; kind: 'metal' } & Metal);
+  | { provider: 'ovh'; kind: 'metal'; serviceName: string };
 type OvhVrack = {
   provider: 'ovh';
   cidr: string;
@@ -34,13 +25,8 @@ export function vm({ flavor }: { flavor: string }): OvhMachine {
   return { provider: 'ovh', kind: 'vm', flavor };
 }
 
-export function metal({ range, datacenter, ...codes }: Metal): OvhMachine {
-  for (const code of Object.values(codes)) {
-    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(code)) {
-      throw new Error(`Invalid OVHcloud plan code: ${code}`);
-    }
-  }
-  return { provider: 'ovh', kind: 'metal', range, datacenter, ...codes };
+export function metal({ serviceName }: { serviceName: string }): OvhMachine {
+  return { provider: 'ovh', kind: 'metal', serviceName };
 }
 
 export function vrack({ cidr, vlan, region }: Omit<OvhVrack, 'provider'>): OvhVrack {
@@ -93,49 +79,20 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
 
 export function createMachine({ node, network, renderUserData, options }: MachineArgs<Ovh>) {
   if (node.machine.kind === 'metal') {
-    const { range, planCode, datacenter, memory, storage, bandwidth, vrack } = node.machine;
+    // TODO: order servers through Pulumi once https://github.com/ovh/pulumi-ovh/issues/425 is fixed
+    const { serviceName } = node.machine;
     const vrackId = new pulumi.Config().require('OvhVrackId');
-    const { protect } = options;
-    const monthly = { duration: 'P1M', pricingMode: 'default', quantity: 1 };
-    const server = new ovh.dedicated.Server(
-      `${node.name}-server`,
-      {
-        ovhSubsidiary: 'US',
-        range,
-        plans: [
-          {
-            ...monthly,
-            planCode,
-            configurations: [
-              { label: 'dedicated_datacenter', value: datacenter },
-              { label: 'dedicated_os', value: 'none_64.en' },
-              { label: 'region', value: 'united_states' }
-            ]
-          }
-        ],
-        planOptions: [memory, storage, bandwidth, vrack].map((planCode) => ({
-          ...monthly,
-          planCode
-        })),
-        preventInstallOnCreate: true,
-        keepServiceAfterDestroy: false
-      },
-      { protect, replaceOnChanges: ['range', 'plans', 'planOptions'] }
-    );
-
-    const privateInterface = ovh
-      .getServerOutput({ serviceName: server.serviceName })
-      .vnis.apply((interfaces) => {
-        const vni = interfaces.find(({ enabled, mode }) => enabled && mode === 'vrack');
-        if (!vni || vni.nics.length !== 1) {
-          throw new Error(`No single-NIC vRack interface on ${node.name}`);
-        }
-        return vni;
-      });
+    const privateInterface = ovh.getServerOutput({ serviceName }).vnis.apply((interfaces) => {
+      const vni = interfaces.find(({ enabled, mode }) => enabled && mode === 'vrack');
+      if (!vni || vni.nics.length !== 1) {
+        throw new Error(`No single-NIC vRack interface on ${node.name}`);
+      }
+      return vni;
+    });
     const attachment = new ovh.vrack.DedicatedServerInterface(
       `${node.name}-vrack`,
       { serviceName: vrackId, interfaceId: privateInterface.uuid },
-      { protect }
+      { protect: options.protect, replaceOnChanges: ['interfaceId'] }
     );
 
     const userData = renderUserData({
@@ -150,7 +107,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
     new ovh.dedicated.ServerReinstallTask(
       node.name,
       {
-        serviceName: server.serviceName,
+        serviceName,
         os: 'byoi_64',
         customizations: {
           hostname: node.hostname,
@@ -163,7 +120,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
           configDriveUserData: userData.apply((data) => Buffer.from(data).toString('base64'))
         }
       },
-      { ...options, ignoreChanges: ['os', 'customizations'] }
+      { ...options, ignoreChanges: ['os', 'customizations'], replaceOnChanges: ['serviceName'] }
     );
     return;
   }
