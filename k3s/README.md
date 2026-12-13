@@ -119,11 +119,11 @@ remaining key.
 - **A dead node:** retire it normally; a `NotReady` node skips drain and deletes its `Node`
   (removing its etcd member) while etcd still has quorum.
 - **A whole cluster or stage:** retire every node, then clear `nodes`, `retiring`, and `initialize`
-  and deploy normally both times (never `pulumi destroy`, which still sees the configured servers
-  and cannot drain the last server). Empty a cluster this way before replacing its only server with
-  a new initializer. With no servers left in a cluster, hooks skip its API and remove
-  `<stage>-<cluster>`; when no cluster in the stage has a server, they also remove devices tagged
-  both `tag:k8s` and `tag:<stage>` (such as Grafana and ArgoCD).
+  and deploy normally both times (never `pulumi destroy`: it still sees the configured servers, and
+  the last server cannot leave its own etcd cluster). Empty a cluster this way before replacing its
+  only server with a new initializer. With no servers left in a cluster, hooks skip its API and
+  remove `<stage>-<cluster>`; when no cluster in the stage has a server, they also remove devices
+  tagged both `tag:k8s` and `tag:<stage>` (such as Grafana and ArgoCD).
 - **After quorum loss:** the API is down so drain cannot run. Reset etcd to one member on a
   surviving server with `k3s server --cluster-reset` ([k3s docs](https://docs.k3s.io/cli/server)),
   then retire the dead servers.
