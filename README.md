@@ -58,7 +58,7 @@ For an already-bootstrapped org (new org: start at [Bootstrap](#bootstrap)):
 Installs `mise` tools and `pnpm` dependencies, signs into `pandoks-dev` AWS SSO, and verifies Pulumi
 state access (idempotent). Shared AWS profiles live in `.aws/config` (wired via `mise`; override
 `AWS_CONFIG_FILE` in gitignored `mise.local.toml` for custom profiles). Developers only need an IAM
-Identity Center login for `pandoks-dev`.
+Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS credentials.
 
 > [!NOTE]
 > AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh. Always-on or agent machines

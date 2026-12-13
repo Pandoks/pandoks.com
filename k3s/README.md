@@ -60,8 +60,8 @@ pnpm local:build && pnpm local:push
 
 ## Cloud Clusters
 
-Pulumi currently provisions no dev or prod nodes. These commands require a running cluster with the
-Tailscale operator exposing its API.
+Pulumi provisions no dev or prod nodes. These commands require a running cluster with the Tailscale
+operator exposing its API.
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)
