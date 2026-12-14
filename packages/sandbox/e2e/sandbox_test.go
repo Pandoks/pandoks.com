@@ -595,6 +595,21 @@ echo LLM_ENV_OK
 			Expect(strings.TrimSpace(output)).To(Equal("LLM_ENV_OK"))
 		})
 
+		It("routes default claude CLI invocations past the gateway model prefix check", func() {
+			for _, arguments := range [][]string{
+				{"-p", "hi"},
+				{"--model", "fable", "-p", "hi"},
+				{"--model", "opus", "-p", "hi"},
+				{"--model", "sonnet", "-p", "hi"},
+				{"--model", "haiku", "-p", "hi"},
+			} {
+				command := append([]string{"env", "CLAUDE_CODE_MAX_RETRIES=0", "timeout", "30", "claude"}, arguments...)
+				output, err := sandboxExec(sandboxPod, command...)
+				Expect(err).To(HaveOccurred(), "expected non-zero exit for claude %v without LLM upstream: %s", arguments, output)
+				Expect(output).To(ContainSubstring("503 llm upstream is not configured"), "claude %v: %v", arguments, err)
+			}
+		})
+
 		It("blocks pods outside the sandbox namespace from reaching the gateway", func() {
 			outsiderName := uniqueName("e2e-outsider")
 			manifest := fmt.Sprintf(`apiVersion: v1

@@ -40,6 +40,14 @@ spec:
               value: http://10.43.0.50:8080
             - name: ANTHROPIC_API_KEY
               value: sandbox-placeholder
+            - name: ANTHROPIC_DEFAULT_FABLE_MODEL
+              value: api/claude-fable-5-2
+            - name: ANTHROPIC_DEFAULT_OPUS_MODEL
+              value: api/claude-opus-5-5
+            - name: ANTHROPIC_DEFAULT_SONNET_MODEL
+              value: api/claude-sonnet-5-5
+            - name: ANTHROPIC_DEFAULT_HAIKU_MODEL
+              value: api/claude-haiku-5-5
             - name: OPENAI_BASE_URL
               value: http://10.43.0.50:8080/v1
             - name: OPENAI_API_KEY
