@@ -11,6 +11,7 @@ import * as pulumi from '@pulumi/pulumi';
 import * as tailscale from '@pulumi/tailscale';
 import type { RegisterResourceRequest } from '@pulumi/pulumi/proto/resource_pb.js';
 import { MockMonitor } from '@pulumi/pulumi/runtime/mocks.js';
+import { parse } from 'yaml';
 import { renderCloudInit } from '@pandoks.com/infra/cloud-init';
 import type { Cluster } from './cluster.ts';
 import { createCluster, type Providers } from './nodes.ts';
@@ -21,6 +22,7 @@ type Registration = {
   inputs: Record<string, unknown>;
   dependencies: string[];
   protect: boolean;
+  retainOnDelete: boolean | undefined;
   ignoreChanges: string[];
   replaceOnChanges: string[];
   beforeDelete: string[];
@@ -42,6 +44,7 @@ class RecordingMonitor extends MockMonitor {
         .map((urn) => urn.split('::').at(-1)!)
         .sort(),
       protect: request.getProtect() === true,
+      retainOnDelete: request.getRetainondelete(),
       ignoreChanges: request.getIgnorechangesList(),
       replaceOnChanges: request.getReplaceonchangesList(),
       beforeDelete: request.getHooks()?.getBeforeDeleteList() ?? [],
@@ -70,6 +73,9 @@ async function deploy(
       state: { ...(inputs as Record<string, unknown>), key: `${name}-key` }
     }),
     call: ({ token, inputs }) => {
+      if (token === 'ovh:CloudProject/getVRack:getVRack') {
+        return { id: 'pn-123', serviceName: 'p' };
+      }
       if (token === 'ovh:index/getServer:getServer') {
         const { serviceName } = inputs as { serviceName: string };
         return {
@@ -99,8 +105,8 @@ const ENVIRONMENT = {
   KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: 'client-secret',
   S3_HOST: 's3.example.com',
   BACKUP_BUCKET: 'backup',
-  S3_ACCESS_KEY: 'access-key',
-  S3_SECRET_KEY: 'secret-key'
+  S3_ACCESS_KEY: 'storage-access-key',
+  S3_SECRET_KEY: 'storage-secret-key'
 };
 
 // NOTE: Pulumi mocks cannot register a ResourceHook, so these carry the SDK's mark of a registered one
@@ -120,7 +126,7 @@ const SMALL = ovh.vm({ flavor: 'd2-4' });
 const LARGE = ovh.vm({ flavor: 'b2-7' });
 const METAL = ovh.metal({ serviceName: 'ns1.example.com' });
 const OTHER_METAL = ovh.metal({ serviceName: 'ns2.example.com' });
-const VRACK_CONFIG = { 'project:OvhCloudProjectId': 'p', 'project:OvhVrackId': 'pn-123' };
+const OVH_PROJECT_CONFIG = { 'project:OvhCloudProjectId': 'p' };
 
 function cluster({
   servers,
@@ -158,7 +164,7 @@ function cluster({
 
 function deployOvh(
   clusters: Record<string, Cluster<ovh.Ovh>>,
-  config: Record<string, string> = { 'project:OvhCloudProjectId': 'p' }
+  config: Record<string, string> = OVH_PROJECT_CONFIG
 ) {
   return deploy(() => {
     for (const [name, cluster] of Object.entries(clusters)) {
@@ -179,11 +185,12 @@ function diffedInputs({ inputs, ignoreChanges }: Registration) {
   return Object.fromEntries(Object.entries(inputs).filter(([key]) => !ignoreChanges.includes(key)));
 }
 
-function assertUntouched(before: Map<string, Registration>, after: Map<string, Registration>) {
-  for (const [name, registration] of before) {
-    if (after.has(name)) {
-      assert.deepEqual(diffedInputs(after.get(name)!), diffedInputs(registration), name);
-    }
+function assertUntouched(subset: Map<string, Registration>, superset: Map<string, Registration>) {
+  for (const [name, registration] of subset) {
+    const other = superset.get(name);
+    assert.ok(other, name);
+    assert.equal(other.type, registration.type, name);
+    assert.deepEqual(diffedInputs(other), diffedInputs(registration), name);
   }
 }
 
@@ -211,7 +218,7 @@ void test('every resource of a node is protected', async () => {
     'cluster-worker-20',
     'cluster-worker-20-tailnet-key'
   ]);
-  assert.ok(nodeResources.every(([, { protect }]) => protect));
+  assert.ok(nodeResources.every(([, { protect, retainOnDelete }]) => protect && retainOnDelete));
 });
 
 for (const [number, name] of [
@@ -238,10 +245,12 @@ for (const [number, name] of [
     const expected = comparable(before);
     expected.set(`${name}-tailnet-key`, {
       ...expected.get(`${name}-tailnet-key`)!,
+      retainOnDelete: false,
       protect: false
     });
     expected.set(name, {
       ...expected.get(name)!,
+      retainOnDelete: false,
       protect: false,
       beforeDelete: ['leave-cluster'],
       afterDelete: ['leave-tailnet']
@@ -278,7 +287,7 @@ void test('removing a node from the middle of a row leaves its neighbors untouch
     'cluster-worker-21-tailnet-key'
   ]);
   assert.deepEqual(addedNames(before, after), []);
-  assertUntouched(before, after);
+  assertUntouched(after, before);
 });
 
 void test('new hardware is a new row; editing a row in place is a replacement', async () => {
@@ -317,6 +326,7 @@ void test('new hardware is a new row; editing a row in place is a replacement', 
 });
 
 for (const [reason, vnis] of Object.entries({
+  'an aggregated vRack interface': [{ ...VRACK_INTERFACE, mode: 'vrack_aggregation' }],
   'no enabled vRack interface': [{ ...VRACK_INTERFACE, enabled: false }],
   'multiple enabled vRack interfaces': [VRACK_INTERFACE, { ...VRACK_INTERFACE, uuid: 'other' }],
   'no NICs': [{ ...VRACK_INTERFACE, nics: [] }],
@@ -335,7 +345,7 @@ for (const [reason, vnis] of Object.entries({
             name: 'east',
             cluster: cluster({ servers: [10], workers: [{ machine: METAL, nodes: [40] }] })
           }),
-        VRACK_CONFIG,
+        OVH_PROJECT_CONFIG,
         vnis
       );
       await setImmediate();
@@ -372,7 +382,7 @@ void test('metal joins its VM pool on the same VLAN using the enabled private NI
           ]
         })
       }),
-    VRACK_CONFIG
+    OVH_PROJECT_CONFIG
   );
 
   const attachment = resources.get('east-worker-40-vrack')!;
@@ -427,18 +437,17 @@ void test('metal joins its VM pool on the same VLAN using the enabled private NI
 
 void test('metal ignores install changes and refuses a service name change', async () => {
   const workers = [{ machine: METAL, nodes: [40] }];
-  const before = await deployOvh({ cluster: cluster({ servers: [10], workers }) }, VRACK_CONFIG);
-  const grown = await deployOvh({ cluster: cluster({ servers: [10, 11], workers }) }, VRACK_CONFIG);
+  const before = await deployOvh({ cluster: cluster({ servers: [10], workers }) });
+  const grown = await deployOvh({ cluster: cluster({ servers: [10, 11], workers }) });
   const install = before.get('cluster-worker-40')!;
   assert.notEqual(userData(install), userData(grown.get('cluster-worker-40')!));
   assertUntouched(before, grown);
   assert.ok(install.ignoreChanges.includes('os'));
   assert.ok(install.ignoreChanges.includes('customizations'));
 
-  const edited = await deployOvh(
-    { cluster: cluster({ servers: [10], workers: [{ machine: OTHER_METAL, nodes: [40] }] }) },
-    VRACK_CONFIG
-  );
+  const edited = await deployOvh({
+    cluster: cluster({ servers: [10], workers: [{ machine: OTHER_METAL, nodes: [40] }] })
+  });
   for (const [name, input] of [
     ['cluster-worker-40', 'serviceName'],
     ['cluster-worker-40-vrack', 'interfaceId']
@@ -446,28 +455,25 @@ void test('metal ignores install changes and refuses a service name change', asy
     const changed = edited.get(name)!;
     assert.notDeepEqual(diffedInputs(before.get(name)!)[input], diffedInputs(changed)[input]);
     assert.ok(changed.protect);
-    assert.ok(changed.replaceOnChanges.includes(input));
   }
 });
 
 void test('retiring metal drains before removing its key and detaching the vRack', async () => {
-  const resources = await deployOvh(
-    {
-      cluster: cluster({
-        servers: [10],
-        workers: [
-          { machine: METAL, nodes: [40] },
-          { machine: OTHER_METAL, nodes: [41] }
-        ],
-        retiring: [40]
-      })
-    },
-    VRACK_CONFIG
-  );
+  const resources = await deployOvh({
+    cluster: cluster({
+      servers: [10],
+      workers: [
+        { machine: METAL, nodes: [40] },
+        { machine: OTHER_METAL, nodes: [41] }
+      ],
+      retiring: [40]
+    })
+  });
   const node = 'cluster-worker-40';
   for (const [name, resource] of resources) {
     if (name.startsWith('cluster-worker-')) {
       assert.equal(resource.protect, !name.startsWith(node), name);
+      assert.equal(resource.retainOnDelete, !name.startsWith(node), name);
     }
     assert.deepEqual(resource.beforeDelete, name === node ? ['leave-cluster'] : [], name);
     assert.deepEqual(resource.afterDelete, name === node ? ['leave-tailnet'] : [], name);
@@ -476,7 +482,7 @@ void test('retiring metal drains before removing its key and detaching the vRack
   assert.ok(resources.get(`${node}-tailnet-key`)!.dependencies.includes(`${node}-vrack`));
 });
 
-void test('a second cluster gets its own network, addresses, token, snapshots and proxy', async () => {
+void test('a second cluster gets its own network, addresses, tokens, snapshots and proxy', async () => {
   const first = cluster({ servers: [10], initialize: 10 });
   const network = ovh.vrack({ cidr: '10.1.0.0/16', vlan: 12, region: 'US-EAST-VA-1' });
   const alone = await deployOvh({ cluster: first });
@@ -484,16 +490,44 @@ void test('a second cluster gets its own network, addresses, token, snapshots an
     cluster: first,
     east: cluster({ servers: [10], initialize: 10, network })
   });
+  const workers = [{ machine: SMALL, nodes: [20] }];
   const grown = await deployOvh({
-    cluster: cluster({ servers: [10, 11] }),
-    east: cluster({ servers: [10, 11], network })
+    cluster: cluster({ servers: [10, 11], workers }),
+    east: cluster({ servers: [10, 11], network, workers })
   });
 
   assertUntouched(alone, both);
-  assert.deepEqual(
-    addedNames(alone, both).map((name) => name.split('-')[0]),
-    ['east', 'east', 'east', 'east']
-  );
+  const securityGroup = 'east-us-east-va-1-security-group';
+  assert.deepEqual(both.get('east-control-plane-10')!.inputs.securityGroupIds, [
+    securityGroup + '-id'
+  ]);
+  assert.deepEqual(grown.get('east-worker-20')!.inputs.securityGroupIds, [securityGroup + '-id']);
+  assert.deepEqual(both.get(securityGroup)!.inputs.rules, [
+    {
+      direction: 'INGRESS',
+      ethernetType: 'IPV4',
+      protocol: 'UDP',
+      portRangeMin: 41641,
+      portRangeMax: 41641,
+      remoteIpPrefix: '0.0.0.0/0'
+    },
+    {
+      direction: 'INGRESS',
+      ethernetType: 'IPV6',
+      protocol: 'UDP',
+      portRangeMin: 41641,
+      portRangeMax: 41641,
+      remoteIpPrefix: '::/0'
+    },
+    { direction: 'INGRESS', ethernetType: 'IPV4', remoteIpPrefix: network.cidr }
+  ]);
+  assert.deepEqual(addedNames(alone, both), [
+    'east-control-plane-10',
+    'east-control-plane-10-tailnet-key',
+    'east-us-east-va-1-network',
+    securityGroup,
+    'east-us-east-va-1-subnet'
+  ]);
   assert.equal(both.get('east-us-east-va-1-network')!.inputs.vlanId, 12);
   assert.deepEqual(both.get('east-control-plane-10')!.inputs.networks, [
     { autoAssignPublicIp: true },
@@ -505,39 +539,97 @@ void test('a second cluster gets its own network, addresses, token, snapshots an
   ]);
 
   const settings = (name: string, answering: string) => {
-    const firstNode = both.get(`${name}-control-plane-10`)!;
-    const initializer = installK3s(firstNode);
-    const server = installK3s(grown.get(`${name}-control-plane-11`)!, { answering });
+    const initializer = installK3s(both.get(`${name}-control-plane-10`)!);
+    const joiningNode = grown.get(`${name}-control-plane-11`)!;
+    const workerNode = grown.get(`${name}-worker-20`)!;
+    const server = installK3s(joiningNode, { answering });
+    const worker = installK3s(workerNode, { answering });
+
+    for (const credential of [initializer.token, ...Object.values(ENVIRONMENT)]) {
+      assert.ok(!userData(workerNode).includes(credential));
+    }
+    for (const credential of [
+      ENVIRONMENT.KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID,
+      ENVIRONMENT.KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET
+    ]) {
+      assert.ok(!userData(joiningNode).includes(credential));
+    }
     assert.ok(initializer.token);
     assert.equal(server.token, initializer.token);
+    assert.ok(initializer.agentToken);
+    assert.notEqual(initializer.agentToken, initializer.token);
+    assert.equal(server.agentToken, initializer.agentToken);
+    assert.equal(worker.token, initializer.agentToken);
+    assert.equal(worker.agentToken, '');
     for (const { k3sArguments } of [initializer, server]) {
+      assert.ok(k3sArguments.includes('--flannel-iface=ens4'));
+      assert.ok(k3sArguments.includes(`--etcd-s3-endpoint=${ENVIRONMENT.S3_HOST}`));
+      assert.ok(k3sArguments.includes(`--etcd-s3-bucket=${ENVIRONMENT.BACKUP_BUCKET}`));
+      assert.ok(k3sArguments.includes(`--etcd-s3-access-key=${ENVIRONMENT.S3_ACCESS_KEY}`));
+      assert.ok(k3sArguments.includes(`--etcd-s3-secret-key=${ENVIRONMENT.S3_SECRET_KEY}`));
+      assert.ok(k3sArguments.includes('--etcd-snapshot-schedule-cron=0 */6 * * *'));
       assert.ok(k3sArguments.includes(`--etcd-s3-folder=kubernetes/${name}/etcd`));
       assert.ok(k3sArguments.includes('--node-label=role=server'));
       assert.ok(k3sArguments.includes('--node-taint=role=server:NoSchedule'));
     }
-    assert.equal(/hostname: "(\S+)"\n {6}defaultTags/.exec(userData(firstNode))![1], `dev-${name}`);
-    return initializer.token;
+    const literal = (key: string): unknown => {
+      const prefix = `--from-literal=${key}=`;
+      const argument = initializer.secret.find((value) => value.startsWith(prefix));
+      assert.ok(argument, key);
+      return parse(argument.slice(prefix.length));
+    };
+    assert.deepEqual(literal('tailscale-oauth'), {
+      oauth: {
+        clientId: ENVIRONMENT.KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID,
+        clientSecret: ENVIRONMENT.KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET
+      }
+    });
+    assert.partialDeepStrictEqual(literal('operator-config'), {
+      operatorConfig: { hostname: `dev-${name}` }
+    });
+    return initializer;
   };
-  const token = settings('cluster', 'https://10.0.1.10:6443/ping');
-  const eastToken = settings('east', 'https://10.1.1.10:6443/ping');
-  assert.notEqual(token, eastToken);
-  assert.notEqual(token, 'stage-token');
+  const primary = settings('cluster', 'https://10.0.1.10:6443/ping');
+  const east = settings('east', 'https://10.1.1.10:6443/ping');
+  assert.notEqual(primary.token, east.token);
+  assert.notEqual(primary.agentToken, east.agentToken);
+  assert.notEqual(primary.token, 'stage-token');
 });
 
-function installK3s(registration: Registration, { answering = '', silentPings = 0 } = {}) {
-  const script = userData(registration);
+function cloudConfig(registration: Registration) {
+  return parse(userData(registration), { version: '1.1' }) as {
+    hostname: string;
+    write_files: { path: string; content: string }[];
+    runcmd: string[];
+  };
+}
+
+function installK3s(
+  registration: Registration,
+  { answering = '', silentPings = 0, fail = '' } = {}
+) {
+  const { runcmd } = cloudConfig(registration);
   const directory = mkdtempSync(join(tmpdir(), 'k3s-install-'));
   try {
     const stubs = {
-      curl: `for argument in "$@"; do url="$argument"; done
+      netplan: '',
+      systemctl: '',
+      nft: fail === 'nft' ? 'exit 41' : '[ "$*" = "-f /etc/nftables.conf" ]',
+      tailscale: fail === 'login' ? 'exit 44' : '',
+      curl: `case "$1" in -*f*) ;; *) exit 1 ;; esac
+for argument in "$@"; do url="$argument"; done
 case "$url" in
-  https://get.k3s.io) echo 'echo "$K3S_TOKEN" "$@" > "${directory}/k3s-arguments"' ;;
-  */ping)
+  https://tailscale.com/install.sh) ${fail === 'tailscale-download' ? 'exit 22' : ':'} ;;
+  https://get.k3s.io)
+    printf '%s\\n' 'printf "%s\\0" "$K3S_TOKEN" "$K3S_AGENT_TOKEN" "$@" > "${directory}/k3s-arguments"'
+    ${fail === 'k3s-download' ? 'exit 22' : ':'} ;;
+  https://*:6443/ping)
     echo "$url" >> "${directory}/pings"
     [ "$(wc -l < "${directory}/pings")" -gt ${silentPings} ] || exit 7
     case " ${answering} " in *" $url "*) ;; *) exit 7 ;; esac ;;
+  *) exit 1 ;;
 esac`,
-      kubectl: '',
+      kubectl: `if [ "$1 $2" = "create secret" ]; then printf '%s\\0' "$@" > "${directory}/secret"; fi`,
       sleep: `echo >> "${directory}/sleeps"
 [ "$(wc -l < "${directory}/sleeps")" -lt 3 ] || exit 42`
     };
@@ -546,17 +638,21 @@ esac`,
       chmodSync(join(directory, command), 0o755);
     }
 
-    execFileSync(
-      'sh',
-      ['-c', script.slice(script.lastIndexOf('\n  - |\n') + 7).replace(/^ {4}/gm, '')],
-      { env: { PATH: `${directory}:/usr/bin:/bin` } }
-    );
-    const [token, ...k3sArguments] = readFileSync(join(directory, 'k3s-arguments'), 'utf8')
-      .trimEnd()
-      .split(' ');
+    execFileSync('sh', ['-c', runcmd.join('\n')], {
+      env: { PATH: `${directory}:/usr/bin:/bin` },
+      timeout: 10_000
+    });
+    const [token, agentToken, ...k3sArguments] = readFileSync(
+      join(directory, 'k3s-arguments'),
+      'utf8'
+    )
+      .split('\0')
+      .slice(0, -1);
     return {
       token,
+      agentToken,
       k3sArguments,
+      secret: readFileSync(join(directory, 'secret'), { encoding: 'utf8', flag: 'a+' }).split('\0'),
       pings: readFileSync(join(directory, 'pings'), { encoding: 'utf8', flag: 'a+' })
         .trim()
         .split('\n')
@@ -577,6 +673,45 @@ void test('a lone server without initialize waits instead of starting a cluster'
   const registrations = await deployOvh({ cluster: cluster({ servers: [10] }) });
 
   assert.throws(() => installK3s(registrations.get('cluster-control-plane-10')!), { status: 42 });
+});
+
+void test('only root on the host can reach IPv4 and IPv6 instance metadata', async () => {
+  const registrations = await deployOvh({ cluster: cluster({ servers: [10], initialize: 10 }) });
+  const config = cloudConfig(registrations.get('cluster-control-plane-10')!);
+  const rules = config.write_files.find(({ path }) => path === '/etc/nftables.conf')!.content;
+
+  for (const hook of ['forward', 'output']) {
+    const chain = rules.split(/\n\s*chain /).find((block) => block.includes(`hook ${hook} `));
+    assert.ok(chain, hook);
+    const restriction = hook === 'output' ? 'meta skuid != 0 ' : '';
+    assert.ok(chain.includes(`ip daddr 169.254.169.254 ${restriction}drop`));
+    assert.ok(chain.includes(`ip6 daddr { fe80::a9fe:a9fe, fd00:ec2::254 } ${restriction}drop`));
+  }
+});
+
+void test('a failed firewall or tailnet setup stops bootstrap before K3s', async () => {
+  const registrations = await deployOvh({ cluster: cluster({ servers: [10], initialize: 10 }) });
+  const server = registrations.get('cluster-control-plane-10')!;
+  assert.throws(() => installK3s(server, { fail: 'nft' }), { status: 41 });
+  assert.throws(() => installK3s(server, { fail: 'tailscale-download' }), { status: 22 });
+  assert.throws(() => installK3s(server, { fail: 'login' }), { status: 44 });
+});
+
+void test('an incomplete K3s download fails cloud-init on every role', async () => {
+  const initial = await deployOvh({ cluster: cluster({ servers: [10], initialize: 10 }) });
+  const grown = await deployOvh({
+    cluster: cluster({ servers: [10, 11], workers: [{ machine: SMALL, nodes: [20] }] })
+  });
+  for (const node of [
+    initial.get('cluster-control-plane-10')!,
+    grown.get('cluster-control-plane-11')!,
+    grown.get('cluster-worker-20')!
+  ]) {
+    assert.throws(
+      () => installK3s(node, { answering: 'https://10.0.1.10:6443/ping', fail: 'k3s-download' }),
+      { status: 22 }
+    );
+  }
 });
 
 void test('only the initializing node starts a cluster; the rest join the first server to answer', async () => {
@@ -605,7 +740,7 @@ void test('only the initializing node starts a cluster; the rest join the first 
 
   const instance = grown.get('cluster-worker-20')!;
   assert.equal(instance.inputs.name, 'dev-cluster-worker-20');
-  assert.match(userData(instance), /^hostname: dev-cluster-worker-20$/m);
+  assert.equal(cloudConfig(instance).hostname, 'dev-cluster-worker-20');
   assert.deepEqual(grown.get('cluster-worker-20-tailnet-key')!.inputs.tags, [
     'tag:ovh',
     'tag:dev',

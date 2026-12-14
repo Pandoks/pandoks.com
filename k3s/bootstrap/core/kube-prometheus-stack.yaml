@@ -37,8 +37,13 @@ spec:
             # renovate: datasource=docker depName=busybox
             tag: 1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
 
+    # NOTE: keep enabled for etcd rules and dashboard (embedded etcd has no pods)
     kubeEtcd:
-      enabled: false
+      enabled: true
+      service:
+        enabled: false
+      serviceMonitor:
+        enabled: false
 
     kubeControllerManager:
       enabled: false
@@ -53,6 +58,17 @@ spec:
         podMonitorSelectorNilUsesHelmValues: false
         ruleSelectorNilUsesHelmValues: false
         retention: 7d
+        additionalScrapeConfigs:
+          - job_name: kube-etcd
+            kubernetes_sd_configs:
+              - role: node
+            relabel_configs:
+              - source_labels: [__meta_kubernetes_node_label_node_role_kubernetes_io_etcd]
+                regex: "true"
+                action: keep
+              - source_labels: [__meta_kubernetes_node_address_InternalIP]
+                target_label: __address__
+                replacement: $1:2381
 
     grafana:
       persistence:
