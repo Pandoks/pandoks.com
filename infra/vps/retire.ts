@@ -53,9 +53,10 @@ export async function removeNodeFromCluster({
   );
   await refuseLocalPathVolumes();
   if (ready === 'True') {
-    await kubectl('cordon', node);
+    await kubectl('patch', 'node', node, '--type=merge', '--patch={"spec":{"unschedulable":true}}');
     await refuseLocalPathVolumes();
     await kubectl('drain', node, '--ignore-daemonsets', '--delete-emptydir-data', '--timeout=15m');
+    await refuseLocalPathVolumes();
   }
 
   try {

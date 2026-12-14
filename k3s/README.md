@@ -127,40 +127,52 @@ Removing a node takes two deploys, the same in every stage:
    triggers the hooks against the replacement's `Node` and Tailscale device.
 2. Remove the number from its `nodes` row and from `retiring`, and deploy. Through the cluster's API
    proxy, Pulumi checks for K3s `local-path` PVs (`local.path.provisioner/selected-node`) and
-   refuses retirement if any exist, even when `NotReady`. On a `Ready` node, it cordons, re-checks
-   `local-path` PVs, drains the node (waiting up to 15 minutes on PodDisruptionBudgets), and deletes
-   its `Node`, which makes k3s remove its etcd member. On a VM, Pulumi deletes the instance (and its
-   local data) and its Tailscale device. On bare metal, it removes the Tailscale device and detaches
-   the vRack interface; the server stays installed and billed with cluster secrets on disk. After
-   this deploy succeeds, reinstall it to wipe the secrets or terminate it in the OVHcloud console to
-   stop billing.
+   refuses retirement if any exist, even when the node is `NotReady` or missing. On a `Ready` node
+   only, it cordons with a merge patch (`spec.unschedulable=true`), re-checks `local-path` PVs,
+   drains the node (waiting up to 15 minutes on PodDisruptionBudgets), and checks `local-path` PVs
+   once more, narrowing the scheduling window without removing every concurrent-provisioning race.
+   It then runs Kubernetes `Node` deletion (tolerating a missing `Node`, and making k3s remove its
+   etcd member when present). On a VM, Pulumi deletes the instance (and its local data) and its
+   Tailscale device. On bare metal, it removes the Tailscale device and detaches the vRack
+   interface; the server stays installed and billed with cluster secrets on disk. After this deploy
+   succeeds, reinstall it to wipe the secrets or terminate it in the OVHcloud console to stop
+   billing.
 
 The second deploy needs `kubectl` and a tailnet identity that may drain nodes: a cluster admin for
 `pulumi up --stack dev`, and in production the deploy job, which joins as `tag:ci-production` and
 gets the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A refused PV check, failed
-drain, or unreachable API stops the deploy with the machine untouched (a post-cordon failure can
-leave the node cordoned). If draining moves the Tailscale operator and breaks the hook's connection,
-deploy again once it is back. If Tailscale device removal fails, the VM or bare metal install is
-already gone: delete the devices in the Tailscale admin console and deploy again to remove the
-remaining key (and, on bare metal, detach the vRack interface).
+cordon patch, failed drain, or unreachable API stops the deploy with the machine untouched, though a
+post-cordon failure can leave the node cordoned. To abandon retirement, restore the node's `nodes`
+entry, remove its number from `retiring`, and deploy to restore protection. On `dev` or local, once
+the node is healthy and safe for workloads, uncordon it on the intended context and confirm
+`spec.unschedulable` is cleared because `kubectl uncordon` can exit `0` on failure (production
+changes go through `main` only, with no manual writes). If draining moves the Tailscale operator and
+breaks the hook's connection, deploy again once it is back. If Tailscale device removal fails, the
+VM or bare metal install is already gone: delete the devices in the Tailscale admin console and
+deploy again to remove the remaining key (and, on bare metal, detach the vRack interface).
 
 - **Local-path storage:** K3s `local-path` PVs stay on node-local disk with no automatic transfer
-  when pods reschedule, and any PV pointing to a retiring node blocks single-node retirement. Back
-  up data, start replacement workloads on new nodes, verify data and failover, release the old
-  volumes, and then retire the node. On a dead worker, confirm the host is permanently powered off
-  or fenced and verify replacement data and backups before forced cleanup. The Kubernetes
+  when pods reschedule. Before moving a `local-path` StatefulSet off a healthy node, verify a backup
+  first, check remaining capacity and healthy replicas or failover, and never delete a sole copy
+  without a verified backup or replacement. Cordon the retiring node before deleting anything and
+  confirm `spec.unschedulable=true`. Move one replica at a time by requesting deletion of the
+  obsolete PVC with `--wait=false` and then deleting its Pod, waiting for the old PV to disappear,
+  and restoring or reseeding and verifying data on the other node before moving the next replica.
+  Confirm no `local-path` PVs (including `Released` PVs) still reference the node before retiring
+  it. On a dead node (worker or control-plane), confirm the host is powered off or fenced and verify
+  backups and healthy replacement data before forced cleanup. The Kubernetes
   [non-graceful node shutdown](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#non-graceful-node-shutdown)
-  `out-of-service` taint can free stuck Pods and claims, though `Released` `local-path` PVs still
-  block retirement after claims are deleted because the helper cannot clean an offline node. Delete
-  those obsolete PV objects only after verified recovery, then retire the node.
+  `out-of-service` taint force-deletes stuck Pods, while PVCs must be deleted separately. After PVC
+  deletion, `Released` `local-path` PVs remain because the helper cannot clean an offline node, so
+  delete those obsolete PV objects only after verified recovery, then retire the node.
 - **Control-plane nodes:** change one per deploy, adding a replacement before retiring the old
   server so etcd keeps quorum.
-- **A dead node:** retire it normally after any `local-path` recovery above; a `NotReady` node skips
-  cordon and drain (still refusing if any `local-path` PV points to it) and deletes its `Node`
-  (removing its etcd member) while etcd still has quorum. Retire a metal node before the server
-  expires or is terminated: every deploy looks up each configured metal server, so a missing server
-  breaks every deploy (including retirement) while `protect` blocks removing the row, leaving only
-  manual state edits.
+- **A dead node:** retire it normally after any `local-path` recovery above. A `NotReady` or missing
+  node skips cordon and drain, and `Node` deletion tolerates a missing `Node` (removing its etcd
+  member when present while etcd keeps quorum). Retire a metal node before the server expires or is
+  terminated: every deploy looks up each configured metal server, so a missing server breaks every
+  deploy (including retirement) while `protect` blocks removing the row, leaving only manual state
+  edits.
 - **A whole cluster or stage:** retire every node, then clear `nodes`, `retiring`, and `initialize`
   and deploy normally both times (never `pulumi destroy`: it still sees the configured servers, and
   the last server cannot leave its own etcd cluster). Empty a cluster this way before replacing its
