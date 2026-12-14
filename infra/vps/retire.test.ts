@@ -32,12 +32,18 @@ function cluster(servers: number[]): Cluster<Hardware> {
 async function retire({
   ready,
   clusters = { east: cluster([10]) },
+  volumes = '',
+  volumesAfterCordon = '',
+  volumesAfterDrain = '',
   failing = 'nothing',
   afterDelete = 'present'
 }: {
   ready: 'True' | 'False' | 'Unknown' | 'gone';
   clusters?: Record<string, Cluster<Hardware>>;
-  failing?: 'get' | 'drain' | 'delete' | 'nothing';
+  volumes?: string;
+  volumesAfterCordon?: string;
+  volumesAfterDrain?: string;
+  failing?: 'get' | 'patch' | 'persistentvolumes' | 'drain' | 'delete' | 'nothing';
   afterDelete?: 'present' | 'gone' | 'unreachable';
 }) {
   const directory = mkdtempSync(join(tmpdir(), 'kubectl-'));
@@ -46,10 +52,20 @@ async function retire({
     writeFileSync(
       join(directory, 'kubectl'),
       `#!/bin/sh
-echo "$*" >> "${directory}/calls"
+printf '%s\\n' "$@" '' >> "${directory}/calls"
 case " $* " in
   *" ${failing} "*) > "${directory}/failed"; echo "${failing} refused" >&2; exit 1 ;;
-  *" drain "*) exit 0 ;;
+  *" patch "*) > "${directory}/cordoned"; exit 0 ;;
+  *" drain "*) > "${directory}/drained"; exit 0 ;;
+  *" persistentvolumes "*)
+    if [ -f "${directory}/drained" ]; then
+      printf '%s' '${volumesAfterDrain}'
+    elif [ -f "${directory}/cordoned" ]; then
+      printf '%s' '${volumesAfterCordon}'
+    else
+      printf '%s' '${volumes}'
+    fi
+    exit 0 ;;
 esac
 status="${ready}"
 if [ -f "${directory}/failed" ]; then
@@ -78,17 +94,34 @@ case " $* " in *" get "*) printf '%s' "$status" ;; esac
       () => 'removed',
       (error: Error) => error.message
     );
-    const calls = readFileSync(join(directory, 'calls'), { encoding: 'utf8', flag: 'a+' })
-      .split('\n')
+    const steps = readFileSync(join(directory, 'calls'), { encoding: 'utf8', flag: 'a+' })
+      .split('\n\n')
       .filter(Boolean)
-      .map((call) => call.split(' '));
-    for (const args of calls) {
-      assert.ok(args.includes('--kubeconfig=/dev/null'));
-      assert.ok(args.includes('--server=https://dev-east.example'));
-      assert.ok(args.includes('--token=unused'));
-      assert.ok(args.includes(NODE));
-    }
-    return { outcome, steps: calls.map((args) => args.find((arg) => !arg.startsWith('-'))) };
+      .map((call) => {
+        const args = call.split('\n');
+        assert.ok(args.includes('--kubeconfig=/dev/null'));
+        assert.ok(args.includes('--server=https://dev-east.example'));
+        assert.ok(args.includes('--token=unused'));
+        if (args.includes('persistentvolumes')) {
+          assert.deepEqual(args.slice(3), [
+            'get',
+            'persistentvolumes',
+            String.raw`--output=jsonpath={.items[?(@.metadata.annotations.local\.path\.provisioner/selected-node=="${NODE}")].metadata.name}`
+          ]);
+          return 'volumes';
+        }
+
+        assert.ok(args.includes(NODE));
+        if (args.includes('patch')) {
+          const patch = args.find((arg) => arg.startsWith('--patch='));
+          assert.ok(patch);
+          assert.deepEqual(JSON.parse(patch.slice('--patch='.length)), {
+            spec: { unschedulable: true }
+          });
+        }
+        return args.find((arg) => !arg.startsWith('-'));
+      });
+    return { outcome, steps };
   } finally {
     process.env.PATH = path;
     rmSync(directory, { recursive: true });
@@ -98,15 +131,41 @@ case " $* " in *" get "*) printf '%s' "$status" ;; esac
 void test('a ready node is drained, then deleted', async () => {
   assert.deepEqual(await retire({ ready: 'True' }), {
     outcome: 'removed',
-    steps: ['get', 'drain', 'delete']
+    steps: ['get', 'volumes', 'patch', 'volumes', 'drain', 'volumes', 'delete']
   });
 });
 
 for (const ready of ['False', 'Unknown', 'gone'] as const) {
   void test(`a node that is ${ready} is deleted without a drain`, async () => {
-    assert.deepEqual(await retire({ ready }), { outcome: 'removed', steps: ['get', 'delete'] });
+    assert.deepEqual(await retire({ ready }), {
+      outcome: 'removed',
+      steps: ['get', 'volumes', 'delete']
+    });
   });
 }
+
+for (const ready of ['True', 'False', 'Unknown', 'gone'] as const) {
+  void test(`retirement stops while local-path volumes point to a node that is ${ready}`, async () => {
+    const { outcome, steps } = await retire({ ready, volumes: 'pvc-database pvc-replica' });
+
+    assert.match(outcome, /dev-east-control-plane-2 .*pvc-database pvc-replica/);
+    assert.deepEqual(steps, ['get', 'volumes']);
+  });
+}
+
+void test('a local-path volume found after cordon stops the drain and deletion', async () => {
+  const { outcome, steps } = await retire({ ready: 'True', volumesAfterCordon: 'pvc-late' });
+
+  assert.match(outcome, /dev-east-control-plane-2 .*pvc-late/);
+  assert.deepEqual(steps, ['get', 'volumes', 'patch', 'volumes']);
+});
+
+void test('a local-path volume bound during the drain stops node deletion', async () => {
+  const { outcome, steps } = await retire({ ready: 'True', volumesAfterDrain: 'pvc-late' });
+
+  assert.match(outcome, /dev-east-control-plane-2 .*pvc-late/);
+  assert.deepEqual(steps, ['get', 'volumes', 'patch', 'volumes', 'drain', 'volumes']);
+});
 
 for (const [state, clusters] of Object.entries<Record<string, Cluster<Hardware>>>({
   empty: { east: cluster([]), west: cluster([11]) },
@@ -125,25 +184,40 @@ for (const [state, clusters] of Object.entries<Record<string, Cluster<Hardware>>
   });
 }
 
-void test('an unreachable API fails before anything is drained or deleted', async () => {
-  const { outcome, steps } = await retire({ ready: 'True', failing: 'get' });
+for (const [failing, steps] of [
+  ['get', ['get']],
+  ['persistentvolumes', ['get', 'volumes']],
+  ['patch', ['get', 'volumes', 'patch']]
+] as const) {
+  void test(`a failing ${failing} fails before anything is drained or deleted`, async () => {
+    const retirement = await retire({ ready: 'True', failing });
 
-  assert.match(outcome, /get refused/);
-  assert.deepEqual(steps, ['get']);
-});
+    assert.match(retirement.outcome, new RegExp(`${failing} refused`));
+    assert.deepEqual(retirement.steps, steps);
+  });
+}
 
 void test('a failing drain fails with the node still registered', async () => {
   const { outcome, steps } = await retire({ ready: 'True', failing: 'drain' });
 
   assert.match(outcome, /drain refused/);
-  assert.deepEqual(steps, ['get', 'drain']);
+  assert.deepEqual(steps, ['get', 'volumes', 'patch', 'volumes', 'drain']);
 });
 
 for (const afterDelete of ['present', 'gone', 'unreachable'] as const) {
   void test(`a delete fails and the node is ${afterDelete}`, async () => {
     const { outcome, steps } = await retire({ ready: 'True', failing: 'delete', afterDelete });
 
-    assert.deepEqual(steps, ['get', 'drain', 'delete', 'get']);
+    assert.deepEqual(steps, [
+      'get',
+      'volumes',
+      'patch',
+      'volumes',
+      'drain',
+      'volumes',
+      'delete',
+      'get'
+    ]);
     if (afterDelete === 'gone') assert.equal(outcome, 'removed');
     else assert.match(outcome, afterDelete === 'present' ? /delete refused/ : /get refused/);
   });

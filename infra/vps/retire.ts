@@ -37,14 +37,26 @@ export async function removeNodeFromCluster({
       '--token=unused',
       ...args
     ]);
+  const refuseLocalPathVolumes = async () => {
+    const { stdout: volumes } = await kubectl(
+      'get',
+      'persistentvolumes',
+      `--output=jsonpath={.items[?(@.metadata.annotations.local\\.path\\.provisioner/selected-node=="${node}")].metadata.name}`
+    );
+    if (volumes) throw new Error(`${node} still holds local-path volumes: ${volumes}`);
+  };
 
   const { stdout: ready } = await kubectl(
     'get',
     ...target,
     '--output=jsonpath={.status.conditions[?(@.type=="Ready")].status}'
   );
+  await refuseLocalPathVolumes();
   if (ready === 'True') {
+    await kubectl('patch', 'node', node, '--type=merge', '--patch={"spec":{"unschedulable":true}}');
+    await refuseLocalPathVolumes();
     await kubectl('drain', node, '--ignore-daemonsets', '--delete-emptydir-data', '--timeout=15m');
+    await refuseLocalPathVolumes();
   }
 
   try {
