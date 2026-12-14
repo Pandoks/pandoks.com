@@ -66,23 +66,24 @@ The dev and prod clusters are provisioned by Pulumi (`infra/vps`) with cloud-con
 k3s + tailscale. The tailscale operator provides secure access to the cluster API without needing
 SSH tunnels.
 
+`deploy prod` reads the `production` stack's outputs. Prefix each command with
+`AWS_PROFILE=pandoks-production`. Do not export it. See **Use the production AWS profile** under
+[Infrastructure](../README.md#infrastructure).
+
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)
 tailscale configure kubeconfig <stage>-cluster
 kubectl --context <tailscale-context> get pods
 
 # Install base infrastructure (helm charts + CRDs)
-./scripts/cluster/main.sh deploy prod --bootstrap
+AWS_PROFILE=pandoks-production ./scripts/cluster/main.sh deploy prod --bootstrap
 
 # Deploy overlay (tailscale operator + system-upgrade controller; stack outputs substituted inline)
-./scripts/cluster/main.sh deploy prod
+AWS_PROFILE=pandoks-production ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
-
-`deploy prod` reads the `production` stack's outputs, so run it with
-`AWS_PROFILE=pandoks-production` (see the production profile note in
-[README.md](../README.md#infrastructure)).
+For dev, omit the production profile prefix and use `deploy dev` in both commands, keeping
+`--bootstrap` on the first.
 
 ### ArgoCD (prod)
 

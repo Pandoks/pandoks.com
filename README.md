@@ -129,9 +129,12 @@ Run `--bootstrap` once on a fresh cluster for Helm charts and CRDs, then deploy 
 <details>
 <summary><strong>Use the production AWS profile</strong></summary>
 
-Activate `mise` in your shell and run `pnpm sso --profile pandoks-production` before using
-`AWS_PROFILE=pandoks-production`. Outside CI, `mise exec` and shims reset the profile to
-`pandoks-dev` or the saved device profile ([mise.toml](./mise.toml)).
+Activate `mise` in your shell and run `pnpm sso --profile pandoks-production`. Prefix each
+production command with `AWS_PROFILE=pandoks-production`. **Do not export it.** An export can leave
+later AWS commands targeting production.
+
+Outside CI, `mise exec` and shims reset the production profile to `pandoks-dev` or the saved device
+profile ([mise.toml](./mise.toml)).
 
 </details>
 
@@ -204,8 +207,8 @@ OpenSSL 3.5+ for the certificate authority (CA).
   `secure:`. The new accounts cannot decrypt the old values.
 - **GitHub** — delete the repo variable `AWS_ROLE_ARN` if it points to the previous role. Bootstrap
   stops on a mismatch.
-- **Other providers** — if accounts changed or old resources remain, check **Different provider
-  accounts or existing org resources** below before continuing.
+- **Other providers** — if accounts changed or you're reusing a tailnet or other resources, check
+  **Different provider accounts or existing org resources** below before continuing.
 
 ### 3. Bootstrap accounts and empty stacks
 
@@ -305,6 +308,11 @@ pnpm cluster deploy dev --bootstrap && pnpm cluster deploy dev
 [S3 runner bucket names](./infra/storage.ts) and [API Gateway domains](./infra/api.ts) can clash
 across AWS accounts. Check for conflicts in Cloudflare and Hetzner too.
 
+**Before reusing a Tailscale tailnet**, check its policy and devices.
+[Production replaces the tailnet ACL](./infra/tailscale.ts). With [zero nodes](./infra/vps/vps.ts)
+(the default), a deploy deletes devices whose names start with the stage (`prod` or `dev`) and carry
+both `tag:k8s` and that stage's tag.
+
 </details>
 
 <details>
@@ -389,38 +397,43 @@ Move `<name>` from `DeviceLoginDeviceNames` to `DeviceLoginRevokedDeviceNames` i
 
 ### Emergency disable
 
-Use the final ID segments of `DeviceLoginProfileArn` and `DeviceLoginTrustAnchorArn` from
-`pulumi stack output --stack dev` (re-enable via `pulumi up --refresh --stack dev`).
+Use admin SSO so both commands still work when device login is disabled. Run
+`pnpm sso --profile pandoks-dev`, then get the IDs from the ends of `DeviceLoginProfileArn` and
+`DeviceLoginTrustAnchorArn` in `AWS_PROFILE=pandoks-dev pulumi stack output --stack dev`.
 
 ```sh
-aws rolesanywhere disable-profile --profile-id <id>
-aws rolesanywhere disable-trust-anchor --trust-anchor-id <id>
+aws rolesanywhere disable-profile --profile pandoks-dev --profile-id <profile-id>
+aws rolesanywhere disable-trust-anchor --profile pandoks-dev --trust-anchor-id <trust-anchor-id>
 ```
+
+To restore access, run `AWS_PROFILE=pandoks-dev pulumi up --refresh --stack dev`. If the CA leaked,
+rotate it first.
 
 ### Rotate a leaked CA
 
-1. Disable the trust anchor with the command above.
-2. Delete SSM `/device-login/ca-key` in `pandoks-production`.
-3. Run `pulumi config rm --stack dev DeviceLoginCaCertificate`.
-4. Rerun `./scripts/bootstrap.sh`, PR [Pulumi.dev.yaml](./Pulumi.dev.yaml), and run
-   `pulumi up --refresh --stack dev`.
-5. Re-enroll every host with `./scripts/setup.sh --device`.
-6. Rotate `pandoks-dev` SSM `/pulumi/r2-state-credentials` if devices use `AdministratorAccess`.
+1. Follow **Emergency disable** above. Keep device login disabled during rotation.
+2. Run `AWS_PROFILE=pandoks-dev pulumi config rm --stack dev DeviceLoginCaCertificate`. Delete the
+   SSM parameter `/device-login/ca-key` in `pandoks-production`.
+3. If devices had `AdministratorAccess`, revoke the old dev R2 state token in
+   [Cloudflare](https://developers.cloudflare.com/r2/api/tokens/) and delete the SSM parameter
+   `/pulumi/r2-state-credentials` in **`pandoks-dev`**. Bootstrap skips existing parameters.
+4. [Wait at least 30 seconds](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_DeleteParameter.html)
+   after deleting parameters. Rerun `./scripts/bootstrap.sh` to create the new CA and supply a
+   replacement R2 token if prompted.
+5. Rotate any exposed dev secrets at their source. Update [Pulumi.dev.yaml](./Pulumi.dev.yaml) with
+   the new encrypted values and CA certificate, then merge the PR.
+6. Run `AWS_PROFILE=pandoks-dev pulumi up --refresh --stack dev` to restore access. Re-enroll each
+   host with `./scripts/setup.sh --device`.
 
 </details>
 
 ## Repository Layout
 
-<details>
-<summary><strong>Directory map</strong></summary>
-
-| Directory    | Contents                                                                                                            |
-| ------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `apps/`      | Deployable apps (`web`, `functions`, `example`)                                                                     |
-| `packages/`  | Libraries, Helm charts, images (`svelte`, `infra`, `prettier`, `postgres`, `clickhouse`, `valkey`, `argocd`, `e2e`) |
-| `templates/` | Starter apps (`desktop`, `mobile`, never deployed)                                                                  |
-| `infra/`     | [Pulumi](https://www.pulumi.com/docs/) IaC (AWS, Cloudflare, Hetzner, OVH, Tailscale, GitHub)                       |
-| `k3s/`       | Kustomize overlays and ArgoCD ([k3s/README.md](./k3s/README.md))                                                    |
-| `scripts/`   | Setup, bootstrap, lint, format, cluster CLI ([scripts/cluster/README.md](./scripts/cluster/README.md))              |
-
-</details>
+| Directory                    | Contents                                                                       |
+| ---------------------------- | ------------------------------------------------------------------------------ |
+| [`apps/`](./apps/)           | Deployable apps (`web`, `functions`, `example`)                                |
+| [`packages/`](./packages/)   | Shared libraries, Helm charts, and images                                      |
+| [`templates/`](./templates/) | Desktop and mobile starters, never deployed                                    |
+| [`infra/`](./infra/)         | [Pulumi](https://www.pulumi.com/docs/) infrastructure                          |
+| [`k3s/`](./k3s/)             | [Kustomize overlays and Argo CD](./k3s/README.md)                              |
+| [`scripts/`](./scripts/)     | Setup, bootstrap, lint, format, and [cluster CLI](./scripts/cluster/README.md) |

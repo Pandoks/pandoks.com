@@ -102,24 +102,24 @@ pnpm local:build && pnpm local:push
 
 ### Cloud Cluster (Hetzner via Tailscale)
 
-`deploy prod` reads the `production` stack's outputs, so run it with
-`AWS_PROFILE=pandoks-production` (see the production profile note in
-[README.md](../../README.md#infrastructure)).
+`deploy prod` reads the `production` stack's outputs. Prefix each command with
+`AWS_PROFILE=pandoks-production`. Do not export it. See **Use the production AWS profile** under
+[Infrastructure](../../README.md#infrastructure).
 
 ```sh
 # Switch to the prod cluster context in your tailnet
 tailscale configure kubeconfig prod-cluster
 
 # Two-step deploy on a fresh cluster
-./scripts/cluster/main.sh deploy prod --bootstrap
-./scripts/cluster/main.sh deploy prod
+AWS_PROFILE=pandoks-production ./scripts/cluster/main.sh deploy prod --bootstrap
+AWS_PROFILE=pandoks-production ./scripts/cluster/main.sh deploy prod
 
 # Re-apply just the overlay (no bootstrap) on subsequent deploys
-./scripts/cluster/main.sh deploy prod
+AWS_PROFILE=pandoks-production ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, connect to `dev-cluster` and use `deploy dev` in both steps, keeping `--bootstrap` on the
-first.
+For dev, connect to `dev-cluster`, omit the production profile prefix, and use `deploy dev` in both
+steps, keeping `--bootstrap` on the first.
 
 The first prod overlay deploy creates the `prod-cluster` ArgoCD Application, which then keeps prod
 in sync with `k3s/overlays/prod` on `main` (`deploy-infra.yaml` triggers a hard refresh when
@@ -129,8 +129,8 @@ Healthy).
 ### Preview Without Applying
 
 ```sh
-./scripts/cluster/main.sh deploy prod --dry-run
-./scripts/cluster/main.sh deploy prod --bootstrap --dry-run
+AWS_PROFILE=pandoks-production ./scripts/cluster/main.sh deploy prod --dry-run
+AWS_PROFILE=pandoks-production ./scripts/cluster/main.sh deploy prod --bootstrap --dry-run
 ```
 
 ---
