@@ -1,3 +1,5 @@
+import { isIPv4 } from 'node:net';
+
 export type Hardware = {
   machine: { provider: string; physicalId?: string };
 } & (
@@ -58,8 +60,17 @@ export function planCluster<P extends Hardware>({
     throw new Error(`Cluster ${name} must be one word, so a node's name starts with its cluster`);
   }
   const { network } = cluster;
-  const ipPrefix =
-    network === 'tailnet' ? undefined : network.cidr.split('.').slice(0, 2).join('.');
+  let ipPrefix: string | undefined;
+  if (network !== 'tailnet') {
+    const { cidr } = network;
+    if (
+      !isIPv4(cidr.split('/')[0]) ||
+      !/^(?:10\.\d+|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.0\.0\/16$/.test(cidr)
+    ) {
+      throw new Error('Cluster CIDR ' + cidr + ' must be a private IPv4 network like 10.0.0.0/16');
+    }
+    ipPrefix = cidr.split('.').slice(0, 2).join('.');
+  }
   const retiring = cluster.retiring ?? [];
   const numbers = new Set<number>();
 

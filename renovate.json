@@ -29,7 +29,7 @@
     "ubuntu-cloud": {
       "defaultRegistryUrlTemplate": "https://cloud-images.ubuntu.com/releases/streams/v1/com.ubuntu.cloud:released:download.json",
       "transformTemplates": [
-        "{\"releases\": $each(products.`com.ubuntu.cloud:server:24.04:amd64`.versions, function($build, $date) { {\"version\": $date, \"digest\": $build.items.`disk1.img`.sha256} })}"
+        "{\"releases\": $each(products.`com.ubuntu.cloud:server:24.04:amd64`.versions, function($build, $date) { {\"version\": $date, \"releaseTimestamp\": $fromMillis($toMillis($substring($date, 0, 8), \"[Y0001][M01][D01]\")), \"digest\": $build.items.`disk1.img`.sha256} })}"
       ]
     }
   },

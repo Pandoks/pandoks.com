@@ -73,11 +73,13 @@ write_files:
         chain forward {
           type filter hook forward priority filter; policy accept;
           ip daddr 169.254.169.254 drop
+          ip6 daddr { fe80::a9fe:a9fe, fd00:ec2::254 } drop
         }
 
         chain output {
           type filter hook output priority filter; policy accept;
           ip daddr 169.254.169.254 meta skuid != 0 drop
+          ip6 daddr { fe80::a9fe:a9fe, fd00:ec2::254 } meta skuid != 0 drop
         }
       }
   - path: ${NETWORK_CONFIG_PATH}
@@ -117,8 +119,9 @@ runcmd:
         if [ -z "$private_ip" ]; then
           server="$(tailscale ip -4 "$peer")" || continue
           identity="$(tailscale whois --json "$server")" || continue
-          printf '%s\n' "$identity" | jq -e '
-            .Node.Tags | arrays | index("tag:control-plane") and index("tag:${STAGE_NAME}")
+          printf '%s\n' "$identity" | jq -e --arg peer "$peer" '
+            (.Node.Name | split(".")[0]) == $peer and
+            (.Node.Tags | arrays | index("tag:control-plane") and index("tag:${STAGE_NAME}"))
           ' >/dev/null || continue
         fi
         if curl -ksf --max-time 5 -o /dev/null "https://$server:6443/ping"; then

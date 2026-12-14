@@ -8,7 +8,7 @@ import * as ec2 from './ec2.ts';
 import * as hetzner from './hetzner.ts';
 import { createClusters, type Providers } from './nodes.ts';
 import * as ovh from './ovh.ts';
-import { removeNodeFromCluster, removeNodeFromTailnet } from './retire.ts';
+import { retireNode } from './retire.ts';
 
 type Provider = ovh.Ovh | hetzner.Hetzner | ec2.Ec2;
 const PROVIDERS: Providers<Provider> = { ovh, hetzner, ec2 };
@@ -46,6 +46,8 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
       }
     };
 
+export const retiring = Object.values(CLUSTERS).some((cluster) => cluster.retiring?.length);
+
 // NOTE: a delete finds its hooks by name after the node has left CLUSTERS, so these always register
 const retirementHooks = {
   beforeCreate: [
@@ -54,28 +56,16 @@ const retirementHooks = {
     })
   ],
   beforeDelete: [
-    new pulumi.ResourceHook('vps-node-leave-cluster', async ({ name }) => {
-      await removeNodeFromCluster({
+    new pulumi.ResourceHook('vps-node-leave-cluster', ({ name }) =>
+      retireNode({
         stage: STAGE_NAME,
         name,
         clusters: CLUSTERS,
-        tailnet: TAILNET_DNS_NAME
-      });
-
-      return new Promise<void>((resolve, reject) => {
-        pulumi
-          .all([secrets.tailscale.OauthClientId, secrets.tailscale.OauthClientSecret])
-          .apply(([clientId, clientSecret]) =>
-            removeNodeFromTailnet({
-              stage: STAGE_NAME,
-              name,
-              clusters: CLUSTERS,
-              clientId,
-              clientSecret
-            }).then(resolve, reject)
-          );
-      });
-    })
+        tailnet: TAILNET_DNS_NAME,
+        clientId: secrets.tailscale.OauthClientId,
+        clientSecret: secrets.tailscale.OauthClientSecret
+      })
+    )
   ]
 };
 

@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import * as pulumi from '@pulumi/pulumi';
 import type { Cluster, Hardware } from './cluster.ts';
-import { removeNodeFromCluster, removeNodeFromTailnet } from './retire.ts';
+import { retireNode } from './retire.ts';
 
 const NODE = 'dev-east-control-plane-2';
-const RETIREMENT = { stage: 'dev', name: 'east-control-plane-2' };
-const TAILNET = { ...RETIREMENT, clientId: 'id', clientSecret: 'secret' };
 
 function cluster(servers: number[]): Cluster<Hardware> {
   return {
@@ -23,29 +29,34 @@ function cluster(servers: number[]): Cluster<Hardware> {
       },
       worker: {
         role: 'worker',
-        machines: [{ machine: { provider: 'ovh' }, nodes: [20] }]
+        machines: [{ machine: { provider: 'ovh' }, nodes: servers.length ? [20] : [] }]
       }
     }
   };
 }
 
-async function retire({
-  ready,
-  clusters = { east: cluster([10]) },
-  volumes = '',
-  volumesAfterCordon = '',
-  volumesAfterDrain = '',
-  failing = 'nothing',
-  afterDelete = 'present'
-}: {
-  ready: 'True' | 'False' | 'Unknown' | 'gone';
-  clusters?: Record<string, Cluster<Hardware>>;
-  volumes?: string;
-  volumesAfterCordon?: string;
-  volumesAfterDrain?: string;
-  failing?: 'get' | 'patch' | 'persistentvolumes' | 'drain' | 'delete' | 'nothing';
-  afterDelete?: 'present' | 'gone' | 'unreachable';
-}) {
+async function retire(
+  context: TestContext,
+  {
+    ready,
+    tailscale,
+    clusters = { east: cluster([10]) },
+    volumes = '',
+    volumesAfterCordon = '',
+    volumesAfterDrain = '',
+    failing = 'nothing',
+    afterDelete = 'present'
+  }: {
+    tailscale?: { token?: number; list?: number; deletion?: number };
+    ready: 'True' | 'False' | 'Unknown' | 'gone';
+    clusters?: Record<string, Cluster<Hardware>>;
+    volumes?: string;
+    volumesAfterCordon?: string;
+    volumesAfterDrain?: string;
+    failing?: 'get' | 'patch' | 'persistentvolumes' | 'drain' | 'delete' | 'nothing';
+    afterDelete?: 'present' | 'gone' | 'unreachable';
+  }
+) {
   const directory = mkdtempSync(join(tmpdir(), 'kubectl-'));
   const path = process.env.PATH;
   try {
@@ -86,18 +97,26 @@ case " $* " in *" get "*) printf '%s' "$status" ;; esac
     chmodSync(join(directory, 'kubectl'), 0o755);
     process.env.PATH = directory;
 
-    const outcome = await removeNodeFromCluster({
-      ...RETIREMENT,
+    const calls = join(directory, 'calls');
+    const deleted = stubTailscale(context, calls, tailscale);
+
+    const outcome = await retireNode({
+      stage: 'dev',
+      name: 'east-control-plane-2',
+      clientId: pulumi.secret('id'),
+      clientSecret: pulumi.secret('secret'),
       clusters,
       tailnet: 'example'
     }).then(
       () => 'removed',
       (error: Error) => error.message
     );
-    const steps = readFileSync(join(directory, 'calls'), { encoding: 'utf8', flag: 'a+' })
+
+    const steps = readFileSync(calls, { encoding: 'utf8', flag: 'a+' })
       .split('\n\n')
       .filter(Boolean)
       .map((call) => {
+        if (call === 'tailscale') return call;
         const args = call.split('\n');
         assert.ok(args.includes('--kubeconfig=/dev/null'));
         assert.ok(args.includes('--server=https://dev-east.example'));
@@ -121,47 +140,60 @@ case " $* " in *" get "*) printf '%s' "$status" ;; esac
         }
         return args.find((arg) => !arg.startsWith('-'));
       });
-    return { outcome, steps };
+    return { outcome, steps, deleted: deleted.sort() };
   } finally {
     process.env.PATH = path;
     rmSync(directory, { recursive: true });
   }
 }
 
-void test('a ready node is drained, then deleted', async () => {
-  assert.deepEqual(await retire({ ready: 'True' }), {
+const READY_STEPS = ['get', 'volumes', 'patch', 'volumes', 'drain', 'volumes', 'delete'];
+
+void test('a ready node is drained and deleted before its devices leave the tailnet', async (context) => {
+  assert.deepEqual(await retire(context, { ready: 'True' }), {
     outcome: 'removed',
-    steps: ['get', 'volumes', 'patch', 'volumes', 'drain', 'volumes', 'delete']
+    steps: [...READY_STEPS, 'tailscale'],
+    deleted: ['retired', 'retired-duplicate']
   });
 });
 
 for (const ready of ['False', 'Unknown', 'gone'] as const) {
-  void test(`a node that is ${ready} is deleted without a drain`, async () => {
-    assert.deepEqual(await retire({ ready }), {
+  void test(`a node that is ${ready} is deleted without a drain`, async (context) => {
+    assert.deepEqual(await retire(context, { ready }), {
       outcome: 'removed',
-      steps: ['get', 'volumes', 'delete']
+      steps: ['get', 'volumes', 'delete', 'tailscale'],
+      deleted: ['retired', 'retired-duplicate']
     });
   });
 }
 
 for (const ready of ['True', 'False', 'Unknown', 'gone'] as const) {
-  void test(`retirement stops while local-path volumes point to a node that is ${ready}`, async () => {
-    const { outcome, steps } = await retire({ ready, volumes: 'pvc-database pvc-replica' });
+  void test(`retirement stops while local-path volumes point to a node that is ${ready}`, async (context) => {
+    const { outcome, steps } = await retire(context, {
+      ready,
+      volumes: 'pvc-database pvc-replica'
+    });
 
     assert.match(outcome, /dev-east-control-plane-2 .*pvc-database pvc-replica/);
     assert.deepEqual(steps, ['get', 'volumes']);
   });
 }
 
-void test('a local-path volume found after cordon stops the drain and deletion', async () => {
-  const { outcome, steps } = await retire({ ready: 'True', volumesAfterCordon: 'pvc-late' });
+void test('a local-path volume found after cordon stops the drain and deletion', async (context) => {
+  const { outcome, steps } = await retire(context, {
+    ready: 'True',
+    volumesAfterCordon: 'pvc-late'
+  });
 
   assert.match(outcome, /dev-east-control-plane-2 .*pvc-late/);
   assert.deepEqual(steps, ['get', 'volumes', 'patch', 'volumes']);
 });
 
-void test('a local-path volume bound during the drain stops node deletion', async () => {
-  const { outcome, steps } = await retire({ ready: 'True', volumesAfterDrain: 'pvc-late' });
+void test('a local-path volume bound during the drain stops node deletion', async (context) => {
+  const { outcome, steps } = await retire(context, {
+    ready: 'True',
+    volumesAfterDrain: 'pvc-late'
+  });
 
   assert.match(outcome, /dev-east-control-plane-2 .*pvc-late/);
   assert.deepEqual(steps, ['get', 'volumes', 'patch', 'volumes', 'drain', 'volumes']);
@@ -171,16 +203,12 @@ for (const [state, clusters] of Object.entries<Record<string, Cluster<Hardware>>
   empty: { east: cluster([]), west: cluster([11]) },
   removed: { west: cluster([11]) }
 })) {
-  void test(`an API is not contacted when its cluster is ${state}`, async () => {
-    assert.deepEqual(await retire({ ready: 'True', clusters }), { outcome: 'removed', steps: [] });
-  });
-
-  void test(`the node and its proxy leave the tailnet when the cluster is ${state}`, async (context) => {
-    const deleted = stubTailscale(context);
-
-    await removeNodeFromTailnet({ ...TAILNET, clusters });
-
-    assert.deepEqual(deleted.sort(), ['proxy', 'retired', 'retired-duplicate']);
+  void test(`the node and its proxy leave the tailnet without calling the ${state} cluster`, async (context) => {
+    assert.deepEqual(await retire(context, { ready: 'True', clusters }), {
+      outcome: 'removed',
+      steps: ['tailscale'],
+      deleted: ['proxy', 'retired', 'retired-duplicate']
+    });
   });
 }
 
@@ -189,44 +217,49 @@ for (const [failing, steps] of [
   ['persistentvolumes', ['get', 'volumes']],
   ['patch', ['get', 'volumes', 'patch']]
 ] as const) {
-  void test(`a failing ${failing} fails before anything is drained or deleted`, async () => {
-    const retirement = await retire({ ready: 'True', failing });
+  void test(`a failing ${failing} fails before anything is drained or deleted`, async (context) => {
+    const retirement = await retire(context, { ready: 'True', failing });
 
     assert.match(retirement.outcome, new RegExp(`${failing} refused`));
     assert.deepEqual(retirement.steps, steps);
   });
 }
 
-void test('a failing drain fails with the node still registered', async () => {
-  const { outcome, steps } = await retire({ ready: 'True', failing: 'drain' });
+void test('a failing drain fails with the node still registered', async (context) => {
+  const { outcome, steps } = await retire(context, { ready: 'True', failing: 'drain' });
 
   assert.match(outcome, /drain refused/);
   assert.deepEqual(steps, ['get', 'volumes', 'patch', 'volumes', 'drain']);
 });
 
 for (const afterDelete of ['present', 'gone', 'unreachable'] as const) {
-  void test(`a delete fails and the node is ${afterDelete}`, async () => {
-    const { outcome, steps } = await retire({ ready: 'True', failing: 'delete', afterDelete });
+  void test(`a delete fails and the node is ${afterDelete}`, async (context) => {
+    const { outcome, steps } = await retire(context, {
+      ready: 'True',
+      failing: 'delete',
+      afterDelete
+    });
 
     assert.deepEqual(steps, [
+      ...READY_STEPS,
       'get',
-      'volumes',
-      'patch',
-      'volumes',
-      'drain',
-      'volumes',
-      'delete',
-      'get'
+      ...(afterDelete === 'gone' ? ['tailscale'] : [])
     ]);
     if (afterDelete === 'gone') assert.equal(outcome, 'removed');
     else assert.match(outcome, afterDelete === 'present' ? /delete refused/ : /get refused/);
   });
 }
 
-function stubTailscale(context: TestContext, { token = 200, list = 200, deletion = 200 } = {}) {
+function stubTailscale(
+  context: TestContext,
+  calls: string,
+  { token = 200, list = 200, deletion = 200 } = {}
+) {
   const deleted: string[] = [];
+  const operatorTags = ['tag:k8s-operator', 'tag:k8s', 'tag:dev'];
   context.mock.method(globalThis, 'fetch', (url: string, { method = 'GET' }: RequestInit = {}) => {
     if (url.endsWith('/oauth/token')) {
+      appendFileSync(calls, 'tailscale\n\n');
       return Response.json({ access_token: 'token' }, { status: token });
     }
     if (method === 'DELETE') {
@@ -242,8 +275,8 @@ function stubTailscale(context: TestContext, { token = 200, list = 200, deletion
           { nodeId: 'prefix', hostname: 'dev' },
           { nodeId: 'predev-node', hostname: 'predev-east-control-plane-2' },
           { nodeId: 'predev-proxy', hostname: 'predev-east' },
-          { nodeId: 'proxy', hostname: 'dev-east', tags: ['tag:k8s-operator', 'tag:dev'] },
-          { nodeId: 'west', hostname: 'dev-west', tags: ['tag:k8s-operator', 'tag:dev'] },
+          { nodeId: 'proxy', hostname: 'dev-east', tags: operatorTags },
+          { nodeId: 'west', hostname: 'dev-west', tags: operatorTags },
           { nodeId: 'worker', hostname: 'dev-west-worker-2', tags: ['tag:dev'] },
           { nodeId: 'grafana', hostname: 'dev-grafana', tags: ['tag:k8s', 'tag:dev'] },
           { nodeId: 'argocd', hostname: 'dev-argocd', tags: ['tag:dev', 'tag:k8s'] },
@@ -256,27 +289,22 @@ function stubTailscale(context: TestContext, { token = 200, list = 200, deletion
   return deleted;
 }
 
-void test("only the retired node's Tailscale devices are deleted", async (context) => {
-  const deleted = stubTailscale(context);
-
-  await removeNodeFromTailnet({ ...TAILNET, clusters: { east: cluster([10]) } });
-
-  assert.deepEqual(deleted.sort(), ['retired', 'retired-duplicate']);
-});
-
 void test("emptying the last cluster deletes the stage's service proxies", async (context) => {
-  const deleted = stubTailscale(context);
-
-  await removeNodeFromTailnet({ ...TAILNET, clusters: { east: cluster([]) } });
-
-  assert.deepEqual(deleted.sort(), ['argocd', 'grafana', 'proxy', 'retired', 'retired-duplicate']);
+  assert.deepEqual(await retire(context, { ready: 'True', clusters: { east: cluster([]) } }), {
+    outcome: 'removed',
+    steps: ['tailscale'],
+    deleted: ['argocd', 'grafana', 'proxy', 'retired', 'retired-duplicate', 'west']
+  });
 });
 
 void test('a device already deleted by another hook succeeds', async (context) => {
-  const deleted = stubTailscale(context, { deletion: 404 });
+  const { outcome, deleted } = await retire(context, {
+    ready: 'True',
+    clusters: {},
+    tailscale: { deletion: 404 }
+  });
 
-  await removeNodeFromTailnet({ ...TAILNET, clusters: {} });
-
+  assert.equal(outcome, 'removed');
   assert.ok(deleted.includes('proxy'));
 });
 
@@ -286,11 +314,9 @@ for (const [failure, message] of [
   [{ deletion: 500 }, /Deleting Tailscale device dev-east-control-plane-2 failed: 500/]
 ] as const) {
   void test(`Tailscale failure: ${message.source}`, async (context) => {
-    stubTailscale(context, failure);
+    const { outcome, steps } = await retire(context, { ready: 'True', tailscale: failure });
 
-    await assert.rejects(
-      removeNodeFromTailnet({ ...TAILNET, clusters: { east: cluster([10]) } }),
-      message
-    );
+    assert.deepEqual(steps, [...READY_STEPS, 'tailscale']);
+    assert.match(outcome, message);
   });
 }

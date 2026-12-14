@@ -108,6 +108,9 @@ importers:
       wrangler:
         specifier: 4.161.0
         version: 4.161.0(@cloudflare/workers-types@5.20261104.1)(@types/node@25.9.9)
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
   apps/example: {}
 

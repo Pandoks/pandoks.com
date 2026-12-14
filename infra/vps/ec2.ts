@@ -30,6 +30,7 @@ export function createMachine({ node, renderUserData, options }: MachineArgs<Ec2
       subnetId,
       vpcSecurityGroupIds: securityGroupIds,
       disableApiTermination: options.protect,
+      rootBlockDevice: { encrypted: true },
       metadataOptions: { httpTokens: 'required', httpPutResponseHopLimit: 1 },
       userData: renderUserData(),
       tags: { Name: node.hostname }

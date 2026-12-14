@@ -20,11 +20,21 @@ export type Ovh = {
 
 type VmCatalog = {
   imageId: pulumi.Output<string>;
+  securityGroups: Map<string, ovh.CloudSecurityGroup>;
   flavors: ReturnType<typeof ovh.getCloudInstanceFlavorsOutput>['flavors'];
 };
 
 const VM_IMAGE = 'Ubuntu 24.04';
 const VM_PRIVATE_INTERFACE = 'ens4';
+const METAL_PRIVATE_INTERFACE = 'vrack';
+const TAILSCALE_RULES = ['IPV4', 'IPV6'].map((ethernetType) => ({
+  direction: 'INGRESS',
+  ethernetType,
+  protocol: 'UDP',
+  portRangeMin: 41641,
+  portRangeMax: 41641,
+  remoteIpPrefix: ethernetType === 'IPV4' ? '0.0.0.0/0' : '::/0'
+}));
 // NOTE: keyed by the active monitor so cached catalogs never leak across deployments or tests
 const vmCatalogs = new WeakMap<object, Map<string, VmCatalog>>();
 
@@ -43,9 +53,6 @@ export function metal({ serviceName }: { serviceName: string }): OvhMachine {
 }
 
 export function vrack({ cidr, vlan, region }: Omit<OvhVrack, 'provider'>): OvhVrack {
-  if (!/^\d+\.\d+\.0\.0\/16$/.test(cidr)) {
-    throw new Error(`vRack cidr ${cidr} must be a /16 like 10.0.0.0/16`);
-  }
   return { provider: 'ovh', cidr, vlan, region };
 }
 
@@ -71,8 +78,17 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
     allocationPools: [{ start: `${ipPrefix}.0.2`, end: `${ipPrefix}.0.254` }]
   });
 
+  let vrackId: pulumi.Output<string> | undefined;
   return {
+    get vrackId() {
+      vrackId ??= ovh.cloudproject.getVRackOutput({ serviceName }).apply(({ id }) => {
+        if (!id) throw new Error(`No vRack linked to OVHcloud project ${serviceName}`);
+        return id;
+      });
+      return vrackId;
+    },
     region,
+    cidr,
     vlan: privateNetwork.vlanId,
     networkId: privateNetwork.id,
     subnetId: subnet.id
@@ -93,6 +109,7 @@ function getVmCatalog({
   if (cached) return cached;
 
   const catalog = {
+    securityGroups: new Map<string, ovh.CloudSecurityGroup>(),
     imageId: ovh.getCloudInstanceImagesOutput({ serviceName, region }).images.apply((images) => {
       const image = images.find(({ name }) => name === VM_IMAGE);
       if (!image) throw new Error(`No ${VM_IMAGE} image in ${region}`);
@@ -115,10 +132,9 @@ export function createMachine({ node, network, renderUserData, options }: Machin
     // TODO: order servers through Pulumi once https://github.com/ovh/pulumi-ovh/issues/425 is fixed
     const { physicalId: serviceName } = node.machine;
     // NOTE: the provider hardcodes a 60-minute install wait and ignores custom timeouts
-    const timeoutSeconds = 60 * 60;
+    const installTimeoutSeconds = 60 * 60;
     let userData;
     if (network) {
-      const vrackId = new pulumi.Config().require('OvhVrackId');
       const vrackInterface = ovh.getServerOutput({ serviceName }).vnis.apply((interfaces) => {
         const vrackInterfaces = interfaces.filter(
           ({ enabled, mode }) => enabled && mode === 'vrack'
@@ -130,28 +146,32 @@ export function createMachine({ node, network, renderUserData, options }: Machin
       });
       const attachment = new ovh.vrack.DedicatedServerInterface(
         `${node.name}-vrack`,
-        { serviceName: vrackId, interfaceId: vrackInterface.uuid },
+        { serviceName: network.vrackId, interfaceId: vrackInterface.uuid },
         {
           protect: options.protect,
+          retainOnDelete: options.retainOnDelete,
           hooks: { beforeCreate: options.hooks?.beforeCreate },
-          dependsOn: options.dependsOn,
-          replaceOnChanges: ['interfaceId']
+          dependsOn: options.dependsOn
         }
       );
 
       userData = renderUserData({
-        privateInterface: 'vrack',
+        privateInterface: METAL_PRIVATE_INTERFACE,
         netplan: {
           ethernets: { private: { match: { macaddress: vrackInterface.nics[0] } } },
           vlans: {
-            vrack: { id: network.vlan, link: 'private', addresses: [`${node.privateIp}/16`] }
+            [METAL_PRIVATE_INTERFACE]: {
+              id: network.vlan,
+              link: 'private',
+              addresses: [`${node.privateIp}/16`]
+            }
           }
         },
         dependsOn: attachment,
-        timeoutSeconds
+        installTimeoutSeconds
       });
     } else {
-      userData = renderUserData({ timeoutSeconds });
+      userData = renderUserData({ installTimeoutSeconds });
     }
 
     new ovh.dedicated.ServerReinstallTask(
@@ -170,7 +190,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
           configDriveUserData: userData.apply((data) => Buffer.from(data).toString('base64'))
         }
       },
-      { ...options, ignoreChanges: ['os', 'customizations'], replaceOnChanges: ['serviceName'] }
+      { ...options, ignoreChanges: ['os', 'customizations'] }
     );
     return;
   }
@@ -181,12 +201,32 @@ export function createMachine({ node, network, renderUserData, options }: Machin
   if (!region) throw new Error(`${node.name} needs a region on the tailnet`);
 
   const serviceName = new pulumi.Config().require('OvhCloudProjectId');
-  const { imageId, flavors } = getVmCatalog({ serviceName, region });
+  const { imageId, flavors, securityGroups } = getVmCatalog({ serviceName, region });
   const flavorId = flavors.apply((flavors) => {
     const regionFlavor = flavors.find(({ name }) => name === flavor);
     if (!regionFlavor) throw new Error(`No ${flavor} flavor in ${region}`);
     return regionFlavor.id;
   });
+
+  const [cluster] = node.name.split('-');
+  let securityGroup = securityGroups.get(cluster);
+  if (!securityGroup) {
+    securityGroup = new ovh.CloudSecurityGroup(
+      `${cluster}-${region.toLowerCase()}-security-group`,
+      {
+        serviceName,
+        region,
+        name: `k3s-${cluster}`,
+        rules: network
+          ? [
+              ...TAILSCALE_RULES,
+              { direction: 'INGRESS', ethernetType: 'IPV4', remoteIpPrefix: network.cidr }
+            ]
+          : TAILSCALE_RULES
+      }
+    );
+    securityGroups.set(cluster, securityGroup);
+  }
 
   const userData = network
     ? renderUserData({
@@ -210,6 +250,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
       name: node.hostname,
       flavorId,
       imageId,
+      securityGroupIds: [securityGroup.id],
       networks: [
         { autoAssignPublicIp: true },
         ...(network

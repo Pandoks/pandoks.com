@@ -19,7 +19,7 @@ const TAILNET_UNIT_CONFIG = Buffer.from(
 
 type InstallOptions = {
   dependsOn?: pulumi.Resource;
-  timeoutSeconds?: number;
+  installTimeoutSeconds?: number;
 };
 
 type TailnetInstall = InstallOptions & { privateInterface?: never; netplan?: never };
@@ -128,12 +128,14 @@ export function createClusters<P extends Hardware>({
       const server = node.role === 'control-plane';
       const options = {
         protect: !node.retiring,
+        retainOnDelete: !node.retiring,
         hooks: node.retiring ? { beforeCreate: retirementHooks.beforeCreate } : undefined
       };
       const provider: P['machine']['provider'] = node.machine.provider;
       const { physicalId } = node.machine;
       const assignmentOptions = {
         protect: false,
+        retainOnDelete: false,
         hooks: { ...assignmentHooks, ...options.hooks }
       };
       const assignments = [
@@ -157,7 +159,7 @@ export function createClusters<P extends Hardware>({
           `${node.name}-tailnet-key`,
           {
             reusable: false,
-            expiry: 30 * 60 + (install.timeoutSeconds ?? 0),
+            expiry: 30 * 60 + (install.installTimeoutSeconds ?? 0),
             preauthorized: true,
             tags: [`tag:${provider}`, `tag:${stage}`, `tag:${node.role}`]
           },

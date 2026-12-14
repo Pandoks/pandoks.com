@@ -45,7 +45,8 @@
     "svelte-eslint-parser": "1.10.1",
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.1",
-    "wrangler": "4.161.0"
+    "wrangler": "4.161.0",
+    "yaml": "2.9.1"
   },
   "dependencies": {
     "@ovhcloud/pulumi-ovh": "2.22.0",
