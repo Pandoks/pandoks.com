@@ -10,16 +10,17 @@ scripts—no Bash-specific features are required.
 ./scripts/cluster/main.sh <command> [subcommand] [options]
 ```
 
-Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, or `deploy` to view
-detailed options. Package scripts in `package.json` are wired directly to
+Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, `deploy`, or `sandbox` to
+view detailed options. Package scripts in `package.json` are wired directly to
 `./scripts/cluster/main.sh`, so you can invoke everything via `pnpm` as well.
 
 ## Top-Level Commands
 
-| Command  | Description                                       |
-| -------- | ------------------------------------------------- |
-| `k3d`    | Manage the local k3d cluster and dependencies.    |
-| `deploy` | Deploy environment overlay (local, dev, or prod). |
+| Command   | Description                                       |
+| --------- | ------------------------------------------------- |
+| `k3d`     | Manage the local k3d cluster and dependencies.    |
+| `deploy`  | Deploy environment overlay (local, dev, or prod). |
+| `sandbox` | Manage isolated gVisor sandboxes (local or dev).  |
 
 ## k3d Subcommands
 
@@ -77,7 +78,42 @@ The `deploy` command renders templates with these substitutions before applying:
 | `${<Output>}`           | Any Pulumi stack output by name.             |
 | `${<Secret> \| base64}` | Base64 encode a secret value.                |
 
+## sandbox
+
+`sandbox` creates, executes commands in, lists, and deletes isolated gVisor sandboxes via
+`SandboxClaim`s in the `sandbox` namespace. It refuses `prod`.
+
+```sh
+./scripts/cluster/main.sh sandbox <local|dev> <subcommand> [options] [args...]
+```
+
+| Subcommand | Description                                                                                                                       |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `create`   | Claim a sandbox from the warm pool, wait until Ready, and print only its name to stdout.                                          |
+| `exec`     | Run a command in a sandbox and return its exit code.                                                                              |
+| `run`      | Run a command or shell in a new sandbox and delete it on exit. Return the command’s exit code, or `1` if cleanup fails after `0`. |
+| `list`     | Print active claims (`NAME`, `READY`, `CREATED`, `EXPIRES`).                                                                      |
+| `delete`   | Delete a claim and wait until its backing pod is gone.                                                                            |
+
+| Option  | Subcommands     | Description                                                                              |
+| ------- | --------------- | ---------------------------------------------------------------------------------------- |
+| `--ttl` | `create`, `run` | Lifetime from claim creation (`<N><s\|m\|h>`, default `1h`). Expiry deletes the sandbox. |
+
+`exec` and `run` always forward stdin. They allocate a TTY only when stdin and stdout are both
+terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal and
+open `/bin/bash`.
+
+An interrupt within about 1 ms of a step finishing can leave a waiting `kubectl` or a sandbox that
+is deleted when its `--ttl` expires. A signal to `exec` stops the local `kubectl`; the command
+inside the sandbox keeps running until the sandbox is deleted.
+
 ## Examples
+
+### One-Shot Sandbox
+
+```sh
+./scripts/cluster/main.sh sandbox local run --ttl 15m -- sh -c 'uname -a && git clone --depth 1 https://github.com/octocat/Hello-World.git /workspace/hello && ls /workspace/hello'
+```
 
 ### Local k3d Cluster
 

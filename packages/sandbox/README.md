@@ -2,7 +2,8 @@
 
 First-party container images, gateway, and e2e suite for coding-agent sandboxes running under gVisor
 (`runsc`). `pnpm` is a Corepack shim that needs registry egress on first use to fetch the version
-named in the repository's `packageManager` field.
+named in the repository's `packageManager` field. Manage sandboxes with
+[`pnpm cluster sandbox`](../../scripts/cluster/README.md#sandbox).
 
 ```sh
 pnpm --filter @pandoks.com/sandbox local:build

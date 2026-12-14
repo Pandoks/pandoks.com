@@ -11,6 +11,9 @@ usage() {
   printf "  %bdeploy%b          Deploy environment overlay to cluster\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Usage: deploy <local|dev|prod> [--bootstrap] [--dry-run]\n\n" >&2
 
+  printf "  %bsandbox%b         Manage isolated gVisor agent sandboxes\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Usage: sandbox <local|dev> <create|exec|run|list|delete>\n\n" >&2
+
   printf "Run '%s <command> --help' for more information on a command.\n\n" "$0" >&2
 
   exit "${1:-0}"
@@ -123,6 +126,51 @@ usage_deploy() {
   printf "  %s deploy dev --dry-run\n" "$0" >&2
   printf "  %s deploy prod\n" "$0" >&2
   printf "  %s deploy prod --kubeconfig ~/.kube/prod-config\n\n" "$0" >&2
+
+  exit "${1:-0}"
+}
+
+usage_sandbox() {
+  printf "%bUsage:%b %s sandbox <local|dev> <subcommand> [options] [args...]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
+  printf "Manage isolated gVisor sandboxes (local and dev only; prod is refused).\n\n" >&2
+
+  printf "%bEnvironments:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %blocal%b           Local k3d cluster (context: k3d-local-cluster)\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bdev%b             Dev cluster via Tailscale (context: dev-cluster.tailb2c81d.ts.net)\n\n" "${GREEN}" "${NORMAL}" >&2
+
+  printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %bcreate%b [--ttl <dur>]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Create a SandboxClaim against the warm pool, wait until Ready,\n" >&2
+  printf "      and print its name to stdout.\n\n" >&2
+
+  printf "  %bexec%b <name> [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Run a command inside a sandbox and return its exit code.\n\n" >&2
+
+  printf "  %brun%b [--ttl <dur>] [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Create a sandbox, run a command or shell, and delete it on exit.\n" >&2
+  printf "      Return the command's exit code, or 1 if cleanup fails after 0.\n\n" >&2
+
+  printf "  exec and run always forward stdin. They allocate a TTY only when both\n" >&2
+  printf "  stdin and stdout are terminals. With no command, both require a TTY and\n" >&2
+  printf "  open /bin/bash.\n\n" >&2
+
+  printf "  %blist%b\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      List active sandbox claims (name, ready state, created, expiry).\n\n" >&2
+
+  printf "  %bdelete%b <name>\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Delete a sandbox claim and wait until its backing pod is gone.\n\n" >&2
+
+  printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %b--ttl%b <dur>\n" "${YELLOW}" "${NORMAL}" >&2
+  printf "      Lifetime from claim creation (<N><s|m|h>, default: 1h).\n" >&2
+  printf "      Expiry deletes the sandbox.\n\n" >&2
+
+  printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %s sandbox local run -- uname -a\n" "$0" >&2
+  printf "  %s sandbox local create --ttl 30m\n" "$0" >&2
+  printf "  %s sandbox local exec <name> -- ls -la /workspace\n" "$0" >&2
+  printf "  %s sandbox local list\n" "$0" >&2
+  printf "  %s sandbox local delete <name>\n\n" "$0" >&2
 
   exit "${1:-0}"
 }
