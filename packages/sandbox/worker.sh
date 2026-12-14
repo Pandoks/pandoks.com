@@ -18,7 +18,7 @@ gateway_curl() {
   [ -n "${gateway_curl_token}" ] || die 'empty gateway token'
 
   curl -fsS --noproxy '*' --proto =http --connect-timeout 5 \
-    --retry 5 --retry-delay 1 --retry-max-time 15 --retry-connrefused \
+    --retry 5 --retry-connrefused --retry-max-time 30 \
     -H @/dev/fd/3 "$@" 3<< EOF
 Authorization: Bearer ${gateway_curl_token}
 EOF

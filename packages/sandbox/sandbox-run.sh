@@ -62,7 +62,7 @@ api() {
   api_method="$1"
   api_path="$2"
   shift 2
-  [ "${api_method}" != DELETE ] || set -- "$@" --retry 3 --retry-connrefused --retry-max-time 10
+  [ "${api_method}" != DELETE ] || set -- "$@" --retry 5 --retry-connrefused --retry-max-time 30
   api_token=$(cat "${TOKEN_FILE}") || exit 1
   [ -n "${api_token}" ] || die 'empty gateway token'
   exec curl -sS --noproxy '*' --proto =http --connect-timeout 5 -X "${api_method}" \
@@ -74,7 +74,7 @@ EOF
 request() (
   [ "$1" = POST ] || set -- "$@" --max-time 30
   [ "$1" != GET ] \
-    || set -- "$@" --retry 5 --retry-delay 1 --retry-max-time 15 --retry-connrefused
+    || set -- "$@" --retry 5 --retry-connrefused --retry-max-time 30
   request_tmp=$(mktemp)
   trap 'rm -f "${request_tmp}"' EXIT
   if (api "$@" --fail-with-body -o "${request_tmp}"); then
@@ -112,7 +112,7 @@ fetch_output() {
   set -- --fail
   if [ -n "${OUTPUT_FILE}" ]; then
     OUTPUT_TMP=$(mktemp "${OUTPUT_FILE%/*}/.sandbox-run.XXXXXX")
-    set -- "$@" -o "${OUTPUT_TMP}" --retry 5 --retry-delay 1 --retry-max-time 15 --retry-connrefused
+    set -- "$@" -o "${OUTPUT_TMP}" --retry 5 --retry-connrefused --retry-max-time 30
   fi
   api GET "/v1/runs/${fetch_output_run}/output" "$@" &
   CHILD_PID=$!
