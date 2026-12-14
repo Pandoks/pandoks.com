@@ -97,39 +97,54 @@ AWS_PROFILE=pandoks-production pulumi config set --stack production OvhCloudProj
 Pulumi protects each node, so removing its number or replacing its machine fails the deploy.
 Removing a node takes two deploys, the same in every stage:
 
-1. Add its number to the cluster's `retiring` and deploy, changing nothing else on the node or its
-   network. The node loses protection and gains delete hooks. Never edit a node on this deploy or
-   while it is retiring: a replacement either skips the drain (hooks come from the prior deploy) or
-   triggers the hooks against the replacement's `Node` and Tailscale device.
+1. Add its number to the cluster's `retiring` list (e.g. `retiring: [21]`) and deploy, changing
+   nothing else on the node or its network. The node and its Tailscale key lose protection and the
+   machine gains delete hooks. Never edit a node on this deploy or while it is retiring because a
+   replacement either skips the drain (hooks come from the prior deploy) or triggers the hooks
+   against the replacement's `Node` and Tailscale device.
 2. Remove the number from its `nodes` row and from `retiring`, and deploy. Through the cluster's API
    proxy, Pulumi drains the node, waiting up to 15 minutes on PodDisruptionBudgets, and deletes its
    `Node`, which makes k3s remove its etcd member. Then it deletes the machine, with any data on its
    local volumes, and its Tailscale device.
 
-The second deploy needs `kubectl` and a tailnet identity that may drain nodes: a cluster admin for
-`pulumi up --stack dev`, and in production the deploy job, which joins as `tag:ci-production` and
-gets the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A failed drain or an unreachable
-API stops the deploy with the machine untouched. If draining moves the Tailscale operator and breaks
-the hook's connection, deploy again once it is back. If Tailscale device removal fails, the machine
-is already gone; delete the devices in the Tailscale admin console and deploy again to remove the
-remaining key.
+The second deploy needs `kubectl` and a tailnet identity that may drain nodes, meaning a cluster
+admin for `pulumi up --stack dev` or the production `main` deploy job as `tag:ci-production` with
+the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A failed drain or an unreachable API
+stops the deploy before `Node` and machine deletion with the machine untouched, though a failed
+drain leaves the node cordoned. If the Kubernetes `Node` is still present and you want to abandon
+retirement, restore the node's `nodes` entry, remove its number from `retiring`, and deploy to
+restore protection. On `dev` or local, once the node is healthy and safe for workloads, uncordon it
+on the intended context and confirm `spec.unschedulable` is cleared because `kubectl uncordon` can
+exit `0` on failure (production changes go through `main` only, with no manual writes). If draining
+moves the Tailscale operator and breaks the hook's connection, deploy again once it is back. If
+`afterDelete` Tailscale device removal fails, the Kubernetes `Node` and VM are already gone, so
+finish removal rather than rolling back by deleting the devices in the Tailscale admin console and
+deploying again to remove the remaining key.
 
 - **Control-plane nodes:** change one per deploy, adding a replacement before retiring the old
   server so etcd keeps quorum.
 - **A dead node:** retire it normally; a `NotReady` node skips drain and deletes its `Node`
   (removing its etcd member) while etcd still has quorum.
-- **A whole cluster or stage:** retire every node, then clear `nodes`, `retiring`, and `initialize`
-  and deploy normally both times (never `pulumi destroy`: it still sees the configured servers, and
-  the last server cannot leave its own etcd cluster). Empty a cluster this way before replacing its
-  only server with a new initializer. With no servers left in a cluster, hooks skip its API and
-  remove `<stage>-<cluster>`; when no cluster in the stage has a server, they also remove devices
-  tagged both `tag:k8s` and `tag:<stage>` (such as Grafana and ArgoCD).
-- **After quorum loss:** the API is down so drain cannot run. Reset etcd to one member on a
-  surviving server with `k3s server --cluster-reset` ([k3s docs](https://docs.k3s.io/cli/server)),
-  then retire the dead servers.
+- **A whole cluster or stage:** add every node to `retiring` on deploy 1, then clear `nodes`,
+  `retiring`, and `initialize` on deploy 2, deploying normally both times. Never run
+  `pulumi destroy` for this because it still sees the configured servers and the last server cannot
+  leave its own etcd cluster. Empty a cluster this way before replacing its only server with a new
+  initializer. With no servers left in a cluster, hooks skip its API and remove `<stage>-<cluster>`.
+  When no cluster in the stage has a server, they also remove devices tagged both `tag:k8s` and
+  `tag:<stage>` (such as Grafana and ArgoCD).
+- **After quorum loss:** the API is down so drain cannot run. On a surviving server, stop `k3s` (and
+  stop any other surviving nodes first), run `k3s server --cluster-reset` with the server flags from
+  `k3s.service` (`--node-ip`, `--advertise-address`, `--tls-san`, plus the S3 flags and
+  `k3s.service.env` token if restoring a snapshot) because `infra/vps/cloud-config.yaml` writes them
+  to the systemd unit rather than `/etc/rancher/k3s/config.yaml`, then start `k3s` normally without
+  `--cluster-reset` ([k3s etcd-snapshot docs](https://docs.k3s.io/cli/etcd-snapshot)). Clear
+  `/var/lib/rancher/k3s/server/db/` on any other surviving server before starting it, then retire
+  the dead servers once the API returns. In production, treat host recovery as a manual exception
+  that the owner approves and runs directly.
 
 Nodes accept nothing new on their public interface except Tailscale's UDP port and ICMPv6, NodePorts
-included, so the API is reachable only through the Tailscale operator:
+included. The API stays reachable on the private network and the tailnet, and the Tailscale operator
+(`<stage>-cluster`) is the supported login path.
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)

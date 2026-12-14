@@ -18,15 +18,20 @@ export type Ovh = {
 
 const VM_IMAGE = 'Ubuntu 24.04';
 const VM_PRIVATE_INTERFACE = 'ens4';
+const TAILSCALE_RULES = ['IPV4', 'IPV6'].map((ethernetType) => ({
+  direction: 'INGRESS',
+  ethernetType,
+  protocol: 'UDP',
+  portRangeMin: 41641,
+  portRangeMax: 41641,
+  remoteIpPrefix: ethernetType === 'IPV4' ? '0.0.0.0/0' : '::/0'
+}));
 
 export function vm({ flavor }: { flavor: string }): OvhMachine {
   return { provider: 'ovh', flavor };
 }
 
 export function vrack({ cidr, vlan, region }: Omit<OvhVrack, 'provider'>): OvhVrack {
-  if (!/^\d+\.\d+\.0\.0\/16$/.test(cidr)) {
-    throw new Error(`vRack cidr ${cidr} must be a /16 like 10.0.0.0/16`);
-  }
   return { provider: 'ovh', cidr, vlan, region };
 }
 
@@ -52,6 +57,16 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
     allocationPools: [{ start: `${ipPrefix}.0.2`, end: `${ipPrefix}.0.254` }]
   });
 
+  const securityGroup = new ovh.CloudSecurityGroup(`${resourceName}-security-group`, {
+    serviceName,
+    region,
+    name: `k3s-${name}`,
+    rules: [
+      ...TAILSCALE_RULES,
+      { direction: 'INGRESS', ethernetType: 'IPV4', remoteIpPrefix: cidr }
+    ]
+  });
+
   const imageId = ovh
     .getCloudInstanceImagesOutput({ serviceName, region })
     .images.apply((images) => {
@@ -65,6 +80,7 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
     region,
     networkId: privateNetwork.id,
     subnetId: subnet.id,
+    securityGroupId: securityGroup.id,
     imageId,
     flavors: ovh.getCloudInstanceFlavorsOutput({ serviceName, region }).flavors
   };
@@ -87,6 +103,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
       name: node.hostname,
       flavorId,
       imageId,
+      securityGroupIds: [network.securityGroupId],
       networks: [{ autoAssignPublicIp: true }, { networkId, subnetId, ip: node.privateIp }],
       // NOTE: OVHcloud takes user data base64-encoded
       userData: renderUserData({
