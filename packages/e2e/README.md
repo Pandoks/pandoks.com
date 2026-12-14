@@ -37,7 +37,8 @@ mise exec -- go tool ginkgo -p ./packages/valkey/e2e -- \
 mise exec -- go tool ginkgo -p ./packages/sandbox/e2e -- \
   --sandbox-image=local-registry:5000/sandbox:latest \
   --sandbox-gateway-image=local-registry:5000/sandbox-gateway:latest \
-  --sandbox-blender-image=local-registry:5000/sandbox-blender:latest
+  --sandbox-blender-image=local-registry:5000/sandbox-blender:latest \
+  --sandbox-firefox-image=local-registry:5000/sandbox-firefox:latest
 ```
 
 Each run reads the chart or overlay from the checkout. Omitted image flags default to main's images

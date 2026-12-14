@@ -186,15 +186,19 @@ usage_sandbox() {
   printf "      Request read-only GitHub access (repeatable, name without owner, dev only)\n\n" >&2
   printf "  %b--tool%b <name>\n" "${YELLOW}" "${NORMAL}" >&2
   printf "      Grant async worker tool access (repeatable, lowercase DNS label,\n" >&2
-  printf "      not 'run'; sets sandbox.pandoks.com/tools; gateway enables tools)\n\n" >&2
+  printf "      not 'run', sets sandbox.pandoks.com/tools). Enabled tools are\n" >&2
+  printf "      blender, blender-gpu, and firefox. Inside the sandbox, use\n" >&2
+  printf "      sandbox-run --detach blender-gpu scene.blend to queue a GPU render.\n\n" >&2
 
   printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %s sandbox local run -- uname -a\n" "$0" >&2
   printf "  %s sandbox local tool blender <scene.blend >frame.png\n" "$0" >&2
+  printf "  %s sandbox local tool firefox <script.cjs >page.png\n" "$0" >&2
   printf "  %s sandbox local run --detach --ttl 10m -- uname -a\n" "$0" >&2
   printf "  %s sandbox local status <name>\n" "$0" >&2
   printf "  %s sandbox local logs <name> --follow\n" "$0" >&2
-  printf "  %s sandbox local create --ttl 30m --tool blender\n" "$0" >&2
+  printf "  %s sandbox local create --ttl 30m --tool blender --tool firefox\n" "$0" >&2
+  printf "  %s sandbox local create --ttl 30m --tool blender-gpu\n" "$0" >&2
   printf "  %s sandbox local exec <name> -- ls -la /workspace\n" "$0" >&2
   printf "  %s sandbox local list\n" "$0" >&2
   printf "  %s sandbox local delete <name>\n\n" "$0" >&2

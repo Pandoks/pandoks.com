@@ -64,6 +64,32 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: allow-sandbox-firefox-to-gateway
+  namespace: sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-worker
+      app.kubernetes.io/component: firefox
+      app.kubernetes.io/part-of: sandbox
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sandbox-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sandbox-gateway
+              app.kubernetes.io/part-of: sandbox
+      ports:
+        - protocol: TCP
+          port: 3128
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: sandbox-gateway
   namespace: sandbox-system
 spec:
@@ -99,6 +125,18 @@ spec:
       ports:
         - protocol: TCP
           port: 8081
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sandbox
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sandbox-worker
+              app.kubernetes.io/component: firefox
+              app.kubernetes.io/part-of: sandbox
+      ports:
+        - protocol: TCP
+          port: 3128
   egress:
     - to:
         - namespaceSelector:

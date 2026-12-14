@@ -111,12 +111,17 @@ GitHub App installation. Git over HTTPS uses the [gateway](../../packages/sandbo
 automatically. Local records the names but has no GitHub App.
 
 `--tool` sets `sandbox.pandoks.com/tools` on the `SandboxClaim`; the gateway controls which tool
-names are enabled (currently `blender` CPU only). `tool <name>` runs
+names are enabled (`blender`, `blender-gpu`, and `firefox`). `tool <name>` runs
 `run --tool <name> -- sandbox-run <name>` with no TTY so stdin/stdout stay binary-clean and stderr
 stays separate; invoke `./scripts/cluster/main.sh` or `pnpm --silent cluster` when redirecting
 binary streams so `pnpm` does not write a header to stdout. Each tool run transfers one file up to
 256 MiB each way, allows one active or retained `run-*` child per live parent, and can be inspected
 directly from the host CLI with `status` (JSON) and `logs`.
+
+`blender-gpu` accepts one packed `.blend` file and requests `nvidia.com/gpu=1` on an `amd64`
+`role=sandbox` gVisor node with no CPU fallback (see
+[k3s/README.md](../../k3s/README.md#cloud-clusters) for GPU node prerequisites). `firefox` runs a
+CommonJS `playwright-core` script with allowlisted HTTPS egress through `sandbox-gateway:3128`.
 
 `exec` and attached `run` always forward stdin. They allocate a TTY only when stdin and stdout are
 both terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal
@@ -145,17 +150,19 @@ claim=$(./scripts/cluster/main.sh sandbox local run --detach --ttl 10m -- sh -c 
 ./scripts/cluster/main.sh sandbox local delete "${claim}"
 ```
 
-### Tool Workers (Blender CPU)
+### Tool Workers
 
 Use `./scripts/cluster/main.sh` or `pnpm --silent cluster` for clean binary input/output. See
-[packages/sandbox/README.md](../../packages/sandbox/README.md#tool-workers) for packed `.blend` and
-Python script inputs.
+[packages/sandbox/README.md](../../packages/sandbox/README.md#tool-workers) for Blender CPU/GPU
+inputs and Playwright Firefox scripts, and [k3s/README.md](../../k3s/README.md#cloud-clusters) for
+GPU node prerequisites.
 
 ```sh
-# Direct one-shot render (binary stdin/stdout)
+# Direct one-shot runs (binary stdin/stdout)
 pnpm --silent cluster sandbox local tool blender <scene.blend >frame.png
+pnpm --silent cluster sandbox local tool firefox <script.cjs >page.png
 
-# Detached worker run inside a named live parent (max 256 MiB each way, 1 child per parent)
+# Detached Blender CPU run inside a named live parent (max 256 MiB each way, 1 child per parent)
 parent=$(pnpm --silent cluster sandbox local create --ttl 30m --tool blender)
 run=$(pnpm --silent cluster sandbox local exec "${parent}" -- sandbox-run --detach blender <scene.blend)
 pnpm --silent cluster sandbox local exec "${parent}" -- sandbox-run status "${run}"
@@ -165,13 +172,27 @@ pnpm --silent cluster sandbox local exec "${parent}" -- sandbox-run output "${ru
 pnpm --silent cluster sandbox local exec "${parent}" -- sandbox-run delete "${run}"
 pnpm --silent cluster sandbox local delete "${parent}"
 
-# Agent workflow using /workspace paths (requires dev LLM proxy or isolated local proxy; default local returns 503)
-parent=$(pnpm --silent cluster sandbox local create --tool blender)
-pnpm --silent cluster sandbox local exec "${parent}" -- sh -c 'cat >/workspace/scene.py' <scene.py
-pnpm --silent cluster sandbox local exec "${parent}" -- claude -p --tools Bash --allowedTools 'Bash(sandbox-run:*)' \
-  'Run sandbox-run blender scene.py render.png'
-pnpm --silent cluster sandbox local exec "${parent}" -- cat /workspace/render.png >render.png
-pnpm --silent cluster sandbox local delete "${parent}"
+# Detached Blender GPU run (stays Pending without a compatible GPU node)
+gpu_parent=$(pnpm --silent cluster sandbox local create --ttl 15m --tool blender-gpu)
+pnpm --silent cluster sandbox local exec "${gpu_parent}" -- sh -c 'cat >/workspace/scene.blend' <scene.blend
+gpu_run=$(pnpm --silent cluster sandbox local exec "${gpu_parent}" -- sandbox-run --detach blender-gpu scene.blend)
+pnpm --silent cluster sandbox local exec "${gpu_parent}" -- sandbox-run status "${gpu_run}"
+if pnpm --silent cluster sandbox local status "${gpu_run}" | jq -e '.phase == "Succeeded"'; then
+  pnpm --silent cluster sandbox local exec "${gpu_parent}" -- sandbox-run output "${gpu_run}" >gpu.png &&
+    pnpm --silent cluster sandbox local delete "${gpu_parent}"
+fi
+# To cancel a pending run, delete the parent
+# pnpm --silent cluster sandbox local delete "${gpu_parent}"
+
+# Agent workflow using /workspace paths (requires dev LLM proxy upstream, default local leaves it unset and returns 503)
+parent=$(pnpm --silent cluster sandbox dev create --tool blender --tool firefox)
+pnpm --silent cluster sandbox dev exec "${parent}" -- sh -c 'cat >/workspace/scene.py' <scene.py
+pnpm --silent cluster sandbox dev exec "${parent}" -- sh -c 'cat >/workspace/page.cjs' <page.cjs
+pnpm --silent cluster sandbox dev exec "${parent}" -- claude -p --tools Bash --allowedTools 'Bash(sandbox-run:*)' \
+  'Run sandbox-run blender scene.py render.png and sandbox-run firefox page.cjs page.png'
+pnpm --silent cluster sandbox dev exec "${parent}" -- cat /workspace/render.png >render.png
+pnpm --silent cluster sandbox dev exec "${parent}" -- cat /workspace/page.png >page.png
+pnpm --silent cluster sandbox dev delete "${parent}"
 ```
 
 ### Local k3d Cluster

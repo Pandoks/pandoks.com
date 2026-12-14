@@ -51,6 +51,7 @@ jobs:
           - sandbox
           - sandbox-gateway
           - sandbox-blender
+          - sandbox-firefox
     steps:
       - name: Delete GHCR versions for deleted branch
         shell: bash
