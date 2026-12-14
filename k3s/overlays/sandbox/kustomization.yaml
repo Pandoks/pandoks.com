@@ -11,3 +11,5 @@ resources:
   - warm-pool.yaml
   - run
   - blender
+  - blender-gpu
+  - firefox

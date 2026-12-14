@@ -43,6 +43,7 @@ jobs:
           - sandbox
           - sandbox-gateway
           - sandbox-blender
+          - sandbox-firefox
           - charts/postgres
           - charts/valkey
           - charts/clickhouse

@@ -1,9 +1,10 @@
 # Sandbox
 
-First-party container images (`sandbox`, `sandbox-gateway`, `sandbox-blender`), gateway, and e2e
-suite for coding-agent sandboxes running under gVisor (`runsc`). `pnpm` is a Corepack shim that
-needs registry egress on first use to fetch the version named in the repository's `packageManager`
-field. Manage sandboxes with [`pnpm cluster sandbox`](../../scripts/cluster/README.md#sandbox).
+First-party container images (`sandbox`, `sandbox-gateway`, `sandbox-blender`, `sandbox-firefox`),
+gateway, and e2e suite for coding-agent sandboxes running under gVisor (`runsc`). `pnpm` is a
+Corepack shim that needs registry egress on first use to fetch the version named in the repository's
+`packageManager` field. Manage sandboxes with
+[`pnpm cluster sandbox`](../../scripts/cluster/README.md#sandbox).
 
 ```sh
 pnpm --filter @pandoks.com/sandbox local:build
@@ -38,7 +39,7 @@ pnpm --filter @pandoks.com/sandbox test
   `GH_TOKEN="$(sandbox-github-token)" gh repo view OWNER/REPO`.
 - **Tool runs (`:8080` agent API, `:8081` worker API)**: top-level agent claims (`sandbox` or
   `sandbox-run`) whose `sandbox.pandoks.com/tools` annotation grants an enabled `--tool` name
-  (currently `blender` CPU only) can call `POST /v1/runs/{tool}`, `GET /v1/runs/{name}`,
+  (`blender`, `blender-gpu`, or `firefox`) can call `POST /v1/runs/{tool}`, `GET /v1/runs/{name}`,
   `GET /v1/runs/{name}/output` (only after `Succeeded` with `exitCode` 0), and
   `DELETE /v1/runs/{name}`. Workers authenticate on `:8081` for `GET /input` and single-write
   `PUT /output` (removing `input` once stored); every worker call re-verifies that the parent claim
@@ -48,15 +49,17 @@ pnpm --filter @pandoks.com/sandbox test
   `failedPodPolicy: Retain`, `restartPolicy: Never`), carry a non-controller `ownerReference` and
   `sandbox.pandoks.com/parent-uid` label for the parent, expire at
   `min(now + 1h, parent.shutdownTime)` with `ttlSecondsAfterFinished: 300`, and enforce
-  `activeDeadlineSeconds` (`2700` / 45m for Blender). Deleting or expiring the parent revokes worker
-  auth and garbage-collects the child claim; gateway GC removes orphaned `/data/run-*` directories
-  every minute. Operator `sandbox <env> status <run>` (JSON) and `logs <run>` inspect worker claims
-  directly.
+  `activeDeadlineSeconds` (`2700` / 45m for tool workers). Deleting or expiring the parent revokes
+  worker auth and garbage-collects the child claim; gateway GC removes orphaned `/data/run-*`
+  directories every minute. Operator `sandbox <env> status <run>` (JSON) and `logs <run>` inspect
+  worker claims directly.
 
-**Network and RBAC:** `sandbox-worker` pods can only connect to `sandbox-gateway:8081` (no `:3128`
-internet egress, no `:8080` LLM/GitHub/runs API, no DNS). Gateway RBAC grants `create` on
-`tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and `get,list,create,delete` on
-`sandboxclaims` in `sandbox`.
+**Network and RBAC:** `sandbox-worker` pods (`blender`, `blender-gpu`) can only connect to
+`sandbox-gateway:8081` (no `:3128` internet egress, no `:8080` LLM/GitHub/runs API, no DNS).
+`sandbox-firefox` pods also carry `app.kubernetes.io/component=firefox` and can reach allowlisted
+HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Gateway RBAC grants
+`create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
+`get,list,create,delete` on `sandboxclaims` in `sandbox`.
 
 All sandboxes share the gateway's 512 tunnel slots, 8 LLM request slots, and 8 concurrent run
 transfer slots, so if one sandbox holds all slots of a kind, others get `503` for those requests
@@ -108,4 +111,52 @@ scene.cycles.samples = 16
 scene.render.image_settings.file_format = "PNG"
 scene.render.filepath = os.environ["RUN_OUTPUT"]
 bpy.ops.render.render(write_still=True)
+```
+
+### Blender (GPU)
+
+`blender-gpu` targets `sandbox-blender-gpu` and runs `/usr/local/bin/sandbox-blender --gpu` in the
+`sandbox-blender` image. It accepts one packed `.blend` file (uncompressed `BLENDER`, zstd, or gzip
+magic) and rejects Python scripts, rendering frame 1 with
+`--factory-startup --disable-autoexec --threads 2` and `--cycles-device CUDA` to PNG at
+`RUN_OUTPUT`.
+
+The template requests `nvidia.com/gpu=1` on `kubernetes.io/arch=amd64` `role=sandbox` gVisor nodes
+with no CPU fallback. Without compatible hardware, runs stay `Pending` (`Unschedulable`) until
+deleted or expired. Grant `--tool blender-gpu` on the parent claim and use detached mode (for
+example `sandbox-run --detach blender-gpu scene.blend`) to inspect `status`, fetch `output` after
+`Succeeded`, or `delete` a `Pending` run. See [k3s/README.md](../../k3s/README.md#cloud-clusters)
+for GPU node prerequisites.
+
+### Firefox (Playwright)
+
+`firefox` targets `sandbox-firefox` and runs `node /workspace/input` under `sandbox-worker` with
+Node 24, `playwright-core` on `NODE_PATH`, and Playwright Firefox. Grant `--tool firefox` on the
+parent claim. Input scripts run as CommonJS using `require('playwright-core')`.
+
+`sandbox-firefox` sets `HTTPS_PROXY=http://10.43.0.50:3128` for allowlisted public HTTPS hosts
+through `sandbox-gateway:3128`. Unlisted hosts, direct connections, `:8080`, and DNS are blocked.
+Pass `proxy: { server: process.env.HTTPS_PROXY }` to `firefox.launch` and write the output file to
+`process.env.RUN_OUTPUT` with `type: 'png'` because `/workspace/output` has no file extension.
+
+```js
+const { firefox } = require('playwright-core');
+
+(async () => {
+  const browser = await firefox.launch({
+    proxy: { server: process.env.HTTPS_PROXY }
+  });
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    await page.setContent(
+      '<body style="margin:0;background:#0f172a;color:#e2e8f0"><h1>OK</h1></body>'
+    );
+    await page.screenshot({ path: process.env.RUN_OUTPUT, type: 'png' });
+  } finally {
+    await browser.close();
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
 ```

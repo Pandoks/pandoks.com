@@ -50,6 +50,10 @@ on:
         description: 'Image · sandbox-blender'
         type: boolean
         default: false
+      sandbox-firefox:
+        description: 'Image · sandbox-firefox'
+        type: boolean
+        default: false
       postgres-chart:
         description: 'Chart · postgres'
         type: boolean

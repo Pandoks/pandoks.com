@@ -1,0 +1,39 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../worker
+  - warm-pool.yaml
+patches:
+  - target:
+      group: extensions.agents.x-k8s.io
+      version: v1beta1
+      kind: SandboxTemplate
+      name: sandbox
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: sandbox-blender-gpu
+      - op: add
+        path: /spec/podTemplate/spec/nodeSelector
+        value:
+          kubernetes.io/arch: amd64
+      - op: add
+        path: /spec/podTemplate/spec/tolerations
+        value:
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+      - op: replace
+        path: /spec/podTemplate/spec/containers/0/image
+        value: ${ImageRegistry}/sandbox-blender:${ImageTag}
+      - op: add
+        path: /spec/podTemplate/spec/containers/0/args
+        value:
+          - /usr/local/bin/sandbox-blender
+          - --gpu
+      - op: add
+        path: /spec/podTemplate/spec/containers/0/resources/requests/nvidia.com~1gpu
+        value: '1'
+      - op: add
+        path: /spec/podTemplate/spec/containers/0/resources/limits/nvidia.com~1gpu
+        value: '1'

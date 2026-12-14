@@ -2,6 +2,14 @@
 
 set -eu
 
+device='CPU'
+if [ $# -eq 1 ] && [ "$1" = '--gpu' ]; then
+  device='CUDA'
+elif [ $# -ne 0 ]; then
+  printf 'sandbox-blender: usage: sandbox-blender [--gpu]\n' >&2
+  exit 2
+fi
+
 : "${RUN_INPUT:?Missing RUN_INPUT}"
 : "${RUN_OUTPUT:?Missing RUN_OUTPUT}"
 
@@ -17,10 +25,14 @@ case "${magic}" in
       "${RUN_INPUT}" \
       --engine CYCLES --render-format PNG --use-extension 0 \
       --render-output "${RUN_OUTPUT}-####" --render-frame 1 \
-      -- --cycles-device CPU
+      -- --cycles-device "${device}"
     mv "${RUN_OUTPUT}-0001" "${RUN_OUTPUT}"
     ;;
   *)
+    if [ "${device}" = 'CUDA' ]; then
+      printf 'sandbox-blender: --gpu only accepts .blend input\n' >&2
+      exit 1
+    fi
     blender --background --factory-startup --threads 2 \
       --python-exit-code 1 --python "${RUN_INPUT}" \
       -- --cycles-device CPU

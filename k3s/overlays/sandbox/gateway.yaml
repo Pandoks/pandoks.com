@@ -113,6 +113,8 @@ spec:
             - --allow-host=pypi.org
             - --allow-host=files.pythonhosted.org
             - --tool=blender
+            - --tool=blender-gpu
+            - --tool=firefox
           ports:
             - name: egress
               containerPort: 3128

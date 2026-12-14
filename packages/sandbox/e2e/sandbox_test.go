@@ -6,6 +6,7 @@ import (
 	"e2e"
 	"encoding/json"
 	"fmt"
+	"image"
 	"image/png"
 	"os/exec"
 	"slices"
@@ -215,12 +216,13 @@ func createToolParent(tool string, options ...string) string {
 	return parent
 }
 
-func expectPNG32(data string) {
+func expectPNG32(data string) image.Image {
 	GinkgoHelper()
-	image, err := png.Decode(bytes.NewReader([]byte(data)))
+	decoded, err := png.Decode(bytes.NewReader([]byte(data)))
 	Expect(err).NotTo(HaveOccurred(), "returned bytes did not decode as PNG (len=%d)", len(data))
-	Expect(image.Bounds().Dx()).To(Equal(32))
-	Expect(image.Bounds().Dy()).To(Equal(32))
+	Expect(decoded.Bounds().Dx()).To(Equal(32))
+	Expect(decoded.Bounds().Dy()).To(Equal(32))
+	return decoded
 }
 
 var _ = Describe("Sandbox", Label("sandbox"), Serial, func() {
@@ -1301,6 +1303,104 @@ print("WORKER_CHECKS_OK", flush=True)
 			waitForWorkerRemoval(child)
 
 			_, err = runCLI("", "local", "delete", claim)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("renders a JS-driven PNG via sandbox tool firefox within its network and env policy", func() {
+			claimsBefore, err := claimNames()
+			Expect(err).NotTo(HaveOccurred())
+
+			firefoxScript := fmt.Sprintf(`const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const { firefox } = require('playwright-core');
+
+assert.equal(process.env.RUN_INPUT, '/workspace/input');
+assert.equal(process.env.RUN_OUTPUT, '/workspace/output');
+assert.equal(process.env.HTTPS_PROXY, 'http://%s:3128');
+assert(!fs.existsSync('/var/run/secrets/kubernetes.io/serviceaccount/token'));
+assert.equal(Object.keys(process.env).find((key) => /^(ANTHROPIC_|OPENAI_|GITHUB_|GH_TOKEN$)/.test(key)), undefined);
+
+const curl = (...args) => spawnSync('curl', ['-sS', '-o', '/dev/null', ...args], { encoding: 'utf8' });
+const allowed = curl('--max-time', '15', '-w', '%%{http_connect}', '-I', 'https://github.com/');
+assert.equal(allowed.status, 0, allowed.stderr);
+assert.equal(allowed.stdout, '200');
+assert.equal(curl('--max-time', '15', '-w', '%%{http_connect}', '-I', 'https://example.com/').stdout, '403');
+for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
+  const res = curl('--noproxy', '*', '--connect-timeout', '2', '--max-time', '3', url);
+  assert([7, 28].includes(res.status), url + ': exit ' + res.status + ' ' + res.stderr);
+}
+
+(async () => {
+  const browser = await firefox.launch({ proxy: { server: process.env.HTTPS_PROXY } });
+  try {
+    const page = await browser.newPage({ viewport: { width: 32, height: 32 } });
+    await page.setContent('<body style="margin:0;width:32px;height:32px;background:#f00"><script>document.body.style.background="#0f0"</script></body>');
+    await page.screenshot({ path: process.env.RUN_OUTPUT, type: 'png' });
+  } finally {
+    await browser.close();
+  }
+})();
+`, gatewayClusterIP, gatewayClusterIP)
+
+			pngOutput, err := runCLI(firefoxScript, "local", "tool", "firefox")
+			Expect(err).NotTo(HaveOccurred())
+			r, g, b, _ := expectPNG32(pngOutput).At(16, 16).RGBA()
+			Expect(r >> 8).To(BeNumerically("<", 16))
+			Expect(g >> 8).To(BeNumerically(">", 240))
+			Expect(b >> 8).To(BeNumerically("<", 16))
+
+			Eventually(func(g Gomega) {
+				claimsAfter, err := claimNames()
+				g.Expect(err).NotTo(HaveOccurred())
+				for _, name := range claimsAfter {
+					g.Expect(claimsBefore).To(ContainElement(name), "sandbox tool leaked claim %s", name)
+				}
+			}).WithTimeout(30 * time.Second).Should(Succeed())
+		})
+
+		It("leaves blender-gpu runs Unschedulable without GPUs and cleans up cleanly", func() {
+			parent := createToolParent("blender-gpu")
+
+			childOut, err := runCLI("BLENDER", "local", "exec", parent, "--", "sandbox-run", "--detach", "blender-gpu")
+			Expect(err).NotTo(HaveOccurred())
+			childRun := strings.TrimSpace(childOut)
+			Expect(childRun).To(HavePrefix("run-"))
+			deferClaimCleanup(childRun)
+
+			Eventually(func(g Gomega) error {
+				status, statusErr := readRunStatus(parent, childRun)
+				g.Expect(statusErr).NotTo(HaveOccurred())
+				if status.Phase != "Pending" {
+					logs, _ := runCLI("", "local", "logs", childRun)
+					return StopTrying(fmt.Sprintf("blender-gpu run %s reached %s (%s)\n%s", childRun, status.Phase, status.Reason, logs))
+				}
+				g.Expect(status.Reason).To(Equal("Unschedulable"))
+				return nil
+			}).WithTimeout(2 * time.Minute).Should(Succeed())
+
+			cliSt, err := readStatus(childRun)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cliSt.Phase).To(Equal("Pending"))
+			Expect(cliSt.Reason).To(HaveValue(Equal("Unschedulable")))
+			Expect(cliSt.Pod).To(HaveValue(Not(BeEmpty())))
+			Expect(cliSt.Message).To(HaveValue(Not(BeEmpty())))
+
+			podFields := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pod", *cliSt.Pod, "-o",
+				`jsonpath={.status.phase}|{.status.conditions[?(@.type=="PodScheduled")].reason}|{.spec.nodeName}|`+
+					`{.metadata.labels.app\.kubernetes\.io/name}|{.spec.runtimeClassName}|{.spec.nodeSelector.kubernetes\.io/arch}|`+
+					`{.spec.tolerations[?(@.key=="nvidia.com/gpu")].operator}|{.spec.tolerations[?(@.key=="nvidia.com/gpu")].effect}|`+
+					`{.spec.containers[*].image}|{.spec.containers[0].args[*]}|`+
+					`{.spec.containers[0].resources.requests.nvidia\.com/gpu}|{.spec.containers[0].resources.limits.nvidia\.com/gpu}`)
+			Expect(podFields).To(Equal("Pending|Unschedulable||sandbox-worker|gvisor|amd64|Exists|NoSchedule|" +
+				blenderImage + "|/usr/local/bin/sandbox-blender --gpu|1|1"))
+
+			deleteOut, err := runCLI("", "local", "exec", parent, "--", "sandbox-run", "delete", childRun)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(deleteOut).To(BeEmpty())
+			waitForWorkerRemoval(childRun)
+
+			_, err = runCLI("", "local", "delete", parent)
 			Expect(err).NotTo(HaveOccurred())
 		})
 	})
