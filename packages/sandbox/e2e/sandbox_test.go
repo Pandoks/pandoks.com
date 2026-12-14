@@ -19,6 +19,9 @@ const (
 	sandboxNamespace       = "sandbox"
 	sandboxSystemNamespace = "sandbox-system"
 	gatewayClusterIP       = "10.43.0.50"
+	githubTokenURL         = "http://" + gatewayClusterIP + ":8080/github/token"
+	githubTokenStatus      = `printf 'Authorization: Bearer %s\n' "$(cat /var/run/secrets/sandbox-gateway/token)" |
+  curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X POST -H @- ` + githubTokenURL
 )
 
 func uniqueName(prefix string) string {
@@ -580,6 +583,31 @@ spec:
 			Expect(gitOutput).To(ContainSubstring("HEAD"))
 		})
 
+		It("requires a projected token for GitHub access", func() {
+			output, err := sandboxExec(sandboxPod, "curl", "-sS", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", githubTokenURL)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(output).To(Equal("401"))
+		})
+
+		It("denies GitHub access to a claim without repositories", func() {
+			output, err := sandboxExec(sandboxPod, "sh", "-c", githubTokenStatus)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(output).To(Equal("403"))
+
+			const denied = "sandbox claim has no GitHub repositories"
+			_, err = sandboxExec(sandboxPod, "sandbox-github-token")
+			Expect(err).To(MatchError(ContainSubstring(denied)))
+
+			_, err = sandboxExec(sandboxPod, "sh", "-c",
+				`printf 'url=https://github.com\n\n' | GIT_TRACE=1 GIT_TERMINAL_PROMPT=0 git credential fill`)
+			Expect(err).To(MatchError(And(ContainSubstring("sandbox-github-token get"), ContainSubstring(denied))))
+
+			for _, action := range []string{"store", "erase"} {
+				_, err = sandboxExec(sandboxPod, "sandbox-github-token", action)
+				Expect(err).NotTo(HaveOccurred())
+			}
+		})
+
 		It("routes sandbox LLM env URLs to the gateway", func() {
 			checkScript := `
 set -eu
@@ -720,6 +748,13 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(claimNames()).NotTo(ContainElement(claimName))
 		})
 
+		It("resolves --repo claims before reporting the unconfigured local GitHub App", func() {
+			output, err := exec.Command("../../../scripts/cluster/main.sh", "sandbox", "local", "run",
+				"--repo", "example", "--", "sh", "-c", githubTokenStatus).CombinedOutput()
+			Expect(err).NotTo(HaveOccurred(), "%s", output)
+			Expect(string(output)).To(Equal("503"))
+		})
+
 		It("refuses prod and supports run, create, list, exec, and delete through the real CLI", func() {
 			runCLI := func(stdin string, arguments ...string) (string, error) {
 				command := exec.Command("../../../scripts/cluster/main.sh", append([]string{"sandbox"}, arguments...)...)
@@ -759,7 +794,7 @@ Promise.all(targets.map(t => new Promise(resolve => {
 				Expect(claimsBefore).To(ContainElement(name), "sandbox run leaked a claim")
 			}
 
-			createStdout, err := runCLI("", "local", "create", "--ttl", "5m")
+			createStdout, err := runCLI("", "local", "create", "--repo", "one", "--ttl", "5m", "--repo", "two")
 			Expect(err).NotTo(HaveOccurred())
 			claimName := strings.TrimSpace(createStdout)
 			DeferCleanup(func() {
@@ -768,6 +803,10 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(claimName).NotTo(BeEmpty())
 			Expect(claimName).NotTo(ContainSubstring("\n"))
 			Expect(createStdout).To(Equal(claimName + "\n"))
+
+			repositories := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claimName,
+				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}`)
+			Expect(repositories).To(Equal("one,two"))
 
 			listStdout, err := runCLI("", "local", "list")
 			Expect(err).NotTo(HaveOccurred())

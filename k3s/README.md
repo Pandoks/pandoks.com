@@ -25,7 +25,7 @@ k3s/
     local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
     sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, gateway, template, warm pool
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
-    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, CLIProxyAPI egress Service)
+    dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, CLIProxyAPI egress Service, GitHub App)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
 ```
 
@@ -85,6 +85,18 @@ For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. 
 right after each package’s first publish on `main`. `maintenance.yaml` pulls every package
 anonymously, the sandbox e2e suite defaults to each package’s `:latest` image without its image
 flag, and dev pulls both without a pull secret.
+
+Only the `dev` stack requires `SandboxGithubAppId`, `SandboxGithubInstallationId` and the secret
+`SandboxGithubPrivateKey` (PEM). Install a GitHub App with read-only Contents permission on the
+chosen repositories, set the values, commit `Pulumi.dev.yaml`, and run `pulumi up --stack dev`
+before `deploy dev`.
+
+```sh
+mise exec -- pulumi config set --stack dev SandboxGithubAppId '<app-id>'
+mise exec -- pulumi config set --stack dev SandboxGithubInstallationId '<installation-id>'
+mise exec -- pulumi config set --secret --raw --stack dev SandboxGithubPrivateKey < /path/to/private-key.pem
+mise exec -- pulumi up --stack dev
+```
 
 ### ArgoCD (prod)
 

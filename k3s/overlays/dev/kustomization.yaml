@@ -22,3 +22,34 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: --llm-api-key=cliproxyapi
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --github-app-id=${SandboxGithubAppId}
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --github-installation-id=${SandboxGithubInstallationId}
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --github-private-key=github/private-key.pem
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts
+        value:
+          - name: github
+            mountPath: /var/run/secrets/github
+            readOnly: true
+      - op: add
+        path: /spec/template/spec/volumes
+        value:
+          - name: github
+            secret:
+              secretName: sandbox-github
+  - target:
+      kind: NetworkPolicy
+      name: sandbox-gateway
+    patch: |-
+      - op: test
+        path: /spec/egress/1/to/0/ipBlock/cidr
+        value: 172.30.0.0/16
+      - op: replace
+        path: /spec/egress/1/to/0/ipBlock/cidr
+        value: 10.0.1.0/24
