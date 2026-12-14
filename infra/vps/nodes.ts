@@ -36,6 +36,7 @@ export function createCluster<P extends ProviderSpec>({
   providers,
   k3sToken,
   environment,
+  retirementHooks,
   dependsOn
 }: {
   stage: string;
@@ -44,6 +45,7 @@ export function createCluster<P extends ProviderSpec>({
   providers: Providers<P>;
   k3sToken: pulumi.Input<string>;
   environment: Record<string, pulumi.Input<string> | undefined>;
+  retirementHooks: pulumi.ResourceHookBinding;
   dependsOn?: pulumi.Resource;
 }) {
   const nodes = planCluster({ stage, name, cluster });
@@ -58,10 +60,10 @@ export function createCluster<P extends ProviderSpec>({
   const agentToken = serverToken.apply((token) =>
     createHmac('sha256', token).update('k3s-agent-token').digest('hex')
   );
-  const options = { protect: true };
 
   for (const node of nodes) {
     const server = node.role === 'control-plane';
+    const options = { protect: !node.retiring, retainOnDelete: !node.retiring };
     const registrationTailnetAuthKey = new tailscale.TailnetKey(
       `${node.name}-tailnet-key`,
       {
@@ -76,7 +78,8 @@ export function createCluster<P extends ProviderSpec>({
     provider.createMachine({
       node,
       network,
-      options,
+      // NOTE: Pulumi runs beforeDelete before it checks protect, so only a retiring node gets hooks
+      options: node.retiring ? { ...options, hooks: retirementHooks } : options,
       renderUserData: (install) =>
         pulumi
           .all({

@@ -1,10 +1,12 @@
+import * as pulumi from '@pulumi/pulumi';
 import { isProduction, STAGE_NAME } from '@pandoks.com/infra/stack';
 import { secrets } from '../secrets.ts';
 import { backupBucket, s3Endpoint } from '../storage.ts';
-import { kubernetesOperatorOauthClient, tailscaleAcl } from '../tailscale.ts';
+import { kubernetesOperatorOauthClient, tailscaleAcl, TAILNET_DNS_NAME } from '../tailscale.ts';
 import type { Cluster } from './cluster.ts';
 import { createCluster, type Providers } from './nodes.ts';
 import * as ovh from './ovh.ts';
+import { removeNodeFromCluster, removeNodeFromTailnet } from './retire.ts';
 
 type Provider = ovh.Ovh;
 const PROVIDERS: Providers<Provider> = { ovh };
@@ -42,6 +44,41 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
       }
     };
 
+export const retiring = Object.values(CLUSTERS).some((cluster) => cluster.retiring?.length);
+
+// NOTE: a delete finds its hooks by name after the node has left CLUSTERS, so these always register
+const retirementHooks = {
+  beforeDelete: [
+    new pulumi.ResourceHook('vps-node-leave-cluster', ({ name }) =>
+      removeNodeFromCluster({
+        stage: STAGE_NAME,
+        name,
+        clusters: CLUSTERS,
+        tailnet: TAILNET_DNS_NAME
+      })
+    )
+  ],
+  afterDelete: [
+    new pulumi.ResourceHook(
+      'vps-node-leave-tailnet',
+      ({ name }) =>
+        new Promise<void>((resolve, reject) => {
+          pulumi
+            .all([secrets.tailscale.OauthClientId, secrets.tailscale.OauthClientSecret])
+            .apply(([clientId, clientSecret]) =>
+              removeNodeFromTailnet({
+                stage: STAGE_NAME,
+                name,
+                clusters: CLUSTERS,
+                clientId,
+                clientSecret
+              }).then(resolve, reject)
+            );
+        })
+    )
+  ]
+};
+
 for (const [name, cluster] of Object.entries(CLUSTERS)) {
   createCluster({
     stage: STAGE_NAME,
@@ -57,6 +94,7 @@ for (const [name, cluster] of Object.entries(CLUSTERS)) {
       S3_ACCESS_KEY: secrets.cloudflare.BackupAccessKey,
       S3_SECRET_KEY: secrets.cloudflare.BackupSecretKey
     },
+    retirementHooks,
     dependsOn: tailscaleAcl
   });
 }

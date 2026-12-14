@@ -85,7 +85,7 @@ jobs:
 
       - uses: ./.github/actions/setup-mise
         with:
-          tools: aqua:pulumi/pulumi
+          tools: aqua:pulumi/pulumi kubectl
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
@@ -99,6 +99,27 @@ jobs:
           aws configure set profile.pandoks-pulumi-state.region auto
           aws configure set profile.pandoks-pulumi-state.credential_process \
             'aws ssm get-parameter --region us-west-1 --name /pulumi/r2-state-credentials --with-decryption --query Parameter.Value --output text'
+
+      # NOTE: before `pulumi up`, whose node retirement hooks drain through the cluster's API proxy.
+      - name: Read the Tailscale OAuth secret
+        id: tailscale-oauth
+        run: |
+          outputs=$(pulumi stack output --stack production --json)
+          pending=$(jq -r 'has("TailscaleProductionOauthSecret")' <<<"${outputs}")
+          if [ "${pending}" = true ]; then
+            oauth_secret=$(pulumi stack output TailscaleProductionOauthSecret --stack production --show-secrets)
+            test -n "${oauth_secret}"
+            echo "::add-mask::${oauth_secret}"
+            echo "secret=${oauth_secret}" >> "${GITHUB_OUTPUT}"
+          fi
+
+      # NOTE: with an OAuth client, the action reads only the secret, not the client ID.
+      - name: Setup Tailscale
+        if: steps.tailscale-oauth.outputs.secret != ''
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-secret: ${{ steps.tailscale-oauth.outputs.secret }}
+          tags: tag:ci-production
 
       - name: Deploy Pulumi
         # NOTE: OVH plugin downloads use GitHub's API, which rate-limits anonymous runner IPs.

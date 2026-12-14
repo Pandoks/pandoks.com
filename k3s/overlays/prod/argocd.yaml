@@ -66,6 +66,40 @@ spec:
       - ServerSideApply=true
 
 ---
+# NOTE: deploy-infra.yaml's Pulumi job retires nodes as tag:ci-production (infra/vps/retire.ts)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: node-drainer
+rules:
+  - apiGroups: ['']
+    resources: ['nodes']
+    verbs: ['get', 'list', 'watch', 'patch', 'delete']
+  - apiGroups: ['']
+    resources: ['pods']
+    verbs: ['get', 'list']
+  - apiGroups: ['']
+    resources: ['pods/eviction']
+    verbs: ['create']
+  - apiGroups: ['apps']
+    resources: ['daemonsets']
+    verbs: ['get']
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: node-drainer
+subjects:
+  - kind: Group
+    name: node-drainer
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: ClusterRole
+  name: node-drainer
+  apiGroup: rbac.authorization.k8s.io
+
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
