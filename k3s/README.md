@@ -77,8 +77,8 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
   registers.
 - **Add a cluster:** add a one-word key in `CLUSTERS` with
   `network: ovh.vrack({ cidr, vlan, region })`. A cluster's nodes share one region. Give each
-  cluster its own VLAN and `/16` outside the k3s ranges (`10.42` and `10.43`). It gets its own join
-  token, etcd snapshots (`kubernetes/<cluster>/etcd`), and API proxy (`<stage>-<cluster>`).
+  cluster its own VLAN and private `/16` outside the k3s ranges (`10.42` and `10.43`). It gets its
+  own join token, etcd snapshots (`kubernetes/<cluster>/etcd`), and API proxy (`<stage>-<cluster>`).
 - **Add a provider:** follow `infra/vps/ovh.ts` for the machine and network constructors,
   `createNetwork`, and `createMachine`. In `infra/vps/vps.ts`, add its type to the `Provider` union
   and its module to `PROVIDERS`. Register the explicit Pulumi provider in `infra/providers.ts`, add
@@ -86,7 +86,8 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
   `Pulumi.yaml`. Add `tag:<provider>` to `tagOwners` and the SSH rule in `infra/tailscale.ts` for
   the node keys.
 
-Before a stack's first node, attach its Public Cloud project to a vRack and set the project ID.
+Before a stack's first node, attach its Public Cloud project to a vRack, set the project ID, and
+grant OVHcloud VM credentials `securityGroup` IAM permission.
 
 ```sh
 pulumi config set --stack dev OvhCloudProjectId <project-id>
@@ -142,9 +143,13 @@ deploying again to remove the remaining key.
   the dead servers once the API returns. In production, treat host recovery as a manual exception
   that the owner approves and runs directly.
 
-Nodes accept nothing new on their public interface except Tailscale's UDP port and ICMPv6, NodePorts
-included. The API stays reachable on the private network and the tailnet, and the Tailscale operator
-(`<stage>-cluster`) is the supported login path.
+OVHcloud VMs use an explicit security group allowing IPv4 and IPv6 UDP `41641` and the vRack private
+CIDR, and host nftables accepts nothing new on the public interface except Tailscale's UDP port and
+ICMPv6, NodePorts included. The API stays reachable on the private network and the tailnet, and the
+Tailscale operator (`<stage>-cluster`) is the supported login path. Host nftables drops forwarded
+pod and non-root IPv4 and IPv6 access to cloud instance metadata, while root on `hostNetwork` keeps
+access because cloud-init runs as root and host-network root is trusted (meaning root `hostNetwork`
+pods can read VM user-data).
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)
