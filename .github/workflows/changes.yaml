@@ -203,8 +203,12 @@ jobs:
               - 'packages/clickhouse/backup/**'
             sandbox:
               - 'packages/sandbox/Dockerfile'
+              - 'packages/sandbox/sandbox-run.sh'
             sandbox-gateway:
               - 'packages/sandbox/gateway/**'
+            sandbox-blender:
+              - 'packages/sandbox/worker.sh'
+              - 'packages/sandbox/blender/**'
 
       - id: chart-changes
         if: github.event_name != 'workflow_dispatch'
@@ -276,7 +280,8 @@ jobs:
             {"name":"clickhouse-keeper","package":"clickhouse","path":"./packages/clickhouse/keeper/Dockerfile"},
             {"name":"clickhouse-backup","package":"clickhouse","path":"./packages/clickhouse/backup/Dockerfile"},
             {"name":"sandbox","package":"sandbox","path":"./packages/sandbox/Dockerfile"},
-            {"name":"sandbox-gateway","package":"sandbox","path":"./packages/sandbox/gateway/Dockerfile"}
+            {"name":"sandbox-gateway","package":"sandbox","path":"./packages/sandbox/gateway/Dockerfile"},
+            {"name":"sandbox-blender","package":"sandbox","path":"./packages/sandbox/blender/Dockerfile"}
           ]'
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             selected=$(jq -c 'to_entries | map(select(.value == true) | .key)' <<<"${DISPATCH}")

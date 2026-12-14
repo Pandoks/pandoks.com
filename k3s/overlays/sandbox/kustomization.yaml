@@ -10,3 +10,4 @@ resources:
   - template
   - warm-pool.yaml
   - run
+  - blender

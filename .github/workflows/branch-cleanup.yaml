@@ -50,6 +50,7 @@ jobs:
           - clickhouse-backup
           - sandbox
           - sandbox-gateway
+          - sandbox-blender
     steps:
       - name: Delete GHCR versions for deleted branch
         shell: bash

@@ -7,6 +7,8 @@ SANDBOX_CONTEXT=''
 SANDBOX_CLEANUP_CLAIM=''
 SANDBOX_CHILD_PID=''
 SANDBOX_REPOSITORIES=''
+SANDBOX_TOOLS=''
+SANDBOX_TTY=''
 
 sandbox_kubectl() {
   kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" "$@"
@@ -41,6 +43,20 @@ sandbox_add_repository() {
   SANDBOX_REPOSITORIES="${SANDBOX_REPOSITORIES:+${SANDBOX_REPOSITORIES},}$2"
 }
 
+sandbox_add_tool() {
+  [ $# -ge 2 ] || die "Missing value for --tool"
+  case "$2" in
+    '' | run | -* | *- | *[!a-z0-9-]*)
+      die "Invalid tool '$2' (use a lowercase DNS label other than 'run')"
+      ;;
+  esac
+  [ "${#2}" -le 55 ] || die "Invalid tool '$2' (max 55 characters)"
+  case ",${SANDBOX_TOOLS}," in
+    *,"$2",*) ;;
+    *) SANDBOX_TOOLS="${SANDBOX_TOOLS:+${SANDBOX_TOOLS},}$2" ;;
+  esac
+}
+
 sandbox_cleanup_on_exit() {
   sandbox_cleanup_on_exit_rc=$?
   trap '' HUP INT QUIT TERM PIPE
@@ -71,14 +87,19 @@ sandbox_submit_claim() {
     --arg name "${SANDBOX_CLEANUP_CLAIM}" \
     --argjson ttl "${sandbox_submit_claim_ttl_s}" \
     --arg repos "${SANDBOX_REPOSITORIES}" \
+    --arg tools "${SANDBOX_TOOLS}" \
     --args '
       (($ARGS.positional | length) > 0) as $detach |
+      (
+        (if $repos != "" then { "sandbox.pandoks.com/github-repositories": $repos } else {} end)
+        + (if $tools != "" then { "sandbox.pandoks.com/tools": $tools } else {} end)
+      ) as $annotations |
       {
         apiVersion: "extensions.agents.x-k8s.io/v1beta1",
         kind: "SandboxClaim",
         metadata: (
           { name: $name }
-          + (if $repos != "" then { annotations: { "sandbox.pandoks.com/github-repositories": $repos } } else {} end)
+          + (if ($annotations | length) > 0 then { annotations: $annotations } else {} end)
         ),
         spec: (
           {
@@ -137,6 +158,10 @@ cmd_sandbox_create() {
         ;;
       --repo)
         sandbox_add_repository "$@"
+        shift 2
+        ;;
+      --tool)
+        sandbox_add_tool "$@"
         shift 2
         ;;
       help | --help | -h) usage_sandbox ;;
@@ -215,6 +240,10 @@ cmd_sandbox_run() {
         sandbox_add_repository "$@"
         shift 2
         ;;
+      --tool)
+        sandbox_add_tool "$@"
+        shift 2
+        ;;
       help | --help | -h) usage_sandbox ;;
       --)
         shift
@@ -239,7 +268,7 @@ cmd_sandbox_run() {
   fi
 
   cmd_sandbox_run_flags=-i
-  if [ -t 0 ] && [ -t 1 ]; then
+  if [ "${SANDBOX_TTY}" != false ] && [ -t 0 ] && [ -t 1 ]; then
     cmd_sandbox_run_flags=-it
     if [ $# -eq 0 ]; then
       set -- /bin/bash
@@ -263,6 +292,16 @@ cmd_sandbox_run() {
   wait "${SANDBOX_CHILD_PID}" || cmd_sandbox_run_status=$?
   SANDBOX_CHILD_PID=''
   return "${cmd_sandbox_run_status}"
+}
+
+cmd_sandbox_tool() {
+  case "${1:-}" in
+    help | --help | -h) usage_sandbox ;;
+  esac
+  [ $# -eq 1 ] || die "sandbox tool expects one tool name"
+
+  SANDBOX_TTY=false
+  cmd_sandbox_run --tool "$1" -- sandbox-run "$1"
 }
 
 cmd_sandbox_status() {
@@ -420,6 +459,7 @@ cmd_sandbox() {
     create) cmd_sandbox_create "$@" ;;
     exec) cmd_sandbox_exec "$@" ;;
     run) cmd_sandbox_run "$@" ;;
+    tool) cmd_sandbox_tool "$@" ;;
     status) cmd_sandbox_status "$@" ;;
     logs) cmd_sandbox_logs "$@" ;;
     list) cmd_sandbox_list "$@" ;;

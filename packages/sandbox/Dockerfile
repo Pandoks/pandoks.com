@@ -69,6 +69,8 @@ else
 fi
 SCRIPT
 
+COPY --chmod=755 ./packages/sandbox/sandbox-run.sh /usr/local/bin/sandbox-run
+
 ENV NODE_USE_ENV_PROXY=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
 USER sandbox

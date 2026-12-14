@@ -1,0 +1,38 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../template
+  - warm-pool.yaml
+patches:
+  - target:
+      group: extensions.agents.x-k8s.io
+      version: v1beta1
+      kind: SandboxTemplate
+      name: sandbox
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: sandbox-blender
+      - op: add
+        path: /spec/envVarsInjectionPolicy
+        value: Disallowed
+      - op: add
+        path: /spec/failedPodPolicy
+        value: Retain
+      - op: replace
+        path: /spec/podTemplate/metadata/labels/app.kubernetes.io~1name
+        value: sandbox-worker
+      - op: add
+        path: /spec/podTemplate/spec/restartPolicy
+        value: Never
+      - op: add
+        path: /spec/podTemplate/spec/activeDeadlineSeconds
+        value: 2700
+      - op: replace
+        path: /spec/podTemplate/spec/containers/0/image
+        value: ${ImageRegistry}/sandbox-blender:${ImageTag}
+      - op: replace
+        path: /spec/podTemplate/spec/containers/0/env
+        value:
+          - name: HOME
+            value: /home/sandbox

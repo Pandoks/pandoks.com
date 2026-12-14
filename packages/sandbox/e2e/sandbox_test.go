@@ -1,10 +1,12 @@
 package sandbox_test
 
 import (
+	"bytes"
 	"crypto/rand"
 	"e2e"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"os/exec"
 	"slices"
 	"strings"
@@ -22,7 +24,38 @@ const (
 	githubTokenURL         = "http://" + gatewayClusterIP + ":8080/github/token"
 	githubTokenStatus      = `printf 'Authorization: Bearer %s\n' "$(cat /var/run/secrets/sandbox-gateway/token)" |
   curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X POST -H @- ` + githubTokenURL
+	blenderScene = `import os
+import bpy
+
+scene = bpy.context.scene
+scene.render.engine = "CYCLES"
+scene.cycles.device = "CPU"
+scene.cycles.samples = 1
+scene.cycles.use_denoising = False
+scene.render.resolution_x = 32
+scene.render.resolution_y = 32
+scene.render.resolution_percentage = 100
+scene.render.image_settings.file_format = "PNG"
+scene.render.filepath = os.environ["RUN_OUTPUT"]
+`
+	blenderCyclesRenderScript = blenderScene + "bpy.ops.render.render(write_still=True)\n"
 )
+
+type cliStatus struct {
+	Name      string  `json:"name"`
+	Pod       *string `json:"pod"`
+	Phase     string  `json:"phase"`
+	ExitCode  *int    `json:"exitCode"`
+	Reason    *string `json:"reason"`
+	Message   *string `json:"message"`
+	ExpiresAt *string `json:"expiresAt"`
+}
+
+type runStatus struct {
+	Phase    string `json:"phase"`
+	ExitCode *int   `json:"exitCode"`
+	Reason   string `json:"reason"`
+}
 
 func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%s", prefix, strings.ToLower(rand.Text()[:6]))
@@ -94,6 +127,100 @@ func warmPoolPodNames() ([]string, error) {
 func sandboxExec(podName string, command ...string) (string, error) {
 	arguments := append([]string{"-n", sandboxNamespace, "exec", podName, "-c", "sandbox", "--"}, command...)
 	return e2e.Run("", "kubectl", arguments...)
+}
+
+func claimNames() ([]string, error) {
+	output, err := e2e.Run("", "kubectl", "-n", sandboxNamespace,
+		"get", "sandboxclaims", "-o", "jsonpath={.items[*].metadata.name}")
+	return strings.Fields(output), err
+}
+
+func runCLI(stdin string, arguments ...string) (string, error) {
+	command := exec.Command("../../../scripts/cluster/main.sh", append([]string{"sandbox"}, arguments...)...)
+	command.Stdin = strings.NewReader(stdin)
+	var stderr strings.Builder
+	command.Stderr = &stderr
+	stdout, err := command.Output()
+	if err != nil {
+		return string(stdout), fmt.Errorf("%v\n%s", err, stderr.String())
+	}
+	return string(stdout), nil
+}
+
+func readStatus(claimName string) (cliStatus, error) {
+	output, err := runCLI("", "local", "status", claimName)
+	if err != nil {
+		return cliStatus{}, err
+	}
+	var status cliStatus
+	if err := json.Unmarshal([]byte(output), &status); err != nil {
+		return cliStatus{}, fmt.Errorf("parse status json %q: %v", output, err)
+	}
+	return status, nil
+}
+
+func readRunStatus(parentClaim, childRun string) (runStatus, error) {
+	output, err := runCLI("", "local", "exec", parentClaim, "--", "sandbox-run", "status", childRun)
+	if err != nil {
+		return runStatus{}, err
+	}
+	var status runStatus
+	if err := json.Unmarshal([]byte(output), &status); err != nil {
+		return runStatus{}, fmt.Errorf("parse run status json %q: %v", output, err)
+	}
+	return status, nil
+}
+
+func waitForRun(parent, child, phase string) runStatus {
+	GinkgoHelper()
+	var status runStatus
+	Eventually(func(g Gomega) error {
+		var err error
+		status, err = readRunStatus(parent, child)
+		g.Expect(err).NotTo(HaveOccurred())
+		if (status.Phase == "Failed" || status.Phase == "Succeeded") && status.Phase != phase {
+			logs, _ := runCLI("", "local", "logs", child)
+			return StopTrying(fmt.Sprintf("unexpected %s for %s: %s\n%s", status.Phase, child, status.Reason, logs))
+		}
+		g.Expect(status.Phase).To(Equal(phase))
+		return nil
+	}).WithTimeout(3 * time.Minute).Should(Succeed())
+	return status
+}
+
+func waitForWorkerRemoval(name string) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		remaining, err := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get",
+			"sandboxclaim/"+name, "sandbox/"+name, "pod/"+name, "--ignore-not-found", "-o", "name")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(strings.TrimSpace(remaining)).To(BeEmpty())
+	}).WithTimeout(90 * time.Second).Should(Succeed())
+}
+
+func deferClaimCleanup(claimName string) {
+	DeferCleanup(func() {
+		_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName, "--ignore-not-found", "--wait=false")
+	})
+}
+
+func createToolParent(tool string, options ...string) string {
+	GinkgoHelper()
+	args := append([]string{"local", "create", "--ttl", "5m", "--tool", tool}, options...)
+	stdout, err := runCLI("", args...)
+	Expect(err).NotTo(HaveOccurred())
+	parent := strings.TrimSpace(stdout)
+	Expect(parent).NotTo(BeEmpty())
+	deferClaimCleanup(parent)
+	return parent
+}
+
+func expectPNG32(data string) {
+	GinkgoHelper()
+	image, err := png.Decode(bytes.NewReader([]byte(data)))
+	Expect(err).NotTo(HaveOccurred(), "returned bytes did not decode as PNG (len=%d)", len(data))
+	Expect(image.Bounds().Dx()).To(Equal(32))
+	Expect(image.Bounds().Dy()).To(Equal(32))
 }
 
 var _ = Describe("Sandbox", Label("sandbox"), Serial, func() {
@@ -678,8 +805,10 @@ const net = require('net');
 const targets = [
   { name: 'svc-egress', host: %q, port: 3128 },
   { name: 'svc-llm', host: %q, port: 8080 },
+  { name: 'svc-worker', host: %q, port: 8081 },
   { name: 'pod-egress', host: %q, port: 3128 },
   { name: 'pod-llm', host: %q, port: 8080 },
+  { name: 'pod-worker', host: %q, port: 8081 },
 ];
 Promise.all(targets.map(t => new Promise(resolve => {
   const sock = net.createConnection({ host: t.host, port: t.port });
@@ -694,7 +823,7 @@ Promise.all(targets.map(t => new Promise(resolve => {
   sock.on('connect', () => finish(true, 'connected'));
   sock.on('error', err => finish(false, err.code || err.message));
 }))).then(res => console.log(JSON.stringify(res)));
-`, gatewayClusterIP, gatewayClusterIP, gatewayPodIP, gatewayPodIP)
+`, gatewayClusterIP, gatewayClusterIP, gatewayClusterIP, gatewayPodIP, gatewayPodIP, gatewayPodIP)
 
 			output, err := e2e.Run("", "kubectl", "-n", "default", "exec", outsiderName, "--", "node", "-e", probeScript)
 			Expect(err).NotTo(HaveOccurred(), "outsider probe failed: %s", output)
@@ -713,46 +842,6 @@ Promise.all(targets.map(t => new Promise(resolve => {
 	})
 
 	Context("cli", func() {
-		type cliStatus struct {
-			Name      string  `json:"name"`
-			Pod       *string `json:"pod"`
-			Phase     string  `json:"phase"`
-			ExitCode  *int    `json:"exitCode"`
-			Reason    *string `json:"reason"`
-			Message   *string `json:"message"`
-			ExpiresAt *string `json:"expiresAt"`
-		}
-
-		claimNames := func() ([]string, error) {
-			output, err := e2e.Run("", "kubectl", "-n", sandboxNamespace,
-				"get", "sandboxclaims", "-o", "jsonpath={.items[*].metadata.name}")
-			return strings.Fields(output), err
-		}
-
-		runCLI := func(stdin string, arguments ...string) (string, error) {
-			command := exec.Command("../../../scripts/cluster/main.sh", append([]string{"sandbox"}, arguments...)...)
-			command.Stdin = strings.NewReader(stdin)
-			var stderr strings.Builder
-			command.Stderr = &stderr
-			stdout, err := command.Output()
-			if err != nil {
-				return string(stdout), fmt.Errorf("%v\n%s", err, stderr.String())
-			}
-			return string(stdout), nil
-		}
-
-		readStatus := func(claimName string) (cliStatus, error) {
-			output, err := runCLI("", "local", "status", claimName)
-			if err != nil {
-				return cliStatus{}, err
-			}
-			var status cliStatus
-			if err := json.Unmarshal([]byte(output), &status); err != nil {
-				return cliStatus{}, fmt.Errorf("parse status json %q: %v", output, err)
-			}
-			return status, nil
-		}
-
 		It("deletes the claim when sandbox run receives SIGTERM", func() {
 			claimsBefore, err := claimNames()
 			Expect(err).NotTo(HaveOccurred())
@@ -923,9 +1012,7 @@ echo ERR_LINE >&2`,
 				Expect(err).NotTo(HaveOccurred())
 				claim := strings.TrimSpace(stdout)
 				Expect(claim).NotTo(BeEmpty())
-				DeferCleanup(func() {
-					_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claim, "--ignore-not-found", "--wait=false")
-				})
+				deferClaimCleanup(claim)
 				Expect(stdout).To(Equal(claim + "\n"))
 
 				if tc.follow {
@@ -975,6 +1062,259 @@ echo ERR_LINE >&2`,
 				_, claimErr := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claim)
 				Expect(claimErr).To(MatchError(ContainSubstring("NotFound")))
 			}
+		})
+	})
+
+	Context("tools", func() {
+		AfterEach(func() {
+			if CurrentSpecReport().Failed() {
+				dumpSandboxDiagnostics()
+			}
+		})
+
+		It("renders a Blender scene via sandbox tool and rejects unapproved claims", func() {
+			_, err := runCLI(blenderCyclesRenderScript, "local", "run", "--ttl", "5m", "--", "sandbox-run", "blender")
+			Expect(err).To(MatchError(ContainSubstring("sandbox claim is not authorized for tool")))
+
+			claimsBefore, err := claimNames()
+			Expect(err).NotTo(HaveOccurred())
+
+			pack := blenderScene + `path = os.environ["RUN_OUTPUT"]
+bpy.ops.wm.save_as_mainfile(filepath=path + ".blend", compress=True)
+os.replace(path + ".blend", path)`
+			scene, err := runCLI(pack, "local", "tool", "blender")
+			Expect(err).NotTo(HaveOccurred())
+
+			pngOutput, err := runCLI(scene, "local", "tool", "blender")
+			Expect(err).NotTo(HaveOccurred())
+			expectPNG32(pngOutput)
+
+			Eventually(func(g Gomega) {
+				claimsAfter, err := claimNames()
+				g.Expect(err).NotTo(HaveOccurred())
+				for _, name := range claimsAfter {
+					g.Expect(claimsBefore).To(ContainElement(name), "sandbox tool leaked claim %s", name)
+				}
+			}).WithTimeout(30 * time.Second).Should(Succeed())
+		})
+
+		It("allows a direct retry with workspace files after a blocking worker fails", func() {
+			parent := createToolParent("blender")
+			_, err := runCLI(blenderCyclesRenderScript, "local", "exec", parent, "--", "sh", "-c",
+				"cat > scene.py && ln -s /etc/hosts outside")
+			Expect(err).NotTo(HaveOccurred())
+			render := func(input, output string) error {
+				_, err := runCLI("", "local", "exec", parent, "--", "sandbox-run", "blender", input, output)
+				return err
+			}
+			Expect(render("outside", "frame.png")).To(MatchError(ContainSubstring("/workspace")))
+			Expect(render("scene.py", "/tmp/frame.png")).To(MatchError(ContainSubstring("/workspace")))
+
+			_, err = runCLI("raise RuntimeError()\n", "local", "exec", parent, "--", "sandbox-run", "blender")
+			Expect(err).To(MatchError(ContainSubstring("phase=Failed")))
+			Expect(render("scene.py", "frame.png")).To(Succeed())
+			Expect(render("scene.py", "frame.png")).To(MatchError(ContainSubstring("already exists")))
+			frame, err := runCLI("", "local", "exec", parent, "--", "cat", "frame.png")
+			Expect(err).NotTo(HaveOccurred())
+			expectPNG32(frame)
+		})
+
+		It("isolates detached worker runs, credentials, ownership, and output lifecycle", func() {
+			parentA := createToolParent("blender", "--repo", "example", "--tool", "other")
+			parentAGrants := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", parentA,
+				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}|{.metadata.annotations.sandbox\.pandoks\.com/tools}`)
+			Expect(parentAGrants).To(Equal("example|blender,other"))
+
+			parentB := createToolParent("blender")
+
+			_, err := runCLI("", "local", "exec", parentA, "--",
+				"curl", "-sS", "--noproxy", "*", "--connect-timeout", "2", "--max-time", "3",
+				"http://"+gatewayClusterIP+":8081/input")
+			Expect(err).To(HaveOccurred(), "parent sandbox unexpectedly reached worker port :8081")
+
+			hashOut, err := runCLI("", "local", "exec", parentA, "--",
+				"sha256sum", "/var/run/secrets/sandbox-gateway/token")
+			Expect(err).NotTo(HaveOccurred())
+			parentTokenHash := strings.Fields(hashOut)[0]
+			Expect(parentTokenHash).To(HaveLen(64))
+
+			workerScript := fmt.Sprintf(`import hashlib
+import http.client
+import os
+import socket
+
+assert os.environ.get("RUN_INPUT") == "/workspace/input", os.environ.get("RUN_INPUT")
+assert os.environ.get("RUN_OUTPUT") == "/workspace/output", os.environ.get("RUN_OUTPUT")
+for forbidden in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "HTTPS_PROXY"):
+    assert forbidden not in os.environ, f"unexpected env {forbidden}"
+assert not os.path.exists("/var/run/secrets/kubernetes.io/serviceaccount/token"), "k8s sa token mounted"
+
+with open("/var/run/secrets/sandbox-gateway/token", "rb") as f:
+    worker_token = f.read()
+assert worker_token.strip(), "empty worker token"
+assert hashlib.sha256(worker_token).hexdigest() != %q, "worker shares parent token"
+
+for host, port in ((%q, 8080), (%q, 3128), ("1.1.1.1", 443)):
+    try:
+        sock = socket.create_connection((host, port), timeout=2.5)
+    except OSError:
+        pass
+    else:
+        sock.close()
+        raise AssertionError(f"worker unexpectedly connected to {host}:{port}")
+
+auth = {"Authorization": "Bearer " + worker_token.strip().decode("ascii")}
+for method, req_path, expected_status in (("GET", "/input", 200), ("POST", "/v1/runs/blender", 404)):
+    conn = http.client.HTTPConnection(%q, 8081, timeout=5)
+    conn.request(method, req_path, headers=auth)
+    resp = conn.getresponse()
+    resp.read()
+    conn.close()
+    assert resp.status == expected_status, f"{method} {req_path} status={resp.status} want={expected_status}"
+
+print("WORKER_CHECKS_OK", flush=True)
+`, parentTokenHash, gatewayClusterIP, gatewayClusterIP, gatewayClusterIP) + blenderCyclesRenderScript
+
+			_, err = runCLI(workerScript, "local", "exec", parentA, "--", "sh", "-c", "cat > worker.py")
+			Expect(err).NotTo(HaveOccurred())
+			_, err = runCLI("", "local", "exec", parentA, "--", "sandbox-run", "--detach", "blender", "/etc/hosts")
+			Expect(err).To(MatchError(ContainSubstring("/workspace")))
+
+			childOut, err := runCLI("", "local", "exec", parentA, "--", "sandbox-run", "--detach", "blender", "worker.py")
+			Expect(err).NotTo(HaveOccurred())
+			childRun := strings.TrimSpace(childOut)
+			Expect(childRun).To(HavePrefix("run-"))
+			Expect(childOut).To(Equal(childRun + "\n"))
+			deferClaimCleanup(childRun)
+
+			childGrants := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", childRun,
+				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}|{.metadata.annotations.sandbox\.pandoks\.com/tools}`)
+			Expect(childGrants).To(Equal("|"))
+
+			_, err = runCLI("import os\n", "local", "exec", parentA, "--", "sandbox-run", "--detach", "blender")
+			Expect(err).To(MatchError(ContainSubstring("sandbox claim already has an active or retained run")))
+
+			for _, action := range []string{"status", "delete"} {
+				_, err = runCLI("", "local", "exec", parentB, "--", "sandbox-run", action, childRun)
+				Expect(err).To(MatchError(ContainSubstring("run is not owned by this sandbox claim")))
+			}
+
+			status := waitForRun(parentA, childRun, "Succeeded")
+			Expect(status.ExitCode).NotTo(BeNil())
+			Expect(*status.ExitCode).To(Equal(0))
+			Expect(status.Reason).To(Equal("Completed"))
+
+			logs, err := runCLI("", "local", "logs", childRun)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(logs).To(ContainSubstring("WORKER_CHECKS_OK"))
+
+			_, err = runCLI("", "local", "exec", parentB, "--", "sandbox-run", "output", childRun)
+			Expect(err).To(MatchError(ContainSubstring("403")))
+
+			_, err = runCLI("", "local", "exec", parentA, "--", "sandbox-run", "output", childRun, "/tmp/frame.png")
+			Expect(err).To(MatchError(ContainSubstring("/workspace")))
+
+			fileOut, err := runCLI("", "local", "exec", parentA, "--", "sandbox-run", "output", childRun, "frame.png")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fileOut).To(BeEmpty())
+			_, err = runCLI("", "local", "exec", parentA, "--", "sandbox-run", "output", childRun, "frame.png")
+			Expect(err).To(MatchError(ContainSubstring("already exists")))
+			frame, err := runCLI("", "local", "exec", parentA, "--", "cat", "frame.png")
+			Expect(err).NotTo(HaveOccurred())
+			expectPNG32(frame)
+
+			pngOutput, err := runCLI("", "local", "exec", parentA, "--", "sandbox-run", "output", childRun)
+			Expect(err).NotTo(HaveOccurred())
+			expectPNG32(pngOutput)
+
+			deleteOutput, err := runCLI("", "local", "exec", parentA, "--", "sandbox-run", "delete", childRun)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(deleteOutput).To(BeEmpty())
+
+			waitForWorkerRemoval(childRun)
+			_, err = runCLI("", "local", "exec", parentA, "--", "sandbox-run", "status", childRun)
+			Expect(err).To(MatchError(ContainSubstring("run not found")))
+
+			_, err = runCLI("", "local", "delete", parentA)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = runCLI("", "local", "delete", parentB)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("retains failed worker logs, rejects failed output, and deletes workers with their parent", func() {
+			parent := createToolParent("blender")
+
+			childOut, err := runCLI("raise RuntimeError(\"BLENDER_FAIL_MARKER\")\n",
+				"local", "exec", parent, "--", "sandbox-run", "--detach", "blender")
+			Expect(err).NotTo(HaveOccurred())
+			childRun := strings.TrimSpace(childOut)
+			Expect(childRun).To(HavePrefix("run-"))
+			deferClaimCleanup(childRun)
+
+			status := waitForRun(parent, childRun, "Failed")
+			Expect(status.ExitCode).NotTo(BeNil())
+			Expect(*status.ExitCode).To(Equal(1))
+			Expect(status.Reason).To(Equal("Error"))
+
+			failedOut, err := runCLI("", "local", "exec", parent, "--", "sandbox-run", "output", childRun)
+			Expect(err).To(MatchError(ContainSubstring("409")))
+			Expect(failedOut).To(BeEmpty())
+
+			logs, err := runCLI("", "local", "logs", childRun)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(logs).To(ContainSubstring("BLENDER_FAIL_MARKER"))
+
+			_, err = runCLI("", "local", "delete", parent)
+			Expect(err).NotTo(HaveOccurred())
+			waitForWorkerRemoval(childRun)
+		})
+
+		It("grants both tools and GitHub access to detached parent runs", func() {
+			detachedScript := strings.Join([]string{
+				"set -eu",
+				fmt.Sprintf(`test "$(%s)" = "503"`, githubTokenStatus),
+				`child=$(printf 'import os\n' | sandbox-run --detach blender)`,
+				`case "${child}" in run-*) ;; *) echo "unexpected child: ${child}" >&2; exit 1 ;; esac`,
+				`sandbox-run status "${child}" | jq -e '.phase | type == "string"' >/dev/null`,
+				`sandbox-run delete "${child}"`,
+				`printf 'DETACHED_PARENT_OK %s\n' "${child}"`,
+			}, "\n")
+
+			stdout, err := runCLI("", "local", "run", "--detach", "--ttl", "5m",
+				"--repo", "example", "--tool", "blender", "--tool", "other",
+				"--", "sh", "-c", detachedScript)
+			Expect(err).NotTo(HaveOccurred())
+			claim := strings.TrimSpace(stdout)
+			Expect(claim).NotTo(BeEmpty())
+			deferClaimCleanup(claim)
+
+			grants := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claim,
+				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}|{.metadata.annotations.sandbox\.pandoks\.com/tools}`)
+			Expect(grants).To(Equal("example|blender,other"))
+
+			var status cliStatus
+			Eventually(func(g Gomega) error {
+				var statusErr error
+				status, statusErr = readStatus(claim)
+				g.Expect(statusErr).NotTo(HaveOccurred())
+				if status.Phase == "Failed" {
+					logs, _ := runCLI("", "local", "logs", claim)
+					return StopTrying(fmt.Sprintf("detached parent %s failed: %+v\n%s", claim, status, logs))
+				}
+				g.Expect(status.Phase).To(Equal("Succeeded"))
+				return nil
+			}).WithTimeout(2 * time.Minute).Should(Succeed())
+			Expect(status.ExitCode).NotTo(BeNil())
+			Expect(*status.ExitCode).To(Equal(0))
+
+			logs, err := runCLI("", "local", "logs", claim)
+			Expect(err).NotTo(HaveOccurred())
+			child := strings.TrimPrefix(strings.TrimSpace(logs), "DETACHED_PARENT_OK ")
+			Expect(child).To(HavePrefix("run-"))
+			waitForWorkerRemoval(child)
+
+			_, err = runCLI("", "local", "delete", claim)
+			Expect(err).NotTo(HaveOccurred())
 		})
 	})
 })

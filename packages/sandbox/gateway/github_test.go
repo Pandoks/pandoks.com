@@ -72,30 +72,40 @@ func TestGitHubTokens(t *testing.T) {
 		"username":"system:serviceaccount:sandbox:default",
 		"extra":{"authentication.kubernetes.io/pod-name":["warm"],"authentication.kubernetes.io/pod-uid":["pod-id"]}}}`
 	const pod = `{"metadata":{"uid":"pod-id","ownerReferences":[{"kind":"Sandbox","controller":true,"name":"adopted","uid":"sandbox-id"}]}}`
-	const claim = `{"metadata":{"uid":"claim-id","annotations":{"sandbox.pandoks.com/github-repositories":"one,two.test"}}}`
+	const claim = `{"metadata":{"uid":"claim-id","annotations":{"sandbox.pandoks.com/github-repositories":"one,two.test"}},"spec":{"warmPoolRef":{"name":"sandbox"}}}`
 
 	for _, tc := range []struct {
 		name       string
 		status     string
 		pod        string
+		sandbox    string
 		claim      string
 		configured bool
 		want       int
 	}{
-		{"no token", identity, pod, claim, true, 401},
-		{"unauthenticated", strings.Replace(identity, "true", "false", 1), pod, claim, true, 401},
-		{"wrong audience", strings.Replace(identity, "sandbox-gateway", "kubernetes", 1), pod, claim, true, 401},
-		{"outside namespace", strings.Replace(identity, "sandbox:", "sandbox-system:", 1), pod, claim, true, 401},
-		{"not pod bound", strings.Replace(identity, "pod-name", "other", 1), pod, claim, true, 401},
-		{"replaced pod", strings.Replace(identity, "pod-id", "old-id", 1), pod, claim, true, 403},
-		{"replaced sandbox", identity, strings.Replace(pod, "sandbox-id", "old-id", 1), claim, true, 403},
-		{"non-controller owner", identity, strings.Replace(pod, "true", "false", 1), claim, true, 403},
-		{"warm pool", identity, pod, claim, true, 403},
-		{"replaced claim", identity, pod, strings.Replace(claim, "claim-id", "new-id", 1), true, 403},
-		{"no repositories", identity, pod, `{"metadata":{"uid":"claim-id"}}`, false, 403},
-		{"unconfigured", identity, pod, claim, false, 503},
-		{"GitHub error", identity, pod, claim, true, 502},
-		{"mint", identity, pod, claim, true, 200},
+		{"no token", identity, pod, "", claim, true, 401},
+		{"unauthenticated", strings.Replace(identity, "true", "false", 1), pod, "", claim, true, 401},
+		{"wrong audience", strings.Replace(identity, "sandbox-gateway", "kubernetes", 1), pod, "", claim, true, 401},
+		{"outside namespace", strings.Replace(identity, "sandbox:", "sandbox-system:", 1), pod, "", claim, true, 401},
+		{"not pod bound", strings.Replace(identity, "pod-name", "other", 1), pod, "", claim, true, 401},
+		{"replaced pod", strings.Replace(identity, "pod-id", "old-id", 1), pod, "", claim, true, 403},
+		{"terminating pod", identity, strings.Replace(pod, `"uid":"pod-id"`, `"uid":"pod-id","deletionTimestamp":"2026-01-01T00:00:00Z"`, 1), "", claim, true, 403},
+		{"replaced sandbox", identity, strings.Replace(pod, "sandbox-id", "old-id", 1), "", claim, true, 403},
+		{"terminating sandbox", identity, pod, `{"metadata":{"uid":"sandbox-id","deletionTimestamp":"2026-01-01T00:00:00Z","ownerReferences":[{"kind":"SandboxClaim","controller":true,"name":"request","uid":"claim-id"}]}}`, claim, true, 403},
+		{"non-controller owner", identity, strings.Replace(pod, "true", "false", 1), "", claim, true, 403},
+		{"warm pool", identity, pod, "", claim, true, 403},
+		{"replaced claim", identity, pod, "", strings.Replace(claim, "claim-id", "new-id", 1), true, 403},
+		{"terminating claim", identity, pod, "", strings.Replace(claim, `"uid":"claim-id"`, `"uid":"claim-id","deletionTimestamp":"2026-01-01T00:00:00Z"`, 1), true, 403},
+		{"detached claim sandbox", identity, pod, "", `{"metadata":{"uid":"claim-id","annotations":{"sandbox.pandoks.com/github-repositories":"one,two.test"}},"spec":{"warmPoolRef":{"name":"sandbox"}},"status":{"sandbox":{"name":"other-sandbox"}}}`, true, 403},
+		{"missing claim", identity, pod, "", "", true, 403},
+		{"missing pool", identity, pod, "", `{"metadata":{"uid":"claim-id","annotations":{"sandbox.pandoks.com/github-repositories":"one,two.test"}}}`, true, 403},
+		{"unknown pool", identity, pod, "", strings.Replace(claim, `"sandbox"`, `"sandbox-other"`, 1), true, 403},
+		{"worker claim", identity, pod, "", `{"metadata":{"uid":"claim-id","labels":{"sandbox.pandoks.com/parent-uid":"parent-1"},"annotations":{"sandbox.pandoks.com/github-repositories":"one,two.test"}},"spec":{"warmPoolRef":{"name":"sandbox-blender"}}}`, true, 403},
+		{"no repositories", identity, pod, "", `{"metadata":{"uid":"claim-id"},"spec":{"warmPoolRef":{"name":"sandbox"}}}`, false, 403},
+		{"unconfigured", identity, pod, "", claim, false, 503},
+		{"GitHub error", identity, pod, "", claim, true, 502},
+		{"mint sandbox-run", identity, pod, "", strings.Replace(claim, `"sandbox"`, `"sandbox-run"`, 1), true, 200},
+		{"mint", identity, pod, "", claim, true, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kube := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -116,12 +126,20 @@ func TestGitHubTokens(t *testing.T) {
 				case "GET /api/v1/namespaces/sandbox/pods/warm":
 					_, _ = io.WriteString(w, tc.pod)
 				case "GET /apis/agents.x-k8s.io/v1beta1/namespaces/sandbox/sandboxes/adopted":
+					if tc.sandbox != "" {
+						_, _ = io.WriteString(w, tc.sandbox)
+						break
+					}
 					ownerKind := "SandboxClaim"
 					if tc.name == "warm pool" {
 						ownerKind = "SandboxWarmPool"
 					}
 					_, _ = fmt.Fprintf(w, `{"metadata":{"uid":"sandbox-id","ownerReferences":[{"kind":%q,"controller":true,"name":"request","uid":"claim-id"}]}}`, ownerKind)
 				case "GET /apis/extensions.agents.x-k8s.io/v1beta1/namespaces/sandbox/sandboxclaims/request":
+					if tc.claim == "" {
+						http.NotFound(w, r)
+						break
+					}
 					_, _ = io.WriteString(w, tc.claim)
 				default:
 					t.Errorf("unexpected Kubernetes request: %s %s", r.Method, r.URL)
@@ -149,17 +167,20 @@ func TestGitHubTokens(t *testing.T) {
 				"kubernetes.io/serviceaccount/token":  {Data: []byte("gateway")},
 				"github/private-key.pem":              {Data: pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})},
 			}
+			kubeClient, err := newKubeClient(secrets)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kubeClient.api.baseURL = kube.URL
 			var handler *githubTokens
-			var err error
 			if tc.configured {
-				handler, err = newGitHubTokens(secrets, 123, 456, "github/private-key.pem")
+				handler, err = newGitHubTokens(kubeClient, secrets, 123, 456, "github/private-key.pem")
 			} else {
-				handler, err = newGitHubTokens(secrets, 0, 0, "")
+				handler, err = newGitHubTokens(kubeClient, secrets, 0, 0, "")
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			handler.kube.baseURL = kube.URL
 			handler.github.baseURL = github.URL
 			gateway := httptest.NewServer(handler)
 			defer gateway.Close()

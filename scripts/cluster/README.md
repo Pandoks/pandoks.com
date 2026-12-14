@@ -50,11 +50,11 @@ the **bootstrap layer** at `k3s/bootstrap/<env>` instead (helm charts, CRDs, bas
 two are separate kustomize paths — to deploy a fresh cluster end-to-end, run
 `deploy <env> --bootstrap` first, then `deploy <env>` again without the flag.
 
-| Environment | Description                                                                                                           |
-| ----------- | --------------------------------------------------------------------------------------------------------------------- |
-| `local`     | Local k3d cluster. ImageRegistry: `local-registry:5000`, ImageTag: `latest`. Reads the `dev` stack.                   |
-| `dev`       | Dev cloud cluster. ImageRegistry: `ghcr.io/pandoks`, ImageTag: branch name (or `latest` on main/master). Reads `dev`. |
-| `prod`      | Production cloud cluster. ImageRegistry: `ghcr.io/pandoks`, ImageTag: `latest`. Reads `production`.                   |
+| Environment | Description                                                                                                                                                                                        |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `local`     | Local k3d cluster. ImageRegistry: `local-registry:5000`, ImageTag: `latest`. Reads the `dev` stack.                                                                                                |
+| `dev`       | Dev cloud cluster. ImageRegistry: `ghcr.io/pandoks`, ImageTag: sanitized branch name (non-`[a-zA-Z0-9._-]` runs -> `-` per `docker/metadata-action`, or `latest` on `main`/`master`). Reads `dev`. |
+| `prod`      | Production cloud cluster. ImageRegistry: `ghcr.io/pandoks`, ImageTag: `latest`. Reads `production`.                                                                                                |
 
 | Option         | Description                                                                  |
 | -------------- | ---------------------------------------------------------------------------- |
@@ -70,13 +70,13 @@ using `--dry-run`).
 
 The `deploy` command renders templates with these substitutions before applying:
 
-| Variable                | Description                                  |
-| ----------------------- | -------------------------------------------- |
-| `${ImageRegistry}`      | Container registry (local-registry or GHCR). |
-| `${ImageTag}`           | Image tag (latest or branch name).           |
-| `${IsLocal}`            | `'true'` or `'false'` for conditional logic. |
-| `${<Output>}`           | Any Pulumi stack output by name.             |
-| `${<Secret> \| base64}` | Base64 encode a secret value.                |
+| Variable                | Description                                    |
+| ----------------------- | ---------------------------------------------- |
+| `${ImageRegistry}`      | Container registry (local-registry or GHCR).   |
+| `${ImageTag}`           | Image tag (`latest` or sanitized branch name). |
+| `${IsLocal}`            | `'true'` or `'false'` for conditional logic.   |
+| `${<Output>}`           | Any Pulumi stack output by name.               |
+| `${<Secret> \| base64}` | Base64 encode a secret value.                  |
 
 ## sandbox
 
@@ -87,26 +87,36 @@ gVisor sandboxes via `SandboxClaim`s in the `sandbox` namespace. It refuses `pro
 ./scripts/cluster/main.sh sandbox <local|dev> <subcommand> [options] [args...]
 ```
 
-| Subcommand | Description                                                                                                       |
-| ---------- | ----------------------------------------------------------------------------------------------------------------- |
-| `create`   | Claim a sandbox from the warm pool, wait until Ready, and print only its name to stdout.                          |
-| `exec`     | Run a command in a sandbox and return its exit code.                                                              |
-| `run`      | Run a command or shell in a new sandbox and delete it on exit, or submit with `--detach` and print only its name. |
-| `status`   | Print JSON status (`name`, `pod`, `phase`, `exitCode`, `reason`, `message`, `expiresAt`).                         |
-| `logs`     | Print or `--follow` container logs for a sandbox.                                                                 |
-| `list`     | Print active claims (`NAME`, `READY`, `CREATED`, `EXPIRES`).                                                      |
-| `delete`   | Delete a claim and wait until its backing pod is gone.                                                            |
+| Subcommand | Description                                                                                                                 |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `create`   | Claim a sandbox from the warm pool, wait until Ready, and print only its name to stdout.                                    |
+| `exec`     | Run a command in a sandbox and return its exit code.                                                                        |
+| `run`      | Run a command or shell in a new sandbox and delete it on exit, or submit with `--detach` and print only its name.           |
+| `tool`     | Run one tool via `sandbox-run <name>` over binary noninteractive stdin/stdout in a temporary sandbox and delete it on exit. |
+| `status`   | Print JSON status (`name`, `pod`, `phase`, `exitCode`, `reason`, `message`, `expiresAt`).                                   |
+| `logs`     | Print or `--follow` container logs for a sandbox.                                                                           |
+| `list`     | Print active claims (`NAME`, `READY`, `CREATED`, `EXPIRES`).                                                                |
+| `delete`   | Delete a claim and wait until its backing pod is gone.                                                                      |
 
-| Option          | Subcommands     | Description                                                                                       |
-| --------------- | --------------- | ------------------------------------------------------------------------------------------------- |
-| `--detach`      | `run`           | Submit `<command>` to the cold `sandbox-run` pool without waiting.                                |
-| `--follow`/`-f` | `logs`          | Stream logs until the container exits.                                                            |
-| `--ttl`         | `create`, `run` | Absolute lifetime from claim creation (`<N><s\|m\|h>`, default `1h`). Expiry deletes the sandbox. |
-| `--repo`        | `create`, `run` | GitHub repository name without the owner. Repeat for each repository.                             |
+| Option          | Subcommands     | Description                                                                                                                          |
+| --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `--detach`      | `run`           | Submit `<command>` to the cold `sandbox-run` pool without waiting.                                                                   |
+| `--follow`/`-f` | `logs`          | Stream logs until the container exits.                                                                                               |
+| `--ttl`         | `create`, `run` | Absolute lifetime from claim creation (`<N><s\|m\|h>`, default `1h`). Expiry deletes the sandbox.                                    |
+| `--repo`        | `create`, `run` | GitHub repository name without the owner. Repeat for each repository.                                                                |
+| `--tool`        | `create`, `run` | Async worker tool name (lowercase DNS label, not `run`). Repeat for each tool; sets `sandbox.pandoks.com/tools` (absent by default). |
 
 On dev, `--repo` grants every process in the sandbox read access to the named repositories in the
 GitHub App installation. Git over HTTPS uses the [gateway](../../packages/sandbox/README.md#gateway)
 automatically. Local records the names but has no GitHub App.
+
+`--tool` sets `sandbox.pandoks.com/tools` on the `SandboxClaim`; the gateway controls which tool
+names are enabled (currently `blender` CPU only). `tool <name>` runs
+`run --tool <name> -- sandbox-run <name>` with no TTY so stdin/stdout stay binary-clean and stderr
+stays separate; invoke `./scripts/cluster/main.sh` or `pnpm --silent cluster` when redirecting
+binary streams so `pnpm` does not write a header to stdout. Each tool run transfers one file up to
+256 MiB each way, allows one active or retained `run-*` child per live parent, and can be inspected
+directly from the host CLI with `status` (JSON) and `logs`.
 
 `exec` and attached `run` always forward stdin. They allocate a TTY only when stdin and stdout are
 both terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal
@@ -133,6 +143,35 @@ claim=$(./scripts/cluster/main.sh sandbox local run --detach --ttl 10m -- sh -c 
 ./scripts/cluster/main.sh sandbox local logs "${claim}" --follow
 ./scripts/cluster/main.sh sandbox local status "${claim}"
 ./scripts/cluster/main.sh sandbox local delete "${claim}"
+```
+
+### Tool Workers (Blender CPU)
+
+Use `./scripts/cluster/main.sh` or `pnpm --silent cluster` for clean binary input/output. See
+[packages/sandbox/README.md](../../packages/sandbox/README.md#tool-workers) for packed `.blend` and
+Python script inputs.
+
+```sh
+# Direct one-shot render (binary stdin/stdout)
+pnpm --silent cluster sandbox local tool blender <scene.blend >frame.png
+
+# Detached worker run inside a named live parent (max 256 MiB each way, 1 child per parent)
+parent=$(pnpm --silent cluster sandbox local create --ttl 30m --tool blender)
+run=$(pnpm --silent cluster sandbox local exec "${parent}" -- sandbox-run --detach blender <scene.blend)
+pnpm --silent cluster sandbox local exec "${parent}" -- sandbox-run status "${run}"
+pnpm --silent cluster sandbox local status "${run}"
+pnpm --silent cluster sandbox local logs "${run}" --follow
+pnpm --silent cluster sandbox local exec "${parent}" -- sandbox-run output "${run}" >frame.png
+pnpm --silent cluster sandbox local exec "${parent}" -- sandbox-run delete "${run}"
+pnpm --silent cluster sandbox local delete "${parent}"
+
+# Agent workflow using /workspace paths (requires dev LLM proxy or isolated local proxy; default local returns 503)
+parent=$(pnpm --silent cluster sandbox local create --tool blender)
+pnpm --silent cluster sandbox local exec "${parent}" -- sh -c 'cat >/workspace/scene.py' <scene.py
+pnpm --silent cluster sandbox local exec "${parent}" -- claude -p --tools Bash --allowedTools 'Bash(sandbox-run:*)' \
+  'Run sandbox-run blender scene.py render.png'
+pnpm --silent cluster sandbox local exec "${parent}" -- cat /workspace/render.png >render.png
+pnpm --silent cluster sandbox local delete "${parent}"
 ```
 
 ### Local k3d Cluster
