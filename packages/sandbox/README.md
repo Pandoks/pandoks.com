@@ -23,8 +23,10 @@ pnpm --filter @pandoks.com/sandbox test
 - **LLM proxy (`:8080`)**: reverse proxy accepting `POST` only on `/v1/messages`,
   `/v1/chat/completions`, and `/v1/responses`. It enforces an `api/` model prefix, replaces caller
   credentials with `--llm-api-key`, forwards only allowed request headers, caps bodies at `16 MiB`,
-  and streams responses. `k3s/overlays/dev/` adds the upstream flags and the Tailscale egress
-  Service. On `local`, no upstream is configured and valid requests return `503`.
+  and streams responses. `k3s/overlays/sandbox/template.yaml` sets Claude Code's
+  `ANTHROPIC_DEFAULT_*_MODEL` aliases to `api/` models so default `claude` invocations pass that
+  check. `k3s/overlays/dev/` adds the upstream flags and the Tailscale egress Service. On `local`,
+  no upstream is configured and valid requests return `503`.
 - **GitHub tokens (`:8080`)**: `sandbox-github-token` sends the projected ServiceAccount token to
   `POST /github/token`. The gateway verifies its `sandbox-gateway` audience and pod binding with
   TokenReview, follows the pod's Sandbox and SandboxClaim owners, and requests a one-hour GitHub App
