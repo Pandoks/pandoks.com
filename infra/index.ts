@@ -12,16 +12,14 @@ import './dev.ts';
 
 let coreOutputs: Record<string, unknown> = {};
 if (isCoreStack) {
-  const [cloudflare, storage, vps] = await Promise.all([
+  const [cloudflare, storage] = await Promise.all([
     import('./cloudflare.ts'),
     import('./storage.ts'),
-    import('./vps/vps.ts'),
     import('./runner/runner.ts')
   ]);
   coreOutputs = {
     ...cloudflare.outputs,
-    ...storage.outputs,
-    ...vps.outputs
+    ...storage.outputs
   };
 }
 
