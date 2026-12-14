@@ -12,7 +12,7 @@ usage() {
   printf "      Usage: deploy <local|dev|prod> [--bootstrap] [--dry-run]\n\n" >&2
 
   printf "  %bsandbox%b         Manage isolated gVisor agent sandboxes\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Usage: sandbox <local|dev> <create|exec|run|status|logs|list|delete>\n\n" >&2
+  printf "      Usage: sandbox <local|dev> <create|exec|run|tool|status|logs|list|delete>\n\n" >&2
 
   printf "Run '%s <command> --help' for more information on a command.\n\n" "$0" >&2
 
@@ -87,7 +87,7 @@ usage_deploy() {
   printf "  %bdev%b\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Deploy to dev cloud cluster with:\n" >&2
   printf "        - ImageRegistry: ghcr.io/pandoks\n" >&2
-  printf "        - ImageTag: <branch-name> (or 'latest' on main/master)\n" >&2
+  printf "        - ImageTag: sanitized <branch-name> (non-[A-Za-z0-9._-] runs -> '-', or 'latest' on main/master)\n" >&2
   printf "        - IsLocal: false\n" >&2
   printf "        - Pulumi stack: 'dev'\n\n" >&2
   printf "  %bprod%b\n" "${GREEN}" "${NORMAL}" >&2
@@ -112,7 +112,7 @@ usage_deploy() {
 
   printf "%bTemplate Variables:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  \${ImageRegistry}     - Container registry (local or GHCR)\n" >&2
-  printf "  \${ImageTag}          - Image tag (latest or branch name)\n" >&2
+  printf "  \${ImageTag}          - Image tag (latest or sanitized branch name)\n" >&2
   printf "  \${IsLocal}           - 'true' or 'false' for conditional logic\n" >&2
   printf "  \${<Output>}          - Any Pulumi stack output by name\n" >&2
   printf "  \${<Secret> | base64} - Base64 encode a secret value\n\n" >&2
@@ -139,18 +139,22 @@ usage_sandbox() {
   printf "  %bdev%b             Dev cluster via Tailscale (context: dev-cluster.tailb2c81d.ts.net)\n\n" "${GREEN}" "${NORMAL}" >&2
 
   printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  %bcreate%b [--ttl <dur>] [--repo <name>]...\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bcreate%b [--ttl <dur>] [--repo <name>]... [--tool <name>]...\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Create a SandboxClaim against the warm pool, wait until Ready,\n" >&2
   printf "      and print its name to stdout.\n\n" >&2
 
   printf "  %bexec%b <name> [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Run a command inside a sandbox and return its exit code.\n\n" >&2
 
-  printf "  %brun%b [--detach] [--ttl <dur>] [--repo <name>]... [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %brun%b [--detach] [--ttl <dur>] [--repo <name>]... [--tool <name>]... [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Create a sandbox, run a command or shell, and delete it on exit.\n" >&2
   printf "      Return the command's exit code, or 1 if cleanup fails after 0.\n" >&2
   printf "      With --detach, submit <command> to sandbox-run and print its name\n" >&2
   printf "      without waiting (do not pass secrets in argv).\n\n" >&2
+
+  printf "  %btool%b <name>\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Run one tool via sandbox-run over binary noninteractive stdin/stdout\n" >&2
+  printf "      in a temporary sandbox and delete it on exit.\n\n" >&2
 
   printf "  exec and attached run forward stdin, allocate a TTY only when stdin\n" >&2
   printf "  and stdout are terminals, and open /bin/bash with no command.\n\n" >&2
@@ -178,13 +182,17 @@ usage_sandbox() {
   printf "      Expiry deletes the sandbox.\n\n" >&2
   printf "  %b--repo%b <name>\n" "${YELLOW}" "${NORMAL}" >&2
   printf "      Request read-only GitHub access (repeatable, name without owner, dev only)\n\n" >&2
+  printf "  %b--tool%b <name>\n" "${YELLOW}" "${NORMAL}" >&2
+  printf "      Grant async worker tool access (repeatable, lowercase DNS label,\n" >&2
+  printf "      not 'run'; sets sandbox.pandoks.com/tools; gateway enables tools)\n\n" >&2
 
   printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %s sandbox local run -- uname -a\n" "$0" >&2
+  printf "  %s sandbox local tool blender <scene.blend >frame.png\n" "$0" >&2
   printf "  %s sandbox local run --detach --ttl 10m -- uname -a\n" "$0" >&2
   printf "  %s sandbox local status <name>\n" "$0" >&2
   printf "  %s sandbox local logs <name> --follow\n" "$0" >&2
-  printf "  %s sandbox local create --ttl 30m\n" "$0" >&2
+  printf "  %s sandbox local create --ttl 30m --tool blender\n" "$0" >&2
   printf "  %s sandbox local exec <name> -- ls -la /workspace\n" "$0" >&2
   printf "  %s sandbox local list\n" "$0" >&2
   printf "  %s sandbox local delete <name>\n\n" "$0" >&2

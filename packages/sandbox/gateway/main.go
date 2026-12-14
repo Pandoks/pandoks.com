@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 const (
 	egressAddr        = ":3128"
 	apiAddr           = ":8080"
+	workerAddr        = ":8081"
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 30 * time.Second
 	idleTimeout       = 60 * time.Second
@@ -20,12 +23,20 @@ const (
 
 func main() {
 	allowlist := make(map[string]struct{})
+	tools := make(map[string]struct{})
 	var llmUpstream, llmDialAddr, llmAPIKey string
 	var githubAppID, githubInstallationID int64
 	var githubPrivateKey string
 
 	flag.Func("allow-host", "allowed exact egress hostname (repeatable)", func(host string) error {
 		allowlist[strings.ToLower(host)] = struct{}{}
+		return nil
+	})
+	flag.Func("tool", "allowed async run tool name (repeatable)", func(tool string) error {
+		if !isValidToolName(tool) {
+			return fmt.Errorf("invalid --tool %q (must be a lowercase DNS label other than run)", tool)
+		}
+		tools[tool] = struct{}{}
 		return nil
 	})
 	flag.StringVar(&llmUpstream, "llm-upstream", "", "base URL of the LLM upstream (empty disables forwarding)")
@@ -44,12 +55,23 @@ func main() {
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
-	tokens, err := newGitHubTokens(os.DirFS("/var/run/secrets"), githubAppID, githubInstallationID, githubPrivateKey)
+	secrets := os.DirFS("/var/run/secrets")
+	kube, err := newKubeClient(secrets)
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
+	tokens, err := newGitHubTokens(kube, secrets, githubAppID, githubInstallationID, githubPrivateKey)
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
+	runs, err := newRunGateway(kube, runDataDir, tools)
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
+
 	api := http.NewServeMux()
 	api.Handle("POST /github/token", tokens)
+	runs.registerAgentRoutes(api)
 	api.Handle("/", llmHandler)
 
 	egressListener, err := net.Listen("tcp4", egressAddr) // #nosec G102 -- sandbox pods must connect; NetworkPolicy restricts access
@@ -60,16 +82,19 @@ func main() {
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
+	workerListener, err := net.Listen("tcp4", workerAddr) // #nosec G102 -- worker pods must connect; NetworkPolicy restricts access
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
 
-	egressServer := newHTTPServer(newEgressProxy(allowlist))
-	apiServer := newHTTPServer(api)
+	errCh := make(chan error, 3)
+	go func() { errCh <- newHTTPServer(newEgressProxy(allowlist)).Serve(egressListener) }()
+	go func() { errCh <- newHTTPServer(api).Serve(apiListener) }()
+	go func() { errCh <- newHTTPServer(runs.workerHandler()).Serve(workerListener) }()
+	go runs.startGC(context.Background())
 
-	errCh := make(chan error, 2)
-	go func() { errCh <- egressServer.Serve(egressListener) }()
-	go func() { errCh <- apiServer.Serve(apiListener) }()
-
-	log.Printf("sandbox-gateway listening (egress=%s api=%s allowlist=%d upstream_configured=%t)",
-		egressListener.Addr(), apiListener.Addr(), len(allowlist), llmUpstream != "")
+	log.Printf("sandbox-gateway listening (egress=%s api=%s worker=%s allowlist=%d tools=%d upstream_configured=%t)",
+		egressListener.Addr(), apiListener.Addr(), workerListener.Addr(), len(allowlist), len(tools), llmUpstream != "")
 
 	log.Fatalf("sandbox-gateway: %v", <-errCh)
 }

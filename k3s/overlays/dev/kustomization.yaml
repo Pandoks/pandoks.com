@@ -32,17 +32,17 @@ patches:
         path: /spec/template/spec/containers/0/args/-
         value: --github-private-key=github/private-key.pem
       - op: add
-        path: /spec/template/spec/containers/0/volumeMounts
+        path: /spec/template/spec/containers/0/volumeMounts/-
         value:
-          - name: github
-            mountPath: /var/run/secrets/github
-            readOnly: true
+          name: github
+          mountPath: /var/run/secrets/github
+          readOnly: true
       - op: add
-        path: /spec/template/spec/volumes
+        path: /spec/template/spec/volumes/-
         value:
-          - name: github
-            secret:
-              secretName: sandbox-github
+          name: github
+          secret:
+            secretName: sandbox-github
   - target:
       kind: NetworkPolicy
       name: sandbox-gateway

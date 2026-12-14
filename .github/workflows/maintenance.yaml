@@ -42,6 +42,7 @@ jobs:
           - clickhouse-backup
           - sandbox
           - sandbox-gateway
+          - sandbox-blender
           - charts/postgres
           - charts/valkey
           - charts/clickhouse

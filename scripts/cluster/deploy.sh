@@ -19,7 +19,7 @@ deploy_compute_vars() {
           deploy_compute_vars_branch=$(git rev-parse --abbrev-ref HEAD 2> /dev/null || echo "main")
           case "${deploy_compute_vars_branch}" in
             main | master) deploy_compute_vars_image_tag="latest" ;;
-            *) deploy_compute_vars_image_tag="${deploy_compute_vars_branch}" ;;
+            *) deploy_compute_vars_image_tag=$(printf '%s' "${deploy_compute_vars_branch}" | sed -E 's/[^a-zA-Z0-9._-]+/-/g') ;;
           esac
           ;;
         prod) deploy_compute_vars_image_tag="latest" ;;

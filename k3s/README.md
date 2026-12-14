@@ -23,7 +23,7 @@ k3s/
     monitoring/              # HAProxy Grafana dashboards
   overlays/                  # deploy <env> (includes base + bootstrap/<env>)
     local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
-    sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, gateway, templates, warm/detached pools
+    sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, gateway (4Gi local-path PVC), templates, warm/detached/blender pools
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
     dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, CLIProxyAPI egress Service, GitHub App)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
@@ -81,10 +81,13 @@ kubectl --context <tailscale-context> get pods
 ```
 
 For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Make
-`ghcr.io/pandoks/sandbox` and `ghcr.io/pandoks/sandbox-gateway` public in GitHub Packages settings
-right after each package’s first publish on `main`. `maintenance.yaml` pulls every package
-anonymously, the sandbox e2e suite defaults to each package’s `:latest` image without its image
-flag, and dev pulls both without a pull secret.
+`ghcr.io/pandoks/sandbox`, `ghcr.io/pandoks/sandbox-gateway`, and `ghcr.io/pandoks/sandbox-blender`
+public in GitHub Packages settings right after each package’s first publish on `main`.
+`maintenance.yaml` pulls every package anonymously, the sandbox e2e suite defaults to each package’s
+`:latest` image without its image flag, and dev pulls them without a pull secret.
+
+`sandbox-gateway` runs as a single `Recreate` replica with a `4Gi` `ReadWriteOnce` `local-path` PVC
+(`sandbox-gateway-data`) for short-lived tool-run I/O with no backups.
 
 Only the `dev` stack requires `SandboxGithubAppId`, `SandboxGithubInstallationId` and the secret
 `SandboxGithubPrivateKey` (PEM). Install a GitHub App with read-only Contents permission on the

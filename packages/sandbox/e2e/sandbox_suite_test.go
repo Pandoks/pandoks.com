@@ -11,11 +11,12 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var sandboxImage, gatewayImage string
+var sandboxImage, gatewayImage, blenderImage string
 
 func init() {
 	flag.StringVar(&sandboxImage, "sandbox-image", "ghcr.io/pandoks/sandbox:latest", "Sandbox image to test")
 	flag.StringVar(&gatewayImage, "sandbox-gateway-image", "ghcr.io/pandoks/sandbox-gateway:latest", "Sandbox gateway image to test")
+	flag.StringVar(&blenderImage, "sandbox-blender-image", "ghcr.io/pandoks/sandbox-blender:latest", "Sandbox blender image to test")
 }
 
 func TestSandbox(t *testing.T) {
@@ -34,6 +35,7 @@ var _ = SynchronizedBeforeSuite(func() {
 	renderedSandbox := e2e.MustRun("", "kubectl", "kustomize", "../../../k3s/overlays/sandbox")
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox:${ImageTag}", sandboxImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-gateway:${ImageTag}", gatewayImage)
+	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-blender:${ImageTag}", blenderImage)
 	renderedSandbox = strings.Replace(renderedSandbox, "replicas: 2", "replicas: 1", 1)
 
 	e2e.MustRun(renderedSandbox, "kubectl", "apply", "--server-side", "--force-conflicts", "-f", "-")

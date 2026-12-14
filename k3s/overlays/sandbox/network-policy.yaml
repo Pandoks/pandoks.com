@@ -39,6 +39,31 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: allow-sandbox-worker-to-gateway
+  namespace: sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-worker
+      app.kubernetes.io/part-of: sandbox
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sandbox-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sandbox-gateway
+              app.kubernetes.io/part-of: sandbox
+      ports:
+        - protocol: TCP
+          port: 8081
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: sandbox-gateway
   namespace: sandbox-system
 spec:
@@ -63,6 +88,17 @@ spec:
           port: 3128
         - protocol: TCP
           port: 8080
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sandbox
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sandbox-worker
+              app.kubernetes.io/part-of: sandbox
+      ports:
+        - protocol: TCP
+          port: 8081
   egress:
     - to:
         - namespaceSelector:
