@@ -14,6 +14,7 @@ users:
 
 packages:
   - curl
+  - jq
 
 write_files:
   - path: /etc/ssh/sshd_config
@@ -42,7 +43,7 @@ write_files:
           type filter hook prerouting priority dstnat - 10; policy accept;
 
           ct state established,related accept comment "Return traffic"
-          iifname { "lo", "tailscale0", "cni0", "${PRIVATE_INTERFACE}" } accept comment "Internal interfaces"
+          iifname { "lo", "cni0", ${INTERNAL_INTERFACES} } accept comment "Internal interfaces"
           iifname "flannel*" accept comment "K3s Flannel"
           udp dport 41641 accept comment "Tailscale"
 
@@ -58,8 +59,8 @@ write_files:
           iif "lo" accept comment "Loopback"
           iifname "tailscale0" accept comment "Tailscale interface"
           iifname "cni0" accept comment "K3s CNI bridge"
-          iifname "flannel.1" accept comment "K3s Flannel"
-          iifname "${PRIVATE_INTERFACE}" ip saddr ${PRIVATE_IP_RANGE} accept comment "Private network"
+          iifname "flannel*" accept comment "K3s Flannel"
+          ${PRIVATE_INPUT}
 
           udp dport 41641 accept comment "Tailscale"
 
@@ -81,15 +82,15 @@ write_files:
           ip6 daddr { fe80::a9fe:a9fe, fd00:ec2::254 } meta skuid != 0 drop
         }
       }
-  - path: /etc/netplan/60-private.yaml
+  - path: ${NETWORK_CONFIG_PATH}
     owner: root:root
     permissions: '0600'
     encoding: b64
-    content: ${PRIVATE_NETPLAN}
+    content: ${NETWORK_CONFIG}
 
 runcmd:
   - set -eu
-  - netplan apply
+  - ${NETWORK_SETUP}
   - systemctl enable nftables
   - nft -f /etc/nftables.conf
   - |
@@ -101,12 +102,28 @@ runcmd:
       --hostname "${TAILSCALE_HOSTNAME}" \
       --accept-dns=false
   - |
+    private_ip="${NODE_IP}"
+    node_ip="$private_ip"
+    if [ -z "$private_ip" ]; then
+      tailscale wait
+      node_ip="$(tailscale ip -4)"
+    fi
+
     join=""
     if [ "${ROLE}" = "bootstrap" ]; then
       join="--cluster-init"
     fi
     until [ -n "$join" ]; do
-      for server in ${SERVERS}; do
+      for peer in ${SERVERS}; do
+        server="$peer"
+        if [ -z "$private_ip" ]; then
+          server="$(tailscale ip -4 "$peer")" || continue
+          identity="$(tailscale whois --json "$server")" || continue
+          printf '%s\n' "$identity" | jq -e --arg peer "$peer" '
+            (.Node.Name | split(".")[0]) == $peer and
+            (.Node.Tags | arrays | index("tag:control-plane") and index("tag:${STAGE_NAME}"))
+          ' >/dev/null || continue
+        fi
         if curl -ksf --max-time 5 -o /dev/null "https://$server:6443/ping"; then
           join="--server=https://$server:6443"
           break
@@ -116,18 +133,19 @@ runcmd:
     done
 
     installer="$(curl -sfL https://get.k3s.io)"
-    export INSTALL_K3S_VERSION="v1.36.5+k3s1"
+    export INSTALL_K3S_VERSION="v1.36.7+k3s1"
     if [ "${ROLE}" = "worker" ]; then
       K3S_TOKEN="${K3S_TOKEN}" sh -c "$installer" - agent "$join" \
-        --node-ip="${NODE_IP}" \
+        --node-ip="$node_ip" \
         --flannel-iface="${PRIVATE_INTERFACE}" ${K3S_NODE_ARGS}
     else
       K3S_TOKEN="${K3S_TOKEN}" K3S_AGENT_TOKEN="${K3S_AGENT_TOKEN}" sh -c "$installer" - server "$join" \
         --disable=traefik \
         --disable=servicelb \
-        --node-ip="${NODE_IP}" \
-        --advertise-address="${NODE_IP}" \
-        --tls-san="${NODE_IP}" \
+        --node-ip="$node_ip" \
+        --advertise-address="$node_ip" \
+        --tls-san="$node_ip" \
+        --flannel-backend="${FLANNEL_BACKEND}" \
         --flannel-iface="${PRIVATE_INTERFACE}" \
         --etcd-expose-metrics \
         --etcd-s3 \

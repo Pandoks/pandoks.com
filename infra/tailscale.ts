@@ -90,7 +90,7 @@ if (isProduction) {
           {
             action: 'check',
             src: ['pandoks@github'],
-            dst: ['tag:hetzner', 'tag:ovh'],
+            dst: ['tag:hetzner', 'tag:ovh', 'tag:ec2'],
             users: ['autogroup:nonroot', 'root']
           },
           {
@@ -111,6 +111,7 @@ if (isProduction) {
           'tag:funnel': ['pandoks@github'],
           'tag:hetzner': ['pandoks@github'],
           'tag:ovh': ['pandoks@github'],
+          'tag:ec2': ['pandoks@github'],
           'tag:k8s-operator': ['tag:k8s-operator'],
           'tag:k8s': ['tag:k8s-operator'],
           'tag:control-plane': ['pandoks@github'],

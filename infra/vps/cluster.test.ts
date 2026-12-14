@@ -7,7 +7,9 @@ const SMALL = ovh.vm({ flavor: 'd2-4' });
 const LARGE = ovh.vm({ flavor: 'b2-7' });
 const NETWORK = ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11, region: 'US-EAST-VA-1' });
 
-function plan(cluster: Omit<Cluster<Hardware>, 'network'> & { network?: Hardware['network'] }) {
+function plan(
+  cluster: Omit<Cluster<Hardware>, 'network'> & { network?: Cluster<Hardware>['network'] }
+) {
   return planCluster({ stage: 'dev', name: 'cluster', cluster: { network: NETWORK, ...cluster } });
 }
 
@@ -74,6 +76,34 @@ void test('a node takes its name, address and join list from its number', () => 
   assert.deepEqual(nodes[3].labels, { role: 'db' });
   assert.deepEqual(nodes[3].taints, ['role=db:NoSchedule']);
   assert.ok(nodes.every((node) => !node.initialize));
+});
+
+void test('tailnet peers use hostnames in server number order and exclude the node itself', () => {
+  const machine = ovh.vm({ flavor: 'd2-4', region: 'US-EAST-VA-1' });
+  const nodes = plan({
+    network: 'tailnet',
+    pools: {
+      server: { role: 'control-plane', machines: [{ machine, nodes: [12, 10] }] },
+      worker: {
+        role: 'worker',
+        machines: [
+          { machine, nodes: [20] },
+          { machine: { provider: 'other' }, nodes: [21] }
+        ]
+      }
+    }
+  });
+
+  assert.ok(nodes.every((node) => node.privateIp === undefined));
+  assert.deepEqual(
+    nodes.map((node) => node.servers),
+    [
+      ['dev-cluster-server-10'],
+      ['dev-cluster-server-12'],
+      ['dev-cluster-server-10', 'dev-cluster-server-12'],
+      ['dev-cluster-server-10', 'dev-cluster-server-12']
+    ]
+  );
 });
 
 void test('pool order, row order and other nodes never change a node', () => {
