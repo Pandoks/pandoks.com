@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { planCluster, type Cluster, type Hardware } from './cluster.ts';
+import * as ovh from './ovh.ts';
+
+const SMALL = ovh.vm({ flavor: 'd2-4' });
+const LARGE = ovh.vm({ flavor: 'b2-7' });
+const NETWORK = ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11, region: 'US-EAST-VA-1' });
+
+function plan(cluster: Omit<Cluster<Hardware>, 'network'> & { network?: Hardware['network'] }) {
+  return planCluster({ stage: 'dev', name: 'cluster', cluster: { network: NETWORK, ...cluster } });
+}
+
+const servers = (nodes: number[]) => ({
+  role: 'control-plane' as const,
+  machines: [{ machine: SMALL, nodes }]
+});
+
+const workers = (nodes: number[]) => ({
+  role: 'worker' as const,
+  machines: [{ machine: SMALL, nodes }]
+});
+
+void test('a node takes its name, address and join list from its number', () => {
+  const nodes = plan({
+    network: ovh.vrack({ cidr: '10.7.0.0/16', vlan: 11, region: 'US-EAST-VA-1' }),
+    pools: {
+      'control-plane': servers([10, 11]),
+      database: {
+        role: 'worker',
+        labels: { role: 'db' },
+        taints: ['role=db:NoSchedule'],
+        machines: [
+          { machine: SMALL, nodes: [30] },
+          { machine: LARGE, nodes: [41] }
+        ]
+      }
+    }
+  });
+
+  assert.deepEqual(
+    nodes.map(({ name, hostname, privateIp, servers }) => ({ name, hostname, privateIp, servers })),
+    [
+      {
+        name: 'cluster-control-plane-10',
+        hostname: 'dev-cluster-control-plane-10',
+        privateIp: '10.7.1.10',
+        servers: ['10.7.1.11']
+      },
+      {
+        name: 'cluster-control-plane-11',
+        hostname: 'dev-cluster-control-plane-11',
+        privateIp: '10.7.1.11',
+        servers: ['10.7.1.10']
+      },
+      {
+        name: 'cluster-database-30',
+        hostname: 'dev-cluster-database-30',
+        privateIp: '10.7.1.30',
+        servers: ['10.7.1.10', '10.7.1.11']
+      },
+      {
+        name: 'cluster-database-41',
+        hostname: 'dev-cluster-database-41',
+        privateIp: '10.7.1.41',
+        servers: ['10.7.1.10', '10.7.1.11']
+      }
+    ]
+  );
+  assert.deepEqual(
+    nodes.map(({ machine }) => machine),
+    [SMALL, SMALL, SMALL, LARGE]
+  );
+  assert.deepEqual(nodes[3].labels, { role: 'db' });
+  assert.deepEqual(nodes[3].taints, ['role=db:NoSchedule']);
+  assert.ok(nodes.every((node) => !node.initialize));
+});
+
+void test('pool order, row order and other nodes never change a node', () => {
+  const [, before] = plan({
+    pools: {
+      'control-plane': servers([10, 11]),
+      worker: workers([20, 22, 21])
+    }
+  }).filter((node) => node.role === 'worker');
+  const [after] = plan({
+    pools: {
+      worker: {
+        role: 'worker',
+        machines: [
+          { machine: LARGE, nodes: [35] },
+          { machine: SMALL, nodes: [22] }
+        ]
+      },
+      'control-plane': servers([11, 10])
+    }
+  }).filter((node) => node.name === 'cluster-worker-22');
+
+  assert.deepEqual(after, before);
+});
+
+void test('only the node that initialize names starts the cluster', () => {
+  const nodes = plan({
+    initialize: 10,
+    pools: {
+      'control-plane': servers([10]),
+      worker: workers([20])
+    }
+  });
+
+  assert.deepEqual(
+    nodes.map(({ name, initialize, servers }) => ({ name, initialize, servers })),
+    [
+      { name: 'cluster-control-plane-10', initialize: true, servers: [] },
+      { name: 'cluster-worker-20', initialize: false, servers: ['10.0.1.10'] }
+    ]
+  );
+});
+
+const refusals: [string, () => unknown, RegExp][] = [
+  ['a number below 2', () => plan({ pools: { server: servers([1]) } }), /from 2 to 99/],
+  ['a number above 99', () => plan({ pools: { server: servers([100]) } }), /from 2 to 99/],
+  ['a fractional number', () => plan({ pools: { server: servers([10.5]) } }), /from 2 to 99/],
+  [
+    'a number used by two pools',
+    () => plan({ pools: { server: servers([10]), worker: workers([10]) } }),
+    /10 is used twice/
+  ],
+  [
+    'a name that is not a hostname',
+    () => plan({ pools: { control_plane: servers([10]) } }),
+    /lowercase words/
+  ],
+  [
+    'workers with no control-plane node',
+    () => plan({ pools: { worker: workers([20]) } }),
+    /no control-plane node/
+  ],
+  [
+    'initialize on an empty cluster',
+    () => plan({ initialize: 10, pools: { server: servers([]) } }),
+    /only control-plane node/
+  ],
+  [
+    'initialize naming a node that does not exist',
+    () => plan({ initialize: 11, pools: { server: servers([10]) } }),
+    /only control-plane node/
+  ],
+  [
+    'initialize naming a worker',
+    () => plan({ initialize: 20, pools: { server: servers([10]), worker: workers([20]) } }),
+    /only control-plane node/
+  ],
+  [
+    'initialize beside a second control-plane node',
+    () => plan({ initialize: 10, pools: { server: servers([10, 11]) } }),
+    /only control-plane node/
+  ],
+  [
+    'a machine from another provider than the network',
+    () =>
+      plan({
+        pools: {
+          server: {
+            role: 'control-plane',
+            machines: [{ machine: { provider: 'other' }, nodes: [10] }]
+          }
+        }
+      }),
+    /other hardware on the ovh network/
+  ],
+  [
+    'a private network that is not a /16',
+    () => plan({ network: { ...NETWORK, cidr: '10.0.1.0/24' }, pools: {} }),
+    /private IPv4 network/
+  ],
+  [
+    'a public network that would allow public access to cluster ports',
+    () => plan({ network: { ...NETWORK, cidr: '203.0.0.0/16' }, pools: {} }),
+    /private IPv4 network/
+  ],
+  [
+    'an invalid private address',
+    () => plan({ network: { ...NETWORK, cidr: '10.256.0.0/16' }, pools: {} }),
+    /private IPv4 network/
+  ]
+];
+
+for (const [name, planInvalid, message] of refusals) {
+  void test(`planning refuses ${name}`, () => {
+    assert.throws(planInvalid, message);
+  });
+}

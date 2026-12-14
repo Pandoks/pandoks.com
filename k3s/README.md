@@ -60,8 +60,49 @@ pnpm local:build && pnpm local:push
 
 ## Cloud Clusters
 
-Pulumi provisions no dev or prod nodes. These commands require a running cluster with the Tailscale
-operator exposing its API.
+Pulumi provisions dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/vps.ts`;
+`infra/vps/cloud-config.yaml` installs k3s and Tailscale. A cluster with no nodes creates no
+resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
+`dev-cluster-control-plane-12` (hostname, Kubernetes node, Tailscale device) at `10.0.1.12`.
+
+- **Add a node:** add an unused number from 2 to 99 to a row's `nodes`. Control-plane nodes of
+  `cluster` take 10 to 19 (Prometheus scrapes etcd at `10.0.1.10-12`, MetalLB owns `.100-.200`).
+- **Start a cluster:** set its `initialize` to its only control-plane number and deploy, then remove
+  `initialize` in the change that adds more servers. Every other node waits for a server to answer.
+- **Change hardware:** add a row to `machines` with a new `machine` (e.g.
+  `ovh.vm({ flavor: 'b2-7' })`) and new numbers. Keep the row's `machine` unchanged while it has
+  nodes.
+- **Add a pool:** add a key under `pools` with its `role`, `machines` (rows of
+  `{ machine, nodes }`), and optional `labels` and `taints`, which apply when a node first
+  registers.
+- **Add a cluster:** add a key in `CLUSTERS` with `network: ovh.vrack({ cidr, vlan, region })`. A
+  cluster's nodes share one region. Give each cluster its own VLAN and private `/16` outside the k3s
+  ranges (`10.42` and `10.43`). It gets its own join token, etcd snapshots
+  (`kubernetes/<cluster>/etcd`), and API proxy (`<stage>-<cluster>`).
+- **Add a provider:** follow `infra/vps/ovh.ts` for the machine and network constructors,
+  `createNetwork`, and `createMachine`. In `infra/vps/vps.ts`, add its type to the `Provider` union
+  and its module to `PROVIDERS`. Register the explicit Pulumi provider in `infra/providers.ts`, add
+  its credentials to `infra/secrets.ts`, and list it under `pulumi:disable-default-providers` in
+  `Pulumi.yaml`. Add `tag:<provider>` to `tagOwners` and the SSH rule in `infra/tailscale.ts` for
+  the node keys.
+
+Pulumi protects each node, so removing its number or replacing its machine fails the deploy. Before
+a stack's first node, attach its Public Cloud project to a vRack, set the project ID, and grant
+OVHcloud VM credentials `securityGroup` IAM permission.
+
+```sh
+pulumi config set --stack dev OvhCloudProjectId <project-id>
+# Only the owner sets the production project ID
+AWS_PROFILE=pandoks-production pulumi config set --stack production OvhCloudProjectId <project-id>
+```
+
+OVHcloud VMs use an explicit security group allowing IPv4 and IPv6 UDP `41641` and the vRack private
+CIDR, and host nftables accepts nothing new on the public interface except Tailscale's UDP port and
+ICMPv6, NodePorts included. The API stays reachable on the private network and the tailnet, and the
+Tailscale operator (`<stage>-cluster`) is the supported login path. Host nftables drops forwarded
+pod and non-root IPv4 and IPv6 access to cloud instance metadata, while root on `hostNetwork` keeps
+access because cloud-init runs as root and host-network root is trusted (meaning root `hostNetwork`
+pods can read VM user-data).
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)
@@ -119,7 +160,8 @@ kubectl --context <tailscale-context> get pods
 ### HAProxy Ingress Controller
 
 `bootstrap/core/haproxy-ingress.yaml` installs the HAProxy ingress controller and exposes HTTP and
-HTTPS on node ports `30080` and `30443`.
+HTTPS on node ports `30080` and `30443`. Cloud nodes answer those only on the private network and
+the tailnet.
 
 Example `Ingress` resource:
 

@@ -15,6 +15,7 @@ if (isCoreStack) {
   const [cloudflare, storage] = await Promise.all([
     import('./cloudflare.ts'),
     import('./storage.ts'),
+    import('./vps/vps.ts'),
     import('./runner/runner.ts')
   ]);
   coreOutputs = {
