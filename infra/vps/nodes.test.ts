@@ -22,7 +22,7 @@ type Registration = {
   type: string;
   inputs: Record<string, unknown>;
   dependencies: string[];
-  protect: boolean;
+  protect: boolean | undefined;
   ignoreChanges: string[];
   replaceOnChanges: string[];
   beforeCreate: string[];
@@ -44,7 +44,7 @@ class RecordingMonitor extends MockMonitor {
         .getDependenciesList()
         .map((urn) => urn.split('::').at(-1)!)
         .sort(),
-      protect: request.getProtect() === true,
+      protect: request.hasProtect() ? request.getProtect() : undefined,
       ignoreChanges: request.getIgnorechangesList(),
       replaceOnChanges: request.getReplaceonchangesList(),
       beforeCreate: request.getHooks()?.getBeforeCreateList() ?? [],

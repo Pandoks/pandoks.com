@@ -132,7 +132,10 @@ export function createClusters<P extends Hardware>({
       };
       const provider: P['machine']['provider'] = node.machine.provider;
       const { physicalId } = node.machine;
-      const assignmentOptions = { hooks: { ...assignmentHooks, ...options.hooks } };
+      const assignmentOptions = {
+        protect: false,
+        hooks: { ...assignmentHooks, ...options.hooks }
+      };
       const assignments = [
         new pulumi.Stash(
           `${name}-${node.number}`,
