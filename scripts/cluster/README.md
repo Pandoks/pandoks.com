@@ -80,33 +80,42 @@ The `deploy` command renders templates with these substitutions before applying:
 
 ## sandbox
 
-`sandbox` creates, executes commands in, lists, and deletes isolated gVisor sandboxes via
-`SandboxClaim`s in the `sandbox` namespace. It refuses `prod`.
+`sandbox` creates, executes commands in, inspects, streams logs from, lists, and deletes isolated
+gVisor sandboxes via `SandboxClaim`s in the `sandbox` namespace. It refuses `prod`.
 
 ```sh
 ./scripts/cluster/main.sh sandbox <local|dev> <subcommand> [options] [args...]
 ```
 
-| Subcommand | Description                                                                                                                       |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `create`   | Claim a sandbox from the warm pool, wait until Ready, and print only its name to stdout.                                          |
-| `exec`     | Run a command in a sandbox and return its exit code.                                                                              |
-| `run`      | Run a command or shell in a new sandbox and delete it on exit. Return the command’s exit code, or `1` if cleanup fails after `0`. |
-| `list`     | Print active claims (`NAME`, `READY`, `CREATED`, `EXPIRES`).                                                                      |
-| `delete`   | Delete a claim and wait until its backing pod is gone.                                                                            |
+| Subcommand | Description                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `create`   | Claim a sandbox from the warm pool, wait until Ready, and print only its name to stdout.                          |
+| `exec`     | Run a command in a sandbox and return its exit code.                                                              |
+| `run`      | Run a command or shell in a new sandbox and delete it on exit, or submit with `--detach` and print only its name. |
+| `status`   | Print JSON status (`name`, `pod`, `phase`, `exitCode`, `reason`, `message`, `expiresAt`).                         |
+| `logs`     | Print or `--follow` container logs for a sandbox.                                                                 |
+| `list`     | Print active claims (`NAME`, `READY`, `CREATED`, `EXPIRES`).                                                      |
+| `delete`   | Delete a claim and wait until its backing pod is gone.                                                            |
 
-| Option   | Subcommands     | Description                                                                              |
-| -------- | --------------- | ---------------------------------------------------------------------------------------- |
-| `--ttl`  | `create`, `run` | Lifetime from claim creation (`<N><s\|m\|h>`, default `1h`). Expiry deletes the sandbox. |
-| `--repo` | `create`, `run` | GitHub repository name without the owner. Repeat for each repository.                    |
+| Option          | Subcommands     | Description                                                                                       |
+| --------------- | --------------- | ------------------------------------------------------------------------------------------------- |
+| `--detach`      | `run`           | Submit `<command>` to the cold `sandbox-run` pool without waiting.                                |
+| `--follow`/`-f` | `logs`          | Stream logs until the container exits.                                                            |
+| `--ttl`         | `create`, `run` | Absolute lifetime from claim creation (`<N><s\|m\|h>`, default `1h`). Expiry deletes the sandbox. |
+| `--repo`        | `create`, `run` | GitHub repository name without the owner. Repeat for each repository.                             |
 
 On dev, `--repo` grants every process in the sandbox read access to the named repositories in the
 GitHub App installation. Git over HTTPS uses the [gateway](../../packages/sandbox/README.md#gateway)
 automatically. Local records the names but has no GitHub App.
 
-`exec` and `run` always forward stdin. They allocate a TTY only when stdin and stdout are both
-terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal and
-open `/bin/bash`.
+`exec` and attached `run` always forward stdin. They allocate a TTY only when stdin and stdout are
+both terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal
+and open `/bin/bash`.
+
+`run --detach` requires a command and passes argv in `SANDBOX_ARGV` on the `SandboxClaim` (executed
+directly without shell evaluation). **Do not pass secrets in argv**, since claim and pod specs are
+readable in Kubernetes. Pods cap runtime at 55m, and finished or failed pods stay readable for
+`min(5m, expiry)` after exit before deletion.
 
 An interrupt within about 1 ms of a step finishing can leave a waiting `kubectl` or a sandbox that
 is deleted when its `--ttl` expires. A signal to `exec` stops the local `kubectl`; the command
@@ -114,11 +123,16 @@ inside the sandbox keeps running until the sandbox is deleted.
 
 ## Examples
 
-### One-Shot Sandbox
+### One-Shot and Detached Sandboxes
 
 ```sh
 ./scripts/cluster/main.sh sandbox local run --ttl 15m -- sh -c 'uname -a && git clone --depth 1 https://github.com/octocat/Hello-World.git /workspace/hello && ls /workspace/hello'
 ./scripts/cluster/main.sh sandbox dev run --repo example -- git clone https://github.com/OWNER/example.git
+
+claim=$(./scripts/cluster/main.sh sandbox local run --detach --ttl 10m -- sh -c 'echo hello && uname -a')
+./scripts/cluster/main.sh sandbox local logs "${claim}" --follow
+./scripts/cluster/main.sh sandbox local status "${claim}"
+./scripts/cluster/main.sh sandbox local delete "${claim}"
 ```
 
 ### Local k3d Cluster

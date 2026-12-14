@@ -1,0 +1,11 @@
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: sandbox-run
+  namespace: sandbox
+spec:
+  replicas: 0
+  sandboxTemplateRef:
+    name: sandbox-run
+  updateStrategy:
+    type: Recreate

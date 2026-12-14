@@ -713,10 +713,44 @@ Promise.all(targets.map(t => new Promise(resolve => {
 	})
 
 	Context("cli", func() {
+		type cliStatus struct {
+			Name      string  `json:"name"`
+			Pod       *string `json:"pod"`
+			Phase     string  `json:"phase"`
+			ExitCode  *int    `json:"exitCode"`
+			Reason    *string `json:"reason"`
+			Message   *string `json:"message"`
+			ExpiresAt *string `json:"expiresAt"`
+		}
+
 		claimNames := func() ([]string, error) {
 			output, err := e2e.Run("", "kubectl", "-n", sandboxNamespace,
 				"get", "sandboxclaims", "-o", "jsonpath={.items[*].metadata.name}")
 			return strings.Fields(output), err
+		}
+
+		runCLI := func(stdin string, arguments ...string) (string, error) {
+			command := exec.Command("../../../scripts/cluster/main.sh", append([]string{"sandbox"}, arguments...)...)
+			command.Stdin = strings.NewReader(stdin)
+			var stderr strings.Builder
+			command.Stderr = &stderr
+			stdout, err := command.Output()
+			if err != nil {
+				return string(stdout), fmt.Errorf("%v\n%s", err, stderr.String())
+			}
+			return string(stdout), nil
+		}
+
+		readStatus := func(claimName string) (cliStatus, error) {
+			output, err := runCLI("", "local", "status", claimName)
+			if err != nil {
+				return cliStatus{}, err
+			}
+			var status cliStatus
+			if err := json.Unmarshal([]byte(output), &status); err != nil {
+				return cliStatus{}, fmt.Errorf("parse status json %q: %v", output, err)
+			}
+			return status, nil
 		}
 
 		It("deletes the claim when sandbox run receives SIGTERM", func() {
@@ -756,18 +790,6 @@ Promise.all(targets.map(t => new Promise(resolve => {
 		})
 
 		It("refuses prod and supports run, create, list, exec, and delete through the real CLI", func() {
-			runCLI := func(stdin string, arguments ...string) (string, error) {
-				command := exec.Command("../../../scripts/cluster/main.sh", append([]string{"sandbox"}, arguments...)...)
-				command.Stdin = strings.NewReader(stdin)
-				var stderr strings.Builder
-				command.Stderr = &stderr
-				stdout, err := command.Output()
-				if err != nil {
-					return string(stdout), fmt.Errorf("%v\n%s", err, stderr.String())
-				}
-				return string(stdout), nil
-			}
-
 			_, prodErr := runCLI("", "prod", "list")
 			Expect(prodErr).To(HaveOccurred())
 			Expect(prodErr.Error()).To(ContainSubstring("exit status 1"))
@@ -828,6 +850,116 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			_, claimErr := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claimName)
 			Expect(claimErr).To(HaveOccurred())
 			Expect(claimErr.Error()).To(ContainSubstring("NotFound"))
+		})
+
+		It("supports detached run, lossless argv, status, logs, and cleanup", func() {
+			_, err := runCLI("", "local", "run", "--detach")
+			Expect(err).To(MatchError(ContainSubstring("requires a command")))
+
+			for _, subcommand := range []string{"status", "logs"} {
+				_, err = runCLI("", "local", subcommand, "nonexistent-claim")
+				Expect(err).To(MatchError(ContainSubstring("NotFound")))
+			}
+
+			argvCase := []string{
+				"two words", "", `--flag 'q' "dq"`, "$HOME", "$(HOME)", "$$(HOME)", "line1\nline2",
+			}
+			for _, tc := range []struct {
+				name     string
+				follow   bool
+				extra    []string
+				command  []string
+				wantLog  string
+				phase    string
+				exitCode int
+				reason   string
+			}{
+				{
+					name:   "exit 0 with lossless argv and --follow",
+					follow: true,
+					extra:  []string{"--repo", "example"},
+					command: append([]string{
+						"sh", "-c",
+						`set -eu; test -z "${SANDBOX_ARGV:-}"; printf 'ARGS='; printf '<%s>' "$@"; printf '\n'; sleep 1; echo ERR_LINE >&2`,
+						"_",
+					}, argvCase...),
+					wantLog:  "ARGS=<two words><><--flag 'q' \"dq\"><$HOME><$(HOME)><$$(HOME)><line1\nline2>\nERR_LINE\n",
+					phase:    "Succeeded",
+					exitCode: 0,
+					reason:   "Completed",
+				},
+				{
+					name:     "fast failure exit 7",
+					command:  []string{"sh", "-c", "echo FAST_FAIL >&2; exit 7"},
+					wantLog:  "FAST_FAIL\n",
+					phase:    "Failed",
+					exitCode: 7,
+					reason:   "Error",
+				},
+			} {
+				By(tc.name)
+				args := append([]string{"local", "run", "--detach", "--ttl", "5m"}, tc.extra...)
+				args = append(args, "--")
+				args = append(args, tc.command...)
+				stdout, err := runCLI("", args...)
+				Expect(err).NotTo(HaveOccurred())
+				claim := strings.TrimSpace(stdout)
+				Expect(stdout).To(Equal(claim + "\n"))
+				Expect(claim).NotTo(BeEmpty())
+				DeferCleanup(func() {
+					if CurrentSpecReport().Failed() {
+						dumpSandboxDiagnostics()
+					}
+					_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claim, "--ignore-not-found", "--wait=false")
+				})
+
+				if len(tc.extra) > 0 {
+					repos := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claim,
+						"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}`)
+					Expect(repos).To(Equal("example"))
+				}
+
+				if tc.follow {
+					initial, err := readStatus(claim)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(initial.Name).To(Equal(claim))
+					Expect(initial.Phase).To(BeElementOf("Pending", "Running", "Succeeded"))
+					if initial.Phase == "Pending" {
+						Expect(initial.ExitCode).To(BeNil())
+					}
+
+					logs, err := runCLI("", "local", "logs", claim, "--follow")
+					Expect(err).NotTo(HaveOccurred())
+					Expect(logs).To(Equal(tc.wantLog))
+				}
+
+				var status cliStatus
+				Eventually(func(g Gomega) {
+					var statusErr error
+					status, statusErr = readStatus(claim)
+					g.Expect(statusErr).NotTo(HaveOccurred())
+					g.Expect(status.Phase).To(Equal(tc.phase))
+				}).WithTimeout(2 * time.Minute).Should(Succeed())
+				Expect(status.Name).To(Equal(claim))
+				Expect(status.Pod).NotTo(BeNil())
+				Expect(*status.Pod).NotTo(BeEmpty())
+				Expect(status.ExitCode).NotTo(BeNil())
+				Expect(*status.ExitCode).To(Equal(tc.exitCode))
+				Expect(status.Reason).NotTo(BeNil())
+				Expect(*status.Reason).To(Equal(tc.reason))
+				Expect(status.ExpiresAt).NotTo(BeNil())
+
+				if !tc.follow {
+					logs, err := runCLI("", "local", "logs", claim)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(logs).To(Equal(tc.wantLog))
+				}
+
+				_, err = runCLI("", "local", "delete", claim)
+				Expect(err).NotTo(HaveOccurred())
+				_, claimErr := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claim)
+				Expect(claimErr).To(MatchError(ContainSubstring("NotFound")))
+			}
 		})
 	})
 })
