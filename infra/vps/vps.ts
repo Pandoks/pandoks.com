@@ -44,6 +44,8 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
       }
     };
 
+export const retiring = Object.values(CLUSTERS).some((cluster) => cluster.retiring?.length);
+
 // NOTE: a delete finds its hooks by name after the node has left CLUSTERS, so these always register
 const retirementHooks = {
   beforeDelete: [

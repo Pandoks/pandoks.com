@@ -17,7 +17,7 @@ export type MachineArgs<P extends ProviderSpec> = {
     privateInterface: string;
     netplan: pulumi.Input<Record<string, unknown>>;
     dependsOn?: pulumi.Resource;
-    timeoutSeconds?: number;
+    installTimeoutSeconds?: number;
   }) => pulumi.Output<string>;
   options: pulumi.CustomResourceOptions;
 };
@@ -56,12 +56,16 @@ export function createCluster<P extends ProviderSpec>({
   const providerName: P['network']['provider'] = cluster.network.provider;
   const provider = providers[providerName];
   const network = provider.createNetwork({ name, network: cluster.network });
-  const clusterK3sToken = pulumi
+  const serverToken = pulumi
     .output(k3sToken)
     .apply((token) => createHmac('sha256', token).update(name).digest('hex'));
+  const agentToken = serverToken.apply((token) =>
+    createHmac('sha256', token).update('k3s-agent-token').digest('hex')
+  );
 
   for (const node of nodes) {
-    const options = { protect: !node.retiring };
+    const server = node.role === 'control-plane';
+    const options = { protect: !node.retiring, retainOnDelete: !node.retiring };
     provider.createMachine({
       node,
       network,
@@ -72,7 +76,7 @@ export function createCluster<P extends ProviderSpec>({
           `${node.name}-tailnet-key`,
           {
             reusable: false,
-            expiry: 30 * 60 + (install.timeoutSeconds ?? 0),
+            expiry: 30 * 60 + (install.installTimeoutSeconds ?? 0),
             preauthorized: true,
             tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
           },
@@ -84,15 +88,15 @@ export function createCluster<P extends ProviderSpec>({
 
         return pulumi
           .all({
-            ...environment,
             STAGE_NAME: stage,
             CLUSTER_NAME: name,
-            ROLE: node.initialize
-              ? 'bootstrap'
-              : node.role === 'control-plane'
-                ? 'server'
-                : 'worker',
-            K3S_TOKEN: clusterK3sToken,
+            ROLE: node.initialize ? 'bootstrap' : server ? 'server' : 'worker',
+            K3S_TOKEN: server ? serverToken : agentToken,
+            K3S_AGENT_TOKEN: server ? agentToken : '',
+            S3_HOST: server ? environment.S3_HOST : '',
+            BACKUP_BUCKET: server ? environment.BACKUP_BUCKET : '',
+            S3_ACCESS_KEY: server ? environment.S3_ACCESS_KEY : '',
+            S3_SECRET_KEY: server ? environment.S3_SECRET_KEY : '',
             SERVERS: node.servers.join(' '),
             NODE_IP: node.privateIp,
             PRIVATE_IP_RANGE: cluster.network.cidr,
@@ -110,6 +114,12 @@ export function createCluster<P extends ProviderSpec>({
             ].join(' '),
             TAILSCALE_HOSTNAME: node.hostname,
             REGISTRATION_TAILNET_AUTH_KEY: registrationTailnetAuthKey.key,
+            KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: node.initialize
+              ? environment.KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID
+              : '',
+            KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: node.initialize
+              ? environment.KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET
+              : '',
             KUBERNETES_TAILSCALE_HOSTNAME: `${stage}-${name}`
           })
           .apply((environment) => renderCloudInit({ config: cloudInitConfig, environment }));

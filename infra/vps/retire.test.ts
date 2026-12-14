@@ -23,7 +23,7 @@ function cluster(servers: number[]): Cluster<Hardware> {
       },
       worker: {
         role: 'worker',
-        machines: [{ machine: { provider: 'ovh' }, nodes: [20] }]
+        machines: [{ machine: { provider: 'ovh' }, nodes: servers.length ? [20] : [] }]
       }
     }
   };
@@ -224,6 +224,7 @@ for (const afterDelete of ['present', 'gone', 'unreachable'] as const) {
 }
 
 function stubTailscale(context: TestContext, { token = 200, list = 200, deletion = 200 } = {}) {
+  const operatorTags = ['tag:k8s-operator', 'tag:k8s', 'tag:dev'];
   const deleted: string[] = [];
   context.mock.method(globalThis, 'fetch', (url: string, { method = 'GET' }: RequestInit = {}) => {
     if (url.endsWith('/oauth/token')) {
@@ -242,8 +243,8 @@ function stubTailscale(context: TestContext, { token = 200, list = 200, deletion
           { nodeId: 'prefix', hostname: 'dev' },
           { nodeId: 'predev-node', hostname: 'predev-east-control-plane-2' },
           { nodeId: 'predev-proxy', hostname: 'predev-east' },
-          { nodeId: 'proxy', hostname: 'dev-east', tags: ['tag:k8s-operator', 'tag:dev'] },
-          { nodeId: 'west', hostname: 'dev-west', tags: ['tag:k8s-operator', 'tag:dev'] },
+          { nodeId: 'proxy', hostname: 'dev-east', tags: operatorTags },
+          { nodeId: 'west', hostname: 'dev-west', tags: operatorTags },
           { nodeId: 'worker', hostname: 'dev-west-worker-2', tags: ['tag:dev'] },
           { nodeId: 'grafana', hostname: 'dev-grafana', tags: ['tag:k8s', 'tag:dev'] },
           { nodeId: 'argocd', hostname: 'dev-argocd', tags: ['tag:dev', 'tag:k8s'] },
@@ -269,7 +270,14 @@ void test("emptying the last cluster deletes the stage's service proxies", async
 
   await removeNodeFromTailnet({ ...TAILNET, clusters: { east: cluster([]) } });
 
-  assert.deepEqual(deleted.sort(), ['argocd', 'grafana', 'proxy', 'retired', 'retired-duplicate']);
+  assert.deepEqual(deleted.sort(), [
+    'argocd',
+    'grafana',
+    'proxy',
+    'retired',
+    'retired-duplicate',
+    'west'
+  ]);
 });
 
 void test('a device already deleted by another hook succeeds', async (context) => {

@@ -8,7 +8,7 @@ import { tailscaleAcl } from './tailscale.ts';
 
 export const githubOrg = 'Pandoks';
 export const githubRepositoryName = 'pandoks.com';
-export const outputs: Record<string, pulumi.Output<string>> = {};
+export const retirementOutputs: Record<string, pulumi.Output<string>> = {};
 
 const GITHUB_ACTIONS_APP_ID = 15368;
 // NOTE: AWS trusts every job in the production environment, so only main gets it.
@@ -110,7 +110,7 @@ if (isProduction && githubEnvironment) {
     { dependsOn: tailscaleAcl }
   );
   // NOTE: deploy-infra.yaml's Pulumi job reads it from state to join the tailnet before `pulumi up`.
-  outputs.TailscaleProductionOauthSecret = githubProductionOauthClient.key;
+  retirementOutputs.TailscaleProductionOauthSecret = githubProductionOauthClient.key;
 
   // NOTE: Renovate handles the security-PRs, and reads dependabot alerts.
   new github.RepositoryDependabotSecurityUpdates('GithubDependabotSecurityUpdates', {

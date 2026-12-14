@@ -104,9 +104,11 @@ jobs:
       - name: Read the Tailscale OAuth secret
         id: tailscale-oauth
         run: |
-          outputs=$(pulumi stack output --stack production --json --show-secrets)
-          oauth_secret=$(jq -r '.TailscaleProductionOauthSecret // empty' <<<"${outputs}")
-          if [ -n "${oauth_secret}" ]; then
+          outputs=$(pulumi stack output --stack production --json)
+          pending=$(jq -r 'has("TailscaleProductionOauthSecret")' <<<"${outputs}")
+          if [ "${pending}" = true ]; then
+            oauth_secret=$(pulumi stack output TailscaleProductionOauthSecret --stack production --show-secrets)
+            test -n "${oauth_secret}"
             echo "::add-mask::${oauth_secret}"
             echo "secret=${oauth_secret}" >> "${GITHUB_OUTPUT}"
           fi
@@ -148,8 +150,9 @@ jobs:
 
       - name: Configure kubeconfig
         run: |
-          PEERS=$(sudo tailscale status --peers) || { echo "tailscale status failed"; exit 1; }
-          if ! echo "$PEERS" | grep -q prod-cluster; then
+          peers=$(sudo tailscale status --peers --json)
+          has_proxy=$(jq -r 'any(.Peer[]?; .DNSName | startswith("prod-cluster."))' <<< "$peers")
+          if [ "$has_proxy" = false ]; then
             echo "No cluster found — skipping deployment"
             echo "SKIP_DEPLOY=true" >> "$GITHUB_ENV"
             exit 0
