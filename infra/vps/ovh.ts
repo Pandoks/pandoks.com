@@ -2,7 +2,9 @@ import * as pulumi from '@pulumi/pulumi';
 import * as ovh from '@ovhcloud/pulumi-ovh';
 import type { MachineArgs } from './nodes.ts';
 
-type OvhMachine = { provider: 'ovh'; flavor: string };
+type OvhMachine =
+  | { provider: 'ovh'; kind: 'vm'; flavor: string }
+  | { provider: 'ovh'; kind: 'metal'; serviceName: string };
 type OvhVrack = {
   provider: 'ovh';
   cidr: string;
@@ -18,6 +20,7 @@ export type Ovh = {
 
 const VM_IMAGE = 'Ubuntu 24.04';
 const VM_PRIVATE_INTERFACE = 'ens4';
+const METAL_PRIVATE_INTERFACE = 'vrack';
 const TAILSCALE_RULES = ['IPV4', 'IPV6'].map((ethernetType) => ({
   direction: 'INGRESS',
   ethernetType,
@@ -28,7 +31,11 @@ const TAILSCALE_RULES = ['IPV4', 'IPV6'].map((ethernetType) => ({
 }));
 
 export function vm({ flavor }: { flavor: string }): OvhMachine {
-  return { provider: 'ovh', flavor };
+  return { provider: 'ovh', kind: 'vm', flavor };
+}
+
+export function metal({ serviceName }: { serviceName: string }): OvhMachine {
+  return { provider: 'ovh', kind: 'metal', serviceName };
 }
 
 export function vrack({ cidr, vlan, region }: Omit<OvhVrack, 'provider'>): OvhVrack {
@@ -75,9 +82,18 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
       return image.id;
     });
 
+  let vrackId: pulumi.Output<string> | undefined;
   return {
+    get vrackId() {
+      vrackId ??= ovh.cloudproject.getVRackOutput({ serviceName }).apply(({ id }) => {
+        if (!id) throw new Error(`No vRack linked to OVHcloud project ${serviceName}`);
+        return id;
+      });
+      return vrackId;
+    },
     serviceName,
     region,
+    vlan: privateNetwork.vlanId,
     networkId: privateNetwork.id,
     subnetId: subnet.id,
     securityGroupId: securityGroup.id,
@@ -87,6 +103,59 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
 }
 
 export function createMachine({ node, network, renderUserData, options }: MachineArgs<Ovh>) {
+  if (node.machine.kind === 'metal') {
+    // TODO: order servers through Pulumi once https://github.com/ovh/pulumi-ovh/issues/425 is fixed
+    const { serviceName } = node.machine;
+    const vrackInterface = ovh.getServerOutput({ serviceName }).vnis.apply((interfaces) => {
+      const vrackInterfaces = interfaces.filter(({ enabled, mode }) => enabled && mode === 'vrack');
+      if (vrackInterfaces.length !== 1 || vrackInterfaces[0].nics.length !== 1) {
+        throw new Error(`Expected one enabled vRack interface with one NIC on ${node.name}`);
+      }
+      return vrackInterfaces[0];
+    });
+    const attachment = new ovh.vrack.DedicatedServerInterface(
+      `${node.name}-vrack`,
+      { serviceName: network.vrackId, interfaceId: vrackInterface.uuid },
+      { protect: options.protect, retainOnDelete: options.retainOnDelete }
+    );
+
+    const userData = renderUserData({
+      privateInterface: METAL_PRIVATE_INTERFACE,
+      netplan: {
+        ethernets: { private: { match: { macaddress: vrackInterface.nics[0] } } },
+        vlans: {
+          [METAL_PRIVATE_INTERFACE]: {
+            id: network.vlan,
+            link: 'private',
+            addresses: [`${node.privateIp}/16`]
+          }
+        }
+      },
+      dependsOn: attachment,
+      // NOTE: the provider hardcodes a 60-minute install wait and ignores custom timeouts
+      installTimeoutSeconds: 60 * 60
+    });
+    new ovh.dedicated.ServerReinstallTask(
+      node.name,
+      {
+        serviceName,
+        os: 'byoi_64',
+        customizations: {
+          hostname: node.hostname,
+          imageUrl:
+            'https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img',
+          imageCheckSum: '04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94',
+          imageCheckSumType: 'sha256',
+          imageType: 'qcow2',
+          efiBootloaderPath: '\\efi\\ubuntu\\grubx64.efi',
+          configDriveUserData: userData.apply((data) => Buffer.from(data).toString('base64'))
+        }
+      },
+      { ...options, ignoreChanges: ['os', 'customizations'] }
+    );
+    return;
+  }
+
   const { serviceName, region, networkId, subnetId, imageId } = network;
   const { flavor } = node.machine;
   const flavorId = network.flavors.apply((flavors) => {
