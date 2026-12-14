@@ -129,8 +129,9 @@ jobs:
 
       - name: Configure kubeconfig
         run: |
-          PEERS=$(sudo tailscale status --peers) || { echo "tailscale status failed"; exit 1; }
-          if ! echo "$PEERS" | grep -q prod-cluster; then
+          peers=$(sudo tailscale status --peers --json)
+          has_proxy=$(jq -r 'any(.Peer[]?; .DNSName | startswith("prod-cluster."))' <<< "$peers")
+          if [ "$has_proxy" = false ]; then
             echo "No cluster found — skipping deployment"
             echo "SKIP_DEPLOY=true" >> "$GITHUB_ENV"
             exit 0

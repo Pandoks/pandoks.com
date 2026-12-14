@@ -1,3 +1,5 @@
+import { isIPv4 } from 'node:net';
+
 export type Hardware = {
   machine: { provider: string };
   network: { provider: string; cidr: string };
@@ -40,7 +42,15 @@ export function planCluster<P extends Hardware>({
   name: string;
   cluster: Cluster<P>;
 }): Node<P['machine']>[] {
-  const ipPrefix = cluster.network.cidr.split('.').slice(0, 2).join('.');
+  const { cidr } = cluster.network;
+  if (
+    !isIPv4(cidr.split('/')[0]) ||
+    !/^(?:10\.\d+|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.0\.0\/16$/.test(cidr)
+  ) {
+    throw new Error('Cluster CIDR ' + cidr + ' must be a private IPv4 network like 10.0.0.0/16');
+  }
+
+  const ipPrefix = cidr.split('.').slice(0, 2).join('.');
   const numbers = new Set<number>();
 
   const nodes = Object.entries(cluster.pools).flatMap(([poolName, pool]) =>
