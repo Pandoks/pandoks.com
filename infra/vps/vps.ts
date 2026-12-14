@@ -4,12 +4,14 @@ import { secrets } from '../secrets.ts';
 import { backupBucket, s3Endpoint } from '../storage.ts';
 import { kubernetesOperatorOauthClient, tailscaleAcl, TAILNET_DNS_NAME } from '../tailscale.ts';
 import type { Cluster } from './cluster.ts';
-import { createCluster, type Providers } from './nodes.ts';
+import * as ec2 from './ec2.ts';
+import * as hetzner from './hetzner.ts';
+import { createClusters, type Providers } from './nodes.ts';
 import * as ovh from './ovh.ts';
 import { removeNodeFromCluster, removeNodeFromTailnet } from './retire.ts';
 
-type Provider = ovh.Ovh;
-const PROVIDERS: Providers<Provider> = { ovh };
+type Provider = ovh.Ovh | hetzner.Hetzner | ec2.Ec2;
+const PROVIDERS: Providers<Provider> = { ovh, hetzner, ec2 };
 
 // NOTE: the first cluster is keyed `cluster`, so its API proxy stays <stage>-cluster for deploys
 const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
@@ -46,53 +48,63 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
 
 // NOTE: a delete finds its hooks by name after the node has left CLUSTERS, so these always register
 const retirementHooks = {
+  beforeCreate: [
+    new pulumi.ResourceHook('vps-node-refuse-create', ({ name }) => {
+      throw new Error(`Cannot create or replace retiring node ${name}`);
+    })
+  ],
   beforeDelete: [
-    new pulumi.ResourceHook('vps-node-leave-cluster', ({ name }) =>
-      removeNodeFromCluster({
+    new pulumi.ResourceHook('vps-node-leave-cluster', async ({ name }) => {
+      await removeNodeFromCluster({
         stage: STAGE_NAME,
         name,
         clusters: CLUSTERS,
         tailnet: TAILNET_DNS_NAME
-      })
-    )
-  ],
-  afterDelete: [
+      });
+
+      return new Promise<void>((resolve, reject) => {
+        pulumi
+          .all([secrets.tailscale.OauthClientId, secrets.tailscale.OauthClientSecret])
+          .apply(([clientId, clientSecret]) =>
+            removeNodeFromTailnet({
+              stage: STAGE_NAME,
+              name,
+              clusters: CLUSTERS,
+              clientId,
+              clientSecret
+            }).then(resolve, reject)
+          );
+      });
+    })
+  ]
+};
+
+const assignmentHooks = {
+  beforeUpdate: [
     new pulumi.ResourceHook(
-      'vps-node-leave-tailnet',
-      ({ name }) =>
-        new Promise<void>((resolve, reject) => {
-          pulumi
-            .all([secrets.tailscale.OauthClientId, secrets.tailscale.OauthClientSecret])
-            .apply(([clientId, clientSecret]) =>
-              removeNodeFromTailnet({
-                stage: STAGE_NAME,
-                name,
-                clusters: CLUSTERS,
-                clientId,
-                clientSecret
-              }).then(resolve, reject)
-            );
-        })
+      'vps-node-refuse-reassign',
+      ({ name }) => {
+        throw new Error(`Cannot reassign ${name} until its node has been removed`);
+      },
+      { onDryRun: true }
     )
   ]
 };
 
-for (const [name, cluster] of Object.entries(CLUSTERS)) {
-  createCluster({
-    stage: STAGE_NAME,
-    name,
-    cluster,
-    providers: PROVIDERS,
-    k3sToken: secrets.hetzner.K3sToken,
-    environment: {
-      KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: kubernetesOperatorOauthClient?.id,
-      KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: kubernetesOperatorOauthClient?.key,
-      S3_HOST: s3Endpoint,
-      BACKUP_BUCKET: backupBucket.name,
-      S3_ACCESS_KEY: secrets.cloudflare.BackupAccessKey,
-      S3_SECRET_KEY: secrets.cloudflare.BackupSecretKey
-    },
-    retirementHooks,
-    dependsOn: tailscaleAcl
-  });
-}
+createClusters({
+  stage: STAGE_NAME,
+  clusters: CLUSTERS,
+  providers: PROVIDERS,
+  k3sToken: secrets.k8s.K3sToken,
+  environment: {
+    KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: kubernetesOperatorOauthClient?.id,
+    KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: kubernetesOperatorOauthClient?.key,
+    S3_HOST: s3Endpoint,
+    BACKUP_BUCKET: backupBucket.name,
+    S3_ACCESS_KEY: secrets.cloudflare.BackupAccessKey,
+    S3_SECRET_KEY: secrets.cloudflare.BackupSecretKey
+  },
+  retirementHooks,
+  assignmentHooks,
+  dependsOn: tailscaleAcl
+});

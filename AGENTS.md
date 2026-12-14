@@ -1,10 +1,10 @@
 # Pandoks.com
 
 Personal monorepo. Pulumi (`Pulumi.yaml`, `infra/`) manages all infrastructure: AWS and Cloudflare
-for what needs high availability, rented machines (OVHcloud in `infra/vps/`) for raw compute; the
-cluster is K3s with Kustomize and ArgoCD. `templates/` holds starters that are never deployed;
-`apps/example` is an example app whose `kube/` is in every overlay, prod included. Apps import
-`packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it, use `#lib`.
+for what needs high availability, rented machines (OVHcloud, Hetzner, and EC2 in `infra/vps/`) for
+raw compute; the cluster is K3s with Kustomize and ArgoCD. `templates/` holds starters that are
+never deployed; `apps/example` is an example app whose `kube/` is in every overlay, prod included.
+Apps import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it, use `#lib`.
 
 ## Principles
 

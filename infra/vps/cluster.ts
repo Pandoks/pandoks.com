@@ -1,12 +1,19 @@
 export type Hardware = {
-  machine: { provider: string };
-  network: { provider: string; cidr: string };
-};
+  machine: { provider: string; physicalId?: string };
+} & (
+  | { network: { provider: string; cidr: string }; resources: NonNullable<unknown> }
+  | { network?: never; resources?: never }
+);
+
+export type NetworkProvider<P extends Hardware, K extends string = string> = Extract<
+  P,
+  { network: { provider: K } }
+>;
 
 type Role = 'control-plane' | 'worker';
 
-export type Cluster<P extends Hardware> = {
-  network: P['network'];
+type ClusterConfig<M, Network> = {
+  network: Network;
   initialize?: number;
   retiring?: number[];
   pools: Record<
@@ -15,17 +22,22 @@ export type Cluster<P extends Hardware> = {
       role: Role;
       labels?: Record<string, string>;
       taints?: `${string}:${'NoSchedule' | 'PreferNoSchedule' | 'NoExecute'}`[];
-      machines: { machine: P['machine']; nodes: number[] }[];
+      machines: { machine: M; nodes: number[] }[];
     }
   >;
 };
 
+export type Cluster<P extends Hardware> =
+  | ClusterConfig<P['machine'], 'tailnet'>
+  | (P extends { network: infer Network } ? ClusterConfig<P['machine'], Network> : never);
+
 export type Node<M> = {
+  number: number;
   name: string;
   hostname: string;
   role: Role;
   machine: M;
-  privateIp: string;
+  privateIp: string | undefined;
   initialize: boolean;
   retiring: boolean;
   servers: string[];
@@ -45,7 +57,9 @@ export function planCluster<P extends Hardware>({
   if (name.includes('-')) {
     throw new Error(`Cluster ${name} must be one word, so a node's name starts with its cluster`);
   }
-  const ipPrefix = cluster.network.cidr.split('.').slice(0, 2).join('.');
+  const { network } = cluster;
+  const ipPrefix =
+    network === 'tailnet' ? undefined : network.cidr.split('.').slice(0, 2).join('.');
   const retiring = cluster.retiring ?? [];
   const numbers = new Set<number>();
 
@@ -63,9 +77,9 @@ export function planCluster<P extends Hardware>({
           throw new Error(`Node number ${number} is used twice in cluster ${name}`);
         }
         numbers.add(number);
-        if (machine.provider !== cluster.network.provider) {
+        if (network !== 'tailnet' && machine.provider !== network.provider) {
           throw new Error(
-            `${nodeName} uses ${machine.provider} hardware on the ${cluster.network.provider} network`
+            `${nodeName} uses ${machine.provider} hardware on the ${network.provider} network`
           );
         }
 
@@ -75,7 +89,7 @@ export function planCluster<P extends Hardware>({
           hostname: `${stage}-${nodeName}`,
           role: pool.role,
           machine,
-          privateIp: `${ipPrefix}.1.${number}`,
+          privateIp: ipPrefix === undefined ? undefined : `${ipPrefix}.1.${number}`,
           initialize: number === cluster.initialize,
           retiring: retiring.includes(number),
           labels: pool.labels ?? {},
@@ -101,8 +115,10 @@ export function planCluster<P extends Hardware>({
     );
   }
 
-  return nodes.map(({ number, ...node }) => ({
+  return nodes.map((node) => ({
     ...node,
-    servers: servers.filter((server) => server.number !== number).map((server) => server.privateIp)
+    servers: servers
+      .filter((server) => server.number !== node.number)
+      .map((server) => server.privateIp ?? server.hostname)
   }));
 }

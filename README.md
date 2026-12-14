@@ -34,14 +34,14 @@
 
 ---
 
-| Directory    | Contents                                                                                               |
-| ------------ | ------------------------------------------------------------------------------------------------------ |
-| `apps/`      | Deployable apps (`web`, `functions`, `example`)                                                        |
-| `packages/`  | Shared libraries, Helm charts & images (`svelte`, `postgres`, `clickhouse`, `valkey`, `argocd`, `e2e`) |
-| `templates/` | Starter apps (`desktop`, `mobile`, never deployed)                                                     |
-| `infra/`     | [Pulumi](https://www.pulumi.com/docs/) cloud infrastructure (AWS, Cloudflare, OVH, Tailscale, GitHub)  |
-| `k3s/`       | Kustomize overlays & ArgoCD config ([k3s/README.md](./k3s/README.md))                                  |
-| `scripts/`   | Setup, bootstrap, lint/format & cluster CLI ([scripts/cluster/README.md](./scripts/cluster/README.md)) |
+| Directory    | Contents                                                                                                       |
+| ------------ | -------------------------------------------------------------------------------------------------------------- |
+| `apps/`      | Deployable apps (`web`, `functions`, `example`)                                                                |
+| `packages/`  | Shared libraries, Helm charts & images (`svelte`, `postgres`, `clickhouse`, `valkey`, `argocd`, `e2e`)         |
+| `templates/` | Starter apps (`desktop`, `mobile`, never deployed)                                                             |
+| `infra/`     | [Pulumi](https://www.pulumi.com/docs/) cloud infrastructure (AWS, Cloudflare, OVH, Hetzner, Tailscale, GitHub) |
+| `k3s/`       | Kustomize overlays & ArgoCD config ([k3s/README.md](./k3s/README.md))                                          |
+| `scripts/`   | Setup, bootstrap, lint/format & cluster CLI ([scripts/cluster/README.md](./scripts/cluster/README.md))         |
 
 ## Getting Started
 
@@ -58,7 +58,8 @@ For an already-bootstrapped org (new org: start at [Bootstrap](#bootstrap)):
 Installs `mise` tools and `pnpm` dependencies, signs into `pandoks-dev` AWS SSO, and verifies Pulumi
 state access (idempotent). Shared AWS profiles live in `.aws/config` (wired via `mise`; override
 `AWS_CONFIG_FILE` in gitignored `mise.local.toml` for custom profiles). Developers only need an IAM
-Identity Center login for `pandoks-dev` — no Cloudflare, Hetzner, or production AWS credentials.
+Identity Center login for `pandoks-dev` — no Cloudflare, OVH, Hetzner, or production AWS
+credentials.
 
 > [!NOTE]
 > AWS SSO sessions expire every 12 hours — run `pnpm sso` to refresh. Always-on or agent machines
