@@ -7,5 +7,6 @@ resources:
   - admission-policy.yaml
   - network-policy.yaml
   - gateway.yaml
-  - template.yaml
+  - template
   - warm-pool.yaml
+  - run

@@ -59,47 +59,68 @@ sandbox_cleanup_on_exit() {
   fi
 }
 
-sandbox_create_claim() {
-  sandbox_create_claim_ttl_s="$1"
-
-  sandbox_create_claim_shutdown=$(jq -rn --argjson ttl "${sandbox_create_claim_ttl_s}" \
-    '(now | floor) + $ttl | strftime("%Y-%m-%dT%H:%M:%SZ")')
-  sandbox_create_claim_name="sandbox-$(dd if=/dev/urandom bs=5 count=1 2> /dev/null | od -An -tx1 | tr -d '[:space:]')"
+sandbox_submit_claim() {
+  sandbox_submit_claim_ttl_s="$1"
+  shift
 
   trap 'sandbox_cleanup_on_exit' EXIT
   trap 'exit 130' HUP INT QUIT TERM PIPE
 
-  SANDBOX_CLEANUP_CLAIM="${sandbox_create_claim_name}"
-  if ! sandbox_kubectl create -f - > /dev/null << EOF
-apiVersion: extensions.agents.x-k8s.io/v1beta1
-kind: SandboxClaim
-metadata:
-  name: ${sandbox_create_claim_name}
-${SANDBOX_REPOSITORIES:+  annotations:
-    sandbox.pandoks.com/github-repositories: $(yaml_safe_value "${SANDBOX_REPOSITORIES}")}
-spec:
-  warmPoolRef:
-    name: sandbox
-  lifecycle:
-    shutdownTime: "${sandbox_create_claim_shutdown}"
-    shutdownPolicy: Delete
-EOF
-  then
+  SANDBOX_CLEANUP_CLAIM="sandbox-$(dd if=/dev/urandom bs=12 count=1 2> /dev/null | od -An -tx1 | tr -d '[:space:]')"
+  jq -n \
+    --arg name "${SANDBOX_CLEANUP_CLAIM}" \
+    --argjson ttl "${sandbox_submit_claim_ttl_s}" \
+    --arg repos "${SANDBOX_REPOSITORIES}" \
+    --args '
+      (($ARGS.positional | length) > 0) as $detach |
+      {
+        apiVersion: "extensions.agents.x-k8s.io/v1beta1",
+        kind: "SandboxClaim",
+        metadata: (
+          { name: $name }
+          + (if $repos != "" then { annotations: { "sandbox.pandoks.com/github-repositories": $repos } } else {} end)
+        ),
+        spec: (
+          {
+            warmPoolRef: { name: (if $detach then "sandbox-run" else "sandbox" end) },
+            lifecycle: (
+              {
+                shutdownTime: ((now | floor) + $ttl | strftime("%Y-%m-%dT%H:%M:%SZ")),
+                shutdownPolicy: "Delete"
+              }
+              + (if $detach then { ttlSecondsAfterFinished: 300 } else {} end)
+            )
+          }
+          + (if $detach then {
+              env: [{
+                containerName: "sandbox",
+                name: "SANDBOX_ARGV",
+                value: ($ARGS.positional | tojson | @base64)
+              }]
+            } else {} end)
+        )
+      }' -- "$@" \
+    | sandbox_kubectl create -f - > /dev/null || {
+    SANDBOX_CLEANUP_CLAIM=''
     die "Failed to create sandbox claim"
-  fi
+  }
+}
+
+sandbox_create_claim() {
+  sandbox_submit_claim "$1"
 
   kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" wait --for=condition=Ready \
-    "sandboxclaim/${sandbox_create_claim_name}" \
+    "sandboxclaim/${SANDBOX_CLEANUP_CLAIM}" \
     --timeout=120s > /dev/null &
   SANDBOX_CHILD_PID=$!
   if ! wait "${SANDBOX_CHILD_PID}"; then
     SANDBOX_CHILD_PID=''
-    if sandbox_create_claim_reason=$(sandbox_kubectl get sandboxclaim "${sandbox_create_claim_name}" \
+    if sandbox_create_claim_reason=$(sandbox_kubectl get sandboxclaim "${SANDBOX_CLEANUP_CLAIM}" \
       -o 'jsonpath={.status.conditions[?(@.type=="Ready")].message}' 2> /dev/null) \
       && [ -n "${sandbox_create_claim_reason}" ]; then
-      die "Sandbox '${sandbox_create_claim_name}' did not become Ready: ${sandbox_create_claim_reason}"
+      die "Sandbox '${SANDBOX_CLEANUP_CLAIM}' did not become Ready: ${sandbox_create_claim_reason}"
     fi
-    die "Sandbox '${sandbox_create_claim_name}' did not become Ready"
+    die "Sandbox '${SANDBOX_CLEANUP_CLAIM}' did not become Ready"
   fi
   SANDBOX_CHILD_PID=''
 }
@@ -177,9 +198,14 @@ cmd_sandbox_exec() {
 
 cmd_sandbox_run() {
   cmd_sandbox_run_ttl="${SANDBOX_DEFAULT_TTL}"
+  cmd_sandbox_run_detach=false
 
   while [ $# -gt 0 ]; do
     case "$1" in
+      --detach)
+        cmd_sandbox_run_detach=true
+        shift
+        ;;
       --ttl)
         [ $# -ge 2 ] || die "Missing value for --ttl"
         cmd_sandbox_run_ttl="$2"
@@ -203,6 +229,14 @@ cmd_sandbox_run() {
   done
 
   cmd_sandbox_run_ttl_s=$(sandbox_parse_duration "${cmd_sandbox_run_ttl}")
+
+  if [ "${cmd_sandbox_run_detach}" = true ]; then
+    [ $# -gt 0 ] || die "sandbox run --detach requires a command (pass it after '--')"
+    sandbox_submit_claim "${cmd_sandbox_run_ttl_s}" "$@"
+    printf '%s\n' "${SANDBOX_CLEANUP_CLAIM}"
+    SANDBOX_CLEANUP_CLAIM=''
+    return 0
+  fi
 
   cmd_sandbox_run_flags=-i
   if [ -t 0 ] && [ -t 1 ]; then
@@ -229,6 +263,97 @@ cmd_sandbox_run() {
   wait "${SANDBOX_CHILD_PID}" || cmd_sandbox_run_status=$?
   SANDBOX_CHILD_PID=''
   return "${cmd_sandbox_run_status}"
+}
+
+cmd_sandbox_status() {
+  [ $# -ge 1 ] || {
+    log_error "Missing sandbox name for status"
+    usage_sandbox 1
+  }
+
+  case "$1" in
+    help | --help | -h) usage_sandbox ;;
+    -*)
+      log_error "Unexpected option for sandbox status: $1"
+      usage_sandbox 1
+      ;;
+  esac
+
+  cmd_sandbox_status_name="$1"
+  shift
+  [ $# -eq 0 ] || {
+    log_error "Unexpected argument for sandbox status: $1"
+    usage_sandbox 1
+  }
+
+  cmd_sandbox_status_claim=$(sandbox_kubectl get sandboxclaim "${cmd_sandbox_status_name}" -o json)
+  cmd_sandbox_status_pod_name=$(printf '%s' "${cmd_sandbox_status_claim}" | jq -r '.status.sandbox.name // empty')
+  cmd_sandbox_status_pod='null'
+  if [ -n "${cmd_sandbox_status_pod_name}" ]; then
+    cmd_sandbox_status_pod=$(sandbox_kubectl get pod "${cmd_sandbox_status_pod_name}" --ignore-not-found -o json)
+    [ -n "${cmd_sandbox_status_pod}" ] || cmd_sandbox_status_pod='null'
+  fi
+
+  printf '%s\n%s\n' "${cmd_sandbox_status_claim}" "${cmd_sandbox_status_pod}" | jq -s '
+    .[0] as $claim | .[1] as $pod |
+    $pod.status.containerStatuses[0].state as $state |
+    (
+      ($pod.status | select((.reason // "") != ""))
+      // $state.terminated
+      // $state.waiting
+      // ($pod.status.conditions[]? | select(.type == "PodScheduled" and .status == "False"))
+      // ($claim.status.conditions[]? | select(.type == "Ready" and .status != "True"))
+      // {}
+    ) as $diag |
+    {
+      name: $claim.metadata.name,
+      pod: $claim.status.sandbox.name,
+      phase: ($pod.status.phase // "Pending"),
+      exitCode: $state.terminated.exitCode,
+      reason: $diag.reason,
+      message: $diag.message,
+      expiresAt: $claim.spec.lifecycle.shutdownTime
+    }'
+}
+
+cmd_sandbox_logs() {
+  cmd_sandbox_logs_name=''
+  cmd_sandbox_logs_follow=''
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --follow | -f) cmd_sandbox_logs_follow=-f ;;
+      help | --help | -h) usage_sandbox ;;
+      '') die "Missing sandbox name for logs" ;;
+      -*)
+        log_error "Unexpected option for sandbox logs: $1"
+        usage_sandbox 1
+        ;;
+      *)
+        [ -z "${cmd_sandbox_logs_name}" ] || {
+          log_error "Unexpected argument for sandbox logs: $1"
+          usage_sandbox 1
+        }
+        cmd_sandbox_logs_name="$1"
+        ;;
+    esac
+    shift
+  done
+
+  [ -n "${cmd_sandbox_logs_name}" ] || {
+    log_error "Missing sandbox name for logs"
+    usage_sandbox 1
+  }
+
+  cmd_sandbox_logs_pod=$(sandbox_kubectl wait --for='jsonpath={.status.sandbox.name}' \
+    "sandboxclaim/${cmd_sandbox_logs_name}" --timeout=30s -o 'jsonpath={.status.sandbox.name}')
+  sandbox_kubectl wait --for=create \
+    --for='jsonpath={.status.containerStatuses[?(@.name=="sandbox")].containerID}' \
+    "pod/${cmd_sandbox_logs_pod}" --timeout=60s > /dev/null \
+    || die "Container did not start. Check 'sandbox ${cmd_sandbox_env} status ${cmd_sandbox_logs_name}'."
+
+  exec kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" \
+    logs -c sandbox ${cmd_sandbox_logs_follow:+"${cmd_sandbox_logs_follow}"} "${cmd_sandbox_logs_pod}"
 }
 
 cmd_sandbox_list() {
@@ -295,6 +420,8 @@ cmd_sandbox() {
     create) cmd_sandbox_create "$@" ;;
     exec) cmd_sandbox_exec "$@" ;;
     run) cmd_sandbox_run "$@" ;;
+    status) cmd_sandbox_status "$@" ;;
+    logs) cmd_sandbox_logs "$@" ;;
     list) cmd_sandbox_list "$@" ;;
     delete) cmd_sandbox_delete "$@" ;;
     help | --help | -h) usage_sandbox ;;
