@@ -126,8 +126,10 @@ Removing a node takes two deploys, the same in every stage:
    while it is retiring: a replacement either skips the drain (hooks come from the prior deploy) or
    triggers the hooks against the replacement's `Node` and Tailscale device.
 2. Remove the number from its `nodes` row and from `retiring`, and deploy. Through the cluster's API
-   proxy, Pulumi drains the node, waiting up to 15 minutes on PodDisruptionBudgets, and deletes its
-   `Node`, which makes k3s remove its etcd member. On a VM, Pulumi deletes the instance (and its
+   proxy, Pulumi checks for K3s `local-path` PVs (`local.path.provisioner/selected-node`) and
+   refuses retirement if any exist, even when `NotReady`. On a `Ready` node, it cordons, re-checks
+   `local-path` PVs, drains the node (waiting up to 15 minutes on PodDisruptionBudgets), and deletes
+   its `Node`, which makes k3s remove its etcd member. On a VM, Pulumi deletes the instance (and its
    local data) and its Tailscale device. On bare metal, it removes the Tailscale device and detaches
    the vRack interface; the server stays installed and billed with cluster secrets on disk. After
    this deploy succeeds, reinstall it to wipe the secrets or terminate it in the OVHcloud console to
@@ -135,15 +137,26 @@ Removing a node takes two deploys, the same in every stage:
 
 The second deploy needs `kubectl` and a tailnet identity that may drain nodes: a cluster admin for
 `pulumi up --stack dev`, and in production the deploy job, which joins as `tag:ci-production` and
-gets the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A failed drain or an unreachable
-API stops the deploy with the machine untouched. If draining moves the Tailscale operator and breaks
-the hook's connection, deploy again once it is back. If Tailscale device removal fails, the VM or
-bare metal install is already gone: delete the devices in the Tailscale admin console and deploy
-again to remove the remaining key (and, on bare metal, detach the vRack interface).
+gets the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A refused PV check, failed
+drain, or unreachable API stops the deploy with the machine untouched (a post-cordon failure can
+leave the node cordoned). If draining moves the Tailscale operator and breaks the hook's connection,
+deploy again once it is back. If Tailscale device removal fails, the VM or bare metal install is
+already gone: delete the devices in the Tailscale admin console and deploy again to remove the
+remaining key (and, on bare metal, detach the vRack interface).
 
+- **Local-path storage:** K3s `local-path` PVs stay on node-local disk with no automatic transfer
+  when pods reschedule, and any PV pointing to a retiring node blocks single-node retirement. Back
+  up data, start replacement workloads on new nodes, verify data and failover, release the old
+  volumes, and then retire the node. On a dead worker, confirm the host is permanently powered off
+  or fenced and verify replacement data and backups before forced cleanup. The Kubernetes
+  [non-graceful node shutdown](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#non-graceful-node-shutdown)
+  `out-of-service` taint can free stuck Pods and claims, though `Released` `local-path` PVs still
+  block retirement after claims are deleted because the helper cannot clean an offline node. Delete
+  those obsolete PV objects only after verified recovery, then retire the node.
 - **Control-plane nodes:** change one per deploy, adding a replacement before retiring the old
   server so etcd keeps quorum.
-- **A dead node:** retire it normally; a `NotReady` node skips drain and deletes its `Node`
+- **A dead node:** retire it normally after any `local-path` recovery above; a `NotReady` node skips
+  cordon and drain (still refusing if any `local-path` PV points to it) and deletes its `Node`
   (removing its etcd member) while etcd still has quorum. Retire a metal node before the server
   expires or is terminated: every deploy looks up each configured metal server, so a missing server
   breaks every deploy (including retirement) while `protect` blocks removing the row, leaving only
@@ -151,9 +164,10 @@ again to remove the remaining key (and, on bare metal, detach the vRack interfac
 - **A whole cluster or stage:** retire every node, then clear `nodes`, `retiring`, and `initialize`
   and deploy normally both times (never `pulumi destroy`: it still sees the configured servers, and
   the last server cannot leave its own etcd cluster). Empty a cluster this way before replacing its
-  only server with a new initializer. With no servers left in a cluster, hooks skip its API and
-  remove `<stage>-<cluster>`; when no cluster in the stage has a server, they also remove devices
-  tagged both `tag:k8s` and `tag:<stage>` (such as Grafana and ArgoCD).
+  only server with a new initializer. With no servers left in a cluster, hooks skip its API
+  (skipping `local-path` PV checks, cordon, drain, and `Node` deletion) and remove
+  `<stage>-<cluster>`; when no cluster in the stage has a server, they also remove devices tagged
+  both `tag:k8s` and `tag:<stage>` (such as Grafana and ArgoCD).
 - **After quorum loss:** the API is down so drain cannot run. Reset etcd to one member on a
   surviving server with `k3s server --cluster-reset` ([k3s docs](https://docs.k3s.io/cli/server)),
   then retire the dead servers.
