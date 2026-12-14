@@ -834,6 +834,11 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(listStdout).To(ContainSubstring(claimName))
 
+			running, err := readStatus(claimName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(running.Phase).To(Equal("Running"))
+			Expect(running.ExitCode).To(BeNil())
+
 			execStdout, err := runCLI("", "local", "exec", claimName, "--", "uname", "-a")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.ToLower(execStdout)).To(ContainSubstring("gvisor"))
@@ -853,8 +858,16 @@ Promise.all(targets.map(t => new Promise(resolve => {
 		})
 
 		It("supports detached run, lossless argv, status, logs, and cleanup", func() {
+			DeferCleanup(func() {
+				if CurrentSpecReport().Failed() {
+					dumpSandboxDiagnostics()
+				}
+			})
+
 			_, err := runCLI("", "local", "run", "--detach")
 			Expect(err).To(MatchError(ContainSubstring("requires a command")))
+			_, err = runCLI("", "local", "logs", "", "nonexistent-claim")
+			Expect(err).To(MatchError(ContainSubstring("Missing sandbox name")))
 
 			for _, subcommand := range []string{"status", "logs"} {
 				_, err = runCLI("", "local", subcommand, "nonexistent-claim")
@@ -880,7 +893,12 @@ Promise.all(targets.map(t => new Promise(resolve => {
 					extra:  []string{"--repo", "example"},
 					command: append([]string{
 						"sh", "-c",
-						`set -eu; test -z "${SANDBOX_ARGV:-}"; printf 'ARGS='; printf '<%s>' "$@"; printf '\n'; sleep 1; echo ERR_LINE >&2`,
+						`set -eu
+test -z "${SANDBOX_ARGV:-}"
+printf 'ARGS='; printf '<%s>' "$@"; printf '\n'
+sleep 3
+test "$(` + githubTokenStatus + `)" = 503
+echo ERR_LINE >&2`,
 						"_",
 					}, argvCase...),
 					wantLog:  "ARGS=<two words><><--flag 'q' \"dq\"><$HOME><$(HOME)><$$(HOME)><line1\nline2>\nERR_LINE\n",
@@ -904,20 +922,11 @@ Promise.all(targets.map(t => new Promise(resolve => {
 				stdout, err := runCLI("", args...)
 				Expect(err).NotTo(HaveOccurred())
 				claim := strings.TrimSpace(stdout)
-				Expect(stdout).To(Equal(claim + "\n"))
 				Expect(claim).NotTo(BeEmpty())
 				DeferCleanup(func() {
-					if CurrentSpecReport().Failed() {
-						dumpSandboxDiagnostics()
-					}
 					_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claim, "--ignore-not-found", "--wait=false")
 				})
-
-				if len(tc.extra) > 0 {
-					repos := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claim,
-						"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}`)
-					Expect(repos).To(Equal("example"))
-				}
+				Expect(stdout).To(Equal(claim + "\n"))
 
 				if tc.follow {
 					initial, err := readStatus(claim)
@@ -928,7 +937,7 @@ Promise.all(targets.map(t => new Promise(resolve => {
 						Expect(initial.ExitCode).To(BeNil())
 					}
 
-					logs, err := runCLI("", "local", "logs", claim, "--follow")
+					logs, err := runCLI("", "local", "logs", "-f", claim)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(logs).To(Equal(tc.wantLog))
 				}
@@ -947,7 +956,11 @@ Promise.all(targets.map(t => new Promise(resolve => {
 				Expect(*status.ExitCode).To(Equal(tc.exitCode))
 				Expect(status.Reason).NotTo(BeNil())
 				Expect(*status.Reason).To(Equal(tc.reason))
+				Expect(status.Message).To(BeNil())
 				Expect(status.ExpiresAt).NotTo(BeNil())
+				expiresAt, err := time.Parse(time.RFC3339, *status.ExpiresAt)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(expiresAt).To(BeTemporally(">", time.Now()))
 
 				if !tc.follow {
 					logs, err := runCLI("", "local", "logs", claim)
@@ -957,6 +970,8 @@ Promise.all(targets.map(t => new Promise(resolve => {
 
 				_, err = runCLI("", "local", "delete", claim)
 				Expect(err).NotTo(HaveOccurred())
+				_, podErr := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "pod", *status.Pod)
+				Expect(podErr).To(MatchError(ContainSubstring("NotFound")))
 				_, claimErr := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claim)
 				Expect(claimErr).To(MatchError(ContainSubstring("NotFound")))
 			}
