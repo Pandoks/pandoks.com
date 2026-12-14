@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: cliproxyapi
+  namespace: sandbox-system
+  annotations:
+    tailscale.com/hostname: ${StageName}-cliproxyapi
+    tailscale.com/tags: tag:k8s,tag:${StageName}
+    tailscale.com/tailnet-fqdn: cliproxyapi.tailb2c81d.ts.net
+spec:
+  type: ExternalName
+  externalName: placeholder
+  ports:
+    - name: https
+      port: 443
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-gateway-allow-cliproxyapi
+  namespace: sandbox-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sandbox-gateway
+      app.kubernetes.io/part-of: sandbox
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+          podSelector:
+            matchLabels:
+              tailscale.com/managed: 'true'
+              tailscale.com/parent-resource: cliproxyapi
+              tailscale.com/parent-resource-ns: sandbox-system
+              tailscale.com/parent-resource-type: svc
+      ports:
+        - protocol: TCP
+          port: 443

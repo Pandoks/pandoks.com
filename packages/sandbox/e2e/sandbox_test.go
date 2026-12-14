@@ -13,7 +13,11 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-const sandboxNamespace = "sandbox"
+const (
+	sandboxNamespace       = "sandbox"
+	sandboxSystemNamespace = "sandbox-system"
+	gatewayClusterIP       = "10.43.0.50"
+)
 
 func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%s", prefix, strings.ToLower(rand.Text()[:6]))
@@ -23,6 +27,8 @@ func dumpSandboxDiagnostics() {
 	for _, kubectlArguments := range [][]string{
 		{"-n", sandboxNamespace, "get", "sandboxwarmpools,sandboxclaims,sandboxes,pods", "-o", "wide"},
 		{"-n", sandboxNamespace, "get", "events", "--sort-by=.lastTimestamp"},
+		{"-n", sandboxSystemNamespace, "get", "deployments,services,pods,networkpolicies", "-o", "wide"},
+		{"-n", sandboxSystemNamespace, "logs", "deploy/sandbox-gateway", "--tail=40"},
 		{"-n", "agent-sandbox-system", "logs", "deploy/agent-sandbox-controller", "--tail=40"},
 	} {
 		output, err := e2e.Run("", "kubectl", kubectlArguments...)
@@ -554,6 +560,125 @@ spec:
 			ingressResult := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", "default", "logs", ingressProbePod))
 			Expect(ingressResult).To(BeElementOf("ECONNREFUSED", "timeout"),
 				"expected ingress from default pod to %s:8080 to be blocked, got %s", peerPodIP4, ingressResult)
+		})
+	})
+
+	Context("gateway", Ordered, func() {
+		var sandboxPod string
+
+		BeforeAll(func() {
+			claimName := uniqueName("e2e-gateway")
+			createClaim(claimName, 5*time.Minute)
+			sandboxPod = waitForClaimReady(claimName)
+		})
+
+		It("allows allowlisted HTTPS hosts through the egress proxy", func() {
+			gitOutput, err := sandboxExec(sandboxPod, "timeout", "30", "git", "ls-remote", "https://github.com/octocat/Hello-World.git", "HEAD")
+			Expect(err).NotTo(HaveOccurred(), "git ls-remote failed: %s", gitOutput)
+			Expect(gitOutput).To(ContainSubstring("HEAD"))
+		})
+
+		It("routes sandbox LLM env URLs to the gateway", func() {
+			checkScript := `
+set -eu
+status() {
+  curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$@"
+}
+test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/claude-haiku-5-5"}' "${ANTHROPIC_BASE_URL}/v1/messages")" = "503"
+test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/gpt-5"}' "${OPENAI_BASE_URL}/chat/completions")" = "503"
+echo LLM_ENV_OK
+`
+			output, err := sandboxExec(sandboxPod, "sh", "-c", checkScript)
+			Expect(err).NotTo(HaveOccurred(), "LLM proxy check failed: %s", output)
+			Expect(strings.TrimSpace(output)).To(Equal("LLM_ENV_OK"))
+		})
+
+		It("routes default claude CLI invocations past the gateway model prefix check", func() {
+			for _, arguments := range [][]string{
+				{"-p", "hi"},
+				{"--model", "fable", "-p", "hi"},
+				{"--model", "opus", "-p", "hi"},
+				{"--model", "sonnet", "-p", "hi"},
+				{"--model", "haiku", "-p", "hi"},
+			} {
+				command := append([]string{"env", "CLAUDE_CODE_MAX_RETRIES=0", "timeout", "30", "claude"}, arguments...)
+				output, err := sandboxExec(sandboxPod, command...)
+				Expect(err).To(HaveOccurred(), "expected non-zero exit for claude %v without LLM upstream: %s", arguments, output)
+				Expect(output).To(ContainSubstring("503 llm upstream is not configured"), "claude %v: %v", arguments, err)
+			}
+		})
+
+		It("blocks pods outside the sandbox namespace from reaching the gateway", func() {
+			outsiderName := uniqueName("e2e-outsider")
+			manifest := fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: default
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: %s
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+`, outsiderName, sandboxImage)
+			e2e.MustRun(manifest, "kubectl", "create", "-f", "-")
+			DeferCleanup(func() {
+				_, _ = e2e.Run("", "kubectl", "-n", "default", "delete", "pod", outsiderName, "--ignore-not-found", "--wait=false")
+			})
+
+			e2e.MustRun("", "kubectl", "-n", "default", "wait", "--for=condition=Ready", "pod/"+outsiderName, "--timeout=90s")
+
+			gatewayPodIP := strings.TrimSpace(e2e.MustRun("", "kubectl", "-n", sandboxSystemNamespace, "get", "pods",
+				"-l", "app.kubernetes.io/name=sandbox-gateway", "-o", "jsonpath={.items[0].status.podIP}"))
+
+			probeScript := fmt.Sprintf(`
+const net = require('net');
+const targets = [
+  { name: 'svc-egress', host: %q, port: 3128 },
+  { name: 'svc-llm', host: %q, port: 8080 },
+  { name: 'pod-egress', host: %q, port: 3128 },
+  { name: 'pod-llm', host: %q, port: 8080 },
+];
+Promise.all(targets.map(t => new Promise(resolve => {
+  const sock = net.createConnection({ host: t.host, port: t.port });
+  let done = false;
+  const finish = (connected, reason) => {
+    if (done) return;
+    done = true;
+    sock.destroy();
+    resolve({ name: t.name, connected, reason });
+  };
+  sock.setTimeout(2500, () => finish(false, 'timeout'));
+  sock.on('connect', () => finish(true, 'connected'));
+  sock.on('error', err => finish(false, err.code || err.message));
+}))).then(res => console.log(JSON.stringify(res)));
+`, gatewayClusterIP, gatewayClusterIP, gatewayPodIP, gatewayPodIP)
+
+			output, err := e2e.Run("", "kubectl", "-n", "default", "exec", outsiderName, "--", "node", "-e", probeScript)
+			Expect(err).NotTo(HaveOccurred(), "outsider probe failed: %s", output)
+
+			var results []struct {
+				Name      string `json:"name"`
+				Connected bool   `json:"connected"`
+				Reason    string `json:"reason"`
+			}
+			Expect(json.Unmarshal([]byte(output), &results)).To(Succeed(), "raw output: %s", output)
+			for _, res := range results {
+				GinkgoWriter.Printf("outsider probe %-12s -> connected=%v (%s)\n", res.Name, res.Connected, res.Reason)
+				Expect(res.Connected).To(BeFalse(), "outsider pod unexpectedly reached %s", res.Name)
+			}
 		})
 	})
 })

@@ -4,3 +4,21 @@ resources:
   - ../cluster
   - ../../bootstrap/dev
   - ../sandbox
+  - sandbox-gateway.yaml
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: sandbox-gateway
+      namespace: sandbox-system
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --llm-upstream=https://cliproxyapi.tailb2c81d.ts.net
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --llm-dial-addr=cliproxyapi.sandbox-system.svc.cluster.local:443
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --llm-api-key=cliproxyapi

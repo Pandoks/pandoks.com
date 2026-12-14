@@ -1,10 +1,33 @@
 # Sandbox
 
-First-party container image and e2e suite for coding-agent sandboxes running under gVisor (`runsc`).
-`pnpm` is a Corepack shim that needs registry egress on first use to fetch the version named in the
-repository's `packageManager` field.
+First-party container images, gateway, and e2e suite for coding-agent sandboxes running under gVisor
+(`runsc`). `pnpm` is a Corepack shim that needs registry egress on first use to fetch the version
+named in the repository's `packageManager` field.
 
 ```sh
 pnpm --filter @pandoks.com/sandbox local:build
 pnpm --filter @pandoks.com/sandbox local:push
+pnpm --filter @pandoks.com/sandbox test
 ```
+
+## Gateway
+
+`gateway/` runs in `sandbox-system` on ordinary nodes (Service `sandbox-gateway`, ClusterIP
+`10.43.0.50`) over IPv4 only:
+
+- **Egress proxy (`:3128`)**: HTTP `CONNECT` proxy on port `443` for the `--allow-host` entries in
+  `k3s/overlays/sandbox/gateway.yaml`. A `net.Dialer.Control` hook refuses non-public IPv4 ranges
+  before connecting, and concurrent tunnels are capped. The allowlist limits where a sandbox can
+  connect, but it does not stop data from being sent to an allowed host.
+- **LLM proxy (`:8080`)**: reverse proxy accepting `POST` only on `/v1/messages`,
+  `/v1/chat/completions`, and `/v1/responses`. It enforces an `api/` model prefix, replaces caller
+  credentials with `--llm-api-key`, forwards only allowed request headers, caps bodies at `16 MiB`,
+  and streams responses. `k3s/overlays/sandbox/template.yaml` sets Claude Code's
+  `ANTHROPIC_DEFAULT_*_MODEL` aliases to `api/` models so default `claude` invocations pass that
+  check. `k3s/overlays/dev/` adds the upstream flags and the Tailscale egress Service. On `local`,
+  no upstream is configured and valid requests return `503`.
+
+All sandboxes share the gateway's 512 tunnel slots and 8 LLM request slots, so if one sandbox holds
+all slots of either kind, others get `503` for those requests until that sandbox is deleted or
+expires. Very large requests from one sandbox can exhaust gateway memory and force a restart,
+dropping every sandbox's connections for a few seconds.

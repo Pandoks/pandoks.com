@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-gateway
+  namespace: sandbox-system
+  labels: &gateway-labels
+    app.kubernetes.io/name: sandbox-gateway
+    app.kubernetes.io/part-of: sandbox
+spec:
+  selector:
+    matchLabels: *gateway-labels
+  template:
+    metadata:
+      labels: *gateway-labels
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: ${ImageRegistry}/sandbox-gateway:${ImageTag}
+          imagePullPolicy: Always
+          args:
+            - --allow-host=github.com
+            - --allow-host=api.github.com
+            - --allow-host=codeload.github.com
+            - --allow-host=objects.githubusercontent.com
+            - --allow-host=raw.githubusercontent.com
+            - --allow-host=release-assets.githubusercontent.com
+            - --allow-host=registry.npmjs.org
+            - --allow-host=proxy.golang.org
+            - --allow-host=sum.golang.org
+            - --allow-host=storage.googleapis.com
+            - --allow-host=pypi.org
+            - --allow-host=files.pythonhosted.org
+          ports:
+            - name: egress
+              containerPort: 3128
+              protocol: TCP
+            - name: llm
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: egress
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+              ephemeral-storage: 16Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+              ephemeral-storage: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-gateway
+  namespace: sandbox-system
+  labels:
+    app.kubernetes.io/name: sandbox-gateway
+    app.kubernetes.io/part-of: sandbox
+spec:
+  # NOTE: pinned inside Kubernetes's static band (10.43.0.1-255) because sandboxes have no DNS.
+  clusterIP: 10.43.0.50
+  selector:
+    app.kubernetes.io/name: sandbox-gateway
+    app.kubernetes.io/part-of: sandbox
+  ports:
+    - name: egress
+      port: 3128
+      targetPort: egress
+      protocol: TCP
+    - name: llm
+      port: 8080
+      targetPort: llm
+      protocol: TCP
