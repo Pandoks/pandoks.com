@@ -925,6 +925,11 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(listStdout).To(ContainSubstring(claimName))
 
+			running, err := readStatus(claimName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(running.Phase).To(Equal("Running"))
+			Expect(running.ExitCode).To(BeNil())
+
 			execStdout, err := runCLI("", "local", "exec", claimName, "--", "uname", "-a")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.ToLower(execStdout)).To(ContainSubstring("gvisor"))
@@ -944,8 +949,16 @@ Promise.all(targets.map(t => new Promise(resolve => {
 		})
 
 		It("supports detached run, lossless argv, status, logs, and cleanup", func() {
+			DeferCleanup(func() {
+				if CurrentSpecReport().Failed() {
+					dumpSandboxDiagnostics()
+				}
+			})
+
 			_, err := runCLI("", "local", "run", "--detach")
 			Expect(err).To(MatchError(ContainSubstring("requires a command")))
+			_, err = runCLI("", "local", "logs", "", "nonexistent-claim")
+			Expect(err).To(MatchError(ContainSubstring("Missing sandbox name")))
 
 			for _, subcommand := range []string{"status", "logs"} {
 				_, err = runCLI("", "local", subcommand, "nonexistent-claim")
@@ -971,7 +984,12 @@ Promise.all(targets.map(t => new Promise(resolve => {
 					extra:  []string{"--repo", "example"},
 					command: append([]string{
 						"sh", "-c",
-						`set -eu; test -z "${SANDBOX_ARGV:-}"; printf 'ARGS='; printf '<%s>' "$@"; printf '\n'; sleep 1; echo ERR_LINE >&2`,
+						`set -eu
+test -z "${SANDBOX_ARGV:-}"
+printf 'ARGS='; printf '<%s>' "$@"; printf '\n'
+sleep 3
+test "$(` + githubTokenStatus + `)" = 503
+echo ERR_LINE >&2`,
 						"_",
 					}, argvCase...),
 					wantLog:  "ARGS=<two words><><--flag 'q' \"dq\"><$HOME><$(HOME)><$$(HOME)><line1\nline2>\nERR_LINE\n",
@@ -995,20 +1013,9 @@ Promise.all(targets.map(t => new Promise(resolve => {
 				stdout, err := runCLI("", args...)
 				Expect(err).NotTo(HaveOccurred())
 				claim := strings.TrimSpace(stdout)
-				Expect(stdout).To(Equal(claim + "\n"))
 				Expect(claim).NotTo(BeEmpty())
-				DeferCleanup(func() {
-					if CurrentSpecReport().Failed() {
-						dumpSandboxDiagnostics()
-					}
-					_, _ = e2e.Run("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claim, "--ignore-not-found", "--wait=false")
-				})
-
-				if len(tc.extra) > 0 {
-					repos := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claim,
-						"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}`)
-					Expect(repos).To(Equal("example"))
-				}
+				deferClaimCleanup(claim)
+				Expect(stdout).To(Equal(claim + "\n"))
 
 				if tc.follow {
 					initial, err := readStatus(claim)
@@ -1019,7 +1026,7 @@ Promise.all(targets.map(t => new Promise(resolve => {
 						Expect(initial.ExitCode).To(BeNil())
 					}
 
-					logs, err := runCLI("", "local", "logs", claim, "--follow")
+					logs, err := runCLI("", "local", "logs", "-f", claim)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(logs).To(Equal(tc.wantLog))
 				}
@@ -1038,7 +1045,11 @@ Promise.all(targets.map(t => new Promise(resolve => {
 				Expect(*status.ExitCode).To(Equal(tc.exitCode))
 				Expect(status.Reason).NotTo(BeNil())
 				Expect(*status.Reason).To(Equal(tc.reason))
+				Expect(status.Message).To(BeNil())
 				Expect(status.ExpiresAt).NotTo(BeNil())
+				expiresAt, err := time.Parse(time.RFC3339, *status.ExpiresAt)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(expiresAt).To(BeTemporally(">", time.Now()))
 
 				if !tc.follow {
 					logs, err := runCLI("", "local", "logs", claim)
@@ -1048,6 +1059,8 @@ Promise.all(targets.map(t => new Promise(resolve => {
 
 				_, err = runCLI("", "local", "delete", claim)
 				Expect(err).NotTo(HaveOccurred())
+				_, podErr := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "pod", *status.Pod)
+				Expect(podErr).To(MatchError(ContainSubstring("NotFound")))
 				_, claimErr := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claim)
 				Expect(claimErr).To(MatchError(ContainSubstring("NotFound")))
 			}
@@ -1068,9 +1081,23 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			claimsBefore, err := claimNames()
 			Expect(err).NotTo(HaveOccurred())
 
-			pack := blenderScene + `path = os.environ["RUN_OUTPUT"]
+			pack := blenderScene + `import subprocess
+path = os.environ["RUN_OUTPUT"]
 bpy.ops.wm.save_as_mainfile(filepath=path + ".blend", compress=True)
-os.replace(path + ".blend", path)`
+os.replace(path + ".blend", path)
+
+gpu = path + ".gpu"
+command = ["sandbox-blender", "--gpu"]
+env = dict(os.environ, RUN_INPUT=path, RUN_OUTPUT=gpu)
+result = subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+assert result.returncode == 1 and b"Found no Cycles device" in result.stdout, result.stdout
+assert not os.path.exists(gpu)
+assert subprocess.run(command + ["extra"], env=env).returncode == 2
+env["RUN_INPUT"] = path + ".py"
+with open(env["RUN_INPUT"], "w") as script:
+    script.write("pass")
+result = subprocess.run(command, env=env, stderr=subprocess.PIPE)
+assert result.returncode == 1 and b"only accepts .blend" in result.stderr, result.stderr`
 			scene, err := runCLI(pack, "local", "tool", "blender")
 			Expect(err).NotTo(HaveOccurred())
 
@@ -1321,13 +1348,8 @@ assert.equal(process.env.HTTPS_PROXY, 'http://%s:3128');
 assert(!fs.existsSync('/var/run/secrets/kubernetes.io/serviceaccount/token'));
 assert.equal(Object.keys(process.env).find((key) => /^(ANTHROPIC_|OPENAI_|GITHUB_|GH_TOKEN$)/.test(key)), undefined);
 
-const curl = (...args) => spawnSync('curl', ['-sS', '-o', '/dev/null', ...args], { encoding: 'utf8' });
-const allowed = curl('--max-time', '15', '-w', '%%{http_connect}', '-I', 'https://github.com/');
-assert.equal(allowed.status, 0, allowed.stderr);
-assert.equal(allowed.stdout, '200');
-assert.equal(curl('--max-time', '15', '-w', '%%{http_connect}', '-I', 'https://example.com/').stdout, '403');
 for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
-  const res = curl('--noproxy', '*', '--connect-timeout', '2', '--max-time', '3', url);
+  const res = spawnSync('curl', ['-sS', '--noproxy', '*', '--max-time', '3', url]);
   assert([7, 28].includes(res.status), url + ': exit ' + res.status + ' ' + res.stderr);
 }
 
@@ -1337,6 +1359,10 @@ for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
     const page = await browser.newPage({ viewport: { width: 32, height: 32 } });
     await page.setContent('<body style="margin:0;width:32px;height:32px;background:#f00"><script>document.body.style.background="#0f0"</script></body>');
     await page.screenshot({ path: process.env.RUN_OUTPUT, type: 'png' });
+    const response = await page.goto('https://registry.npmjs.org/playwright-core/latest');
+    assert.equal(response.status(), 200);
+    assert.equal((await response.json()).name, 'playwright-core');
+    await assert.rejects(page.goto('https://example.org/'), /NS_ERROR_PROXY_FORBIDDEN/);
   } finally {
     await browser.close();
   }

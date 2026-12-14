@@ -156,8 +156,9 @@ usage_sandbox() {
   printf "      Run one tool via sandbox-run over binary noninteractive stdin/stdout\n" >&2
   printf "      in a temporary sandbox and delete it on exit.\n\n" >&2
 
-  printf "  exec and attached run forward stdin, allocate a TTY only when stdin\n" >&2
-  printf "  and stdout are terminals, and open /bin/bash with no command.\n\n" >&2
+  printf "  exec and attached run forward stdin and allocate a TTY only when both\n" >&2
+  printf "  stdin and stdout are terminals. With no command, both require a TTY and\n" >&2
+  printf "  open /bin/bash.\n\n" >&2
 
   printf "  %bstatus%b <name>\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Print JSON status (name, pod, phase, exitCode, reason, message, expiresAt).\n\n" >&2
@@ -173,8 +174,9 @@ usage_sandbox() {
 
   printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %b--detach%b\n" "${YELLOW}" "${NORMAL}" >&2
-  printf "      Run asynchronously (run only; requires a command). Runtime caps at 55m;\n" >&2
-  printf "      logs remain readable for min(5m, expiry) after exit.\n\n" >&2
+  printf "      Run a command asynchronously (run only). Runtime caps at 55m.\n" >&2
+  printf "      Logs and status stay available for 5m after exit or until the claim\n" >&2
+  printf "      expires, whichever comes first.\n\n" >&2
   printf "  %b--follow%b, %b-f%b\n" "${YELLOW}" "${NORMAL}" "${YELLOW}" "${NORMAL}" >&2
   printf "      Stream logs until exit (logs only).\n\n" >&2
   printf "  %b--ttl%b <dur>\n" "${YELLOW}" "${NORMAL}" >&2

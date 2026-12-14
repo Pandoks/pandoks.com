@@ -129,8 +129,8 @@ and open `/bin/bash`.
 
 `run --detach` requires a command and passes argv in `SANDBOX_ARGV` on the `SandboxClaim` (executed
 directly without shell evaluation). **Do not pass secrets in argv**, since claim and pod specs are
-readable in Kubernetes. Pods cap runtime at 55m, and finished or failed pods stay readable for
-`min(5m, expiry)` after exit before deletion.
+readable in Kubernetes. Pods cap runtime at 55m. Logs and status stay available for 5m after exit or
+until the claim expires, whichever comes first.
 
 An interrupt within about 1 ms of a step finishing can leave a waiting `kubectl` or a sandbox that
 is deleted when its `--ttl` expires. A signal to `exec` stops the local `kubectl`; the command
