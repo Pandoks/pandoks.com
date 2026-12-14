@@ -363,6 +363,7 @@ cmd_sandbox_logs() {
     case "$1" in
       --follow | -f) cmd_sandbox_logs_follow=-f ;;
       help | --help | -h) usage_sandbox ;;
+      '') die "Missing sandbox name for logs" ;;
       -*)
         log_error "Unexpected option for sandbox logs: $1"
         usage_sandbox 1
@@ -386,11 +387,12 @@ cmd_sandbox_logs() {
   cmd_sandbox_logs_pod=$(sandbox_kubectl wait --for='jsonpath={.status.sandbox.name}' \
     "sandboxclaim/${cmd_sandbox_logs_name}" --timeout=30s -o 'jsonpath={.status.sandbox.name}')
   sandbox_kubectl wait --for=create \
-    --for='jsonpath={.status.containerStatuses[0].containerID}' \
-    "pod/${cmd_sandbox_logs_pod}" --timeout=60s > /dev/null
+    --for='jsonpath={.status.containerStatuses[?(@.name=="sandbox")].containerID}' \
+    "pod/${cmd_sandbox_logs_pod}" --timeout=60s > /dev/null \
+    || die "Container did not start. Check 'sandbox ${cmd_sandbox_env} status ${cmd_sandbox_logs_name}'."
 
   exec kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" \
-    logs ${cmd_sandbox_logs_follow:+"${cmd_sandbox_logs_follow}"} "${cmd_sandbox_logs_pod}"
+    logs -c sandbox ${cmd_sandbox_logs_follow:+"${cmd_sandbox_logs_follow}"} "${cmd_sandbox_logs_pod}"
 }
 
 cmd_sandbox_list() {
