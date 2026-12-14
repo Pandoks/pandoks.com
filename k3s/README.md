@@ -15,12 +15,12 @@ k3s/
     dev/                     # core + system-upgrade-controller CRDs
     prod/                    # core + ArgoCD + system-upgrade-controller CRDs
   base/                      # Shared resources for every environment
-    core/                    # MetalLB pool, cert-manager issuers, shared ClusterRoles, Tailscale credentials
+    core/                    # MetalLB pool, cert-manager issuers, shared ClusterRoles, Tailscale credentials, monitoring
     apps/                    # References to apps/*/kube
     monitoring/              # HAProxy Grafana dashboards
   overlays/                  # deploy <env> (includes base + bootstrap/<env>)
-    local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, apps/*/kube/dev-patch.yaml
-    cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, etcd endpoints
+    local/                   # k3d: MetalLB docker IPs, apps/*/kube/dev-patch.yaml
+    cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades
     dev/                     # cluster + bootstrap/dev
     prod/                    # cluster + bootstrap/prod + ArgoCD and node-drainer RBAC
 ```
@@ -65,8 +65,7 @@ Pulumi provisions dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/v
 resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
 `dev-cluster-control-plane-12` (hostname, Kubernetes node, Tailscale device) at `10.0.1.12`.
 
-- **Add a node:** add an unused number from 2 to 99 to a row's `nodes`. Control-plane nodes of
-  `cluster` take 10 to 19 (Prometheus scrapes etcd at `10.0.1.10-12`, MetalLB owns `.100-.200`).
+- **Add a node:** add an unused number from 2 to 99 to a row's `nodes` (MetalLB owns `.100-.200`).
 - **Start a cluster:** set its `initialize` to its only control-plane number and deploy, then remove
   `initialize` in the change that adds more servers. Every other node waits for a server to answer.
 - **Change hardware:** add a row to `machines` with a new `machine` (e.g.
@@ -296,28 +295,29 @@ spec:
 
 ## Monitoring (Prometheus + Grafana)
 
-The cluster uses kube-prometheus-stack for monitoring. The HelmChart is shared, and each environment
-patches in its etcd endpoints with a `HelmChartConfig` because they're environment-specific.
+The cluster uses kube-prometheus-stack for monitoring. One shared `HelmChart` installs it and
+discovers embedded etcd nodes across every environment.
 
 ### Structure
 
 ```
-k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, Grafana secret, HelmChart
-k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig with k3d control plane IPs (172.30.0.4-6)
-k3s/overlays/cluster/prom-etcd-config.yaml     → HelmChartConfig with control plane IPs (10.0.1.10-12)
-k3s/base/core/monitoring.yaml                  → Grafana service exposed via Tailscale (<stage>-grafana)
+k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, Grafana secret, HelmChart (including etcd scraping)
+k3s/base/core/monitoring.yaml                  → Grafana Tailscale exposure (<stage>-grafana)
 k3s/base/monitoring/                           → HAProxy Grafana dashboards
 ```
 
 ### etcd Metrics
 
-k3s embedded etcd requires `--etcd-expose-metrics` flag to expose metrics on port 2381:
+k3s embedded etcd requires `--etcd-expose-metrics` to expose metrics on port 2381:
 
 - **k3d**: Set via `--k3s-arg "--etcd-expose-metrics@server:*"` in `scripts/cluster/k3d.sh`
 - **Cloud-init**: Set in `infra/vps/cloud-config.yaml`
 
-The kube-prometheus-stack `kubeEtcd.endpoints` must list control plane IPs explicitly because k3s
-doesn't create pods with `component=etcd` labels (embedded etcd).
+Embedded etcd has no pods for kube-prometheus-stack's default `kubeEtcd` service to select, and node
+IPs vary across environments. `k3s/bootstrap/core/kube-prometheus-stack.yaml` enables `kubeEtcd` for
+its alerting rules and dashboard, disables `kubeEtcd.service` and `kubeEtcd.serviceMonitor`, and
+adds a Prometheus `kube-etcd` scrape job that discovers nodes labeled
+`node-role.kubernetes.io/etcd=true` and scrapes `InternalIP:2381`.
 
 ### Grafana Datasource Provisioning
 
@@ -339,9 +339,9 @@ helm-controller recreates it (for dev, use its `<tailscale-context>`):
 kubectl --context k3d-local-cluster -n kube-system delete job helm-install-kube-prometheus-stack
 ```
 
-`failurePolicy: abort` (on the HelmChart and each overlay's HelmChartConfig, whose default overrides
-it) stops a failed release from being reinstalled. Once the cause is fixed, roll it back to the
-revision `helm history` still shows as `deployed`, then delete the Job as above:
+`failurePolicy: abort` on the `HelmChart` stops a failed release from being reinstalled. Once the
+cause is fixed, roll it back to the revision `helm history` still shows as `deployed`, then delete
+the Job as above:
 
 ```bash
 helm --kube-context k3d-local-cluster -n monitoring history kube-prometheus-stack
