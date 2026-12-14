@@ -20,6 +20,15 @@ export type Ovh = {
 
 const VM_IMAGE = 'Ubuntu 24.04';
 const VM_PRIVATE_INTERFACE = 'ens4';
+const METAL_PRIVATE_INTERFACE = 'vrack';
+const TAILSCALE_RULES = ['IPV4', 'IPV6'].map((ethernetType) => ({
+  direction: 'INGRESS',
+  ethernetType,
+  protocol: 'UDP',
+  portRangeMin: 41641,
+  portRangeMax: 41641,
+  remoteIpPrefix: ethernetType === 'IPV4' ? '0.0.0.0/0' : '::/0'
+}));
 
 export function vm({ flavor }: { flavor: string }): OvhMachine {
   return { provider: 'ovh', kind: 'vm', flavor };
@@ -30,9 +39,6 @@ export function metal({ serviceName }: { serviceName: string }): OvhMachine {
 }
 
 export function vrack({ cidr, vlan, region }: Omit<OvhVrack, 'provider'>): OvhVrack {
-  if (!/^\d+\.\d+\.0\.0\/16$/.test(cidr)) {
-    throw new Error(`vRack cidr ${cidr} must be a /16 like 10.0.0.0/16`);
-  }
   return { provider: 'ovh', cidr, vlan, region };
 }
 
@@ -58,6 +64,16 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
     allocationPools: [{ start: `${ipPrefix}.0.2`, end: `${ipPrefix}.0.254` }]
   });
 
+  const securityGroup = new ovh.CloudSecurityGroup(`${resourceName}-security-group`, {
+    serviceName,
+    region,
+    name: `k3s-${name}`,
+    rules: [
+      ...TAILSCALE_RULES,
+      { direction: 'INGRESS', ethernetType: 'IPV4', remoteIpPrefix: cidr }
+    ]
+  });
+
   const imageId = ovh
     .getCloudInstanceImagesOutput({ serviceName, region })
     .images.apply((images) => {
@@ -66,12 +82,21 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
       return image.id;
     });
 
+  let vrackId: pulumi.Output<string> | undefined;
   return {
+    get vrackId() {
+      vrackId ??= ovh.cloudproject.getVRackOutput({ serviceName }).apply(({ id }) => {
+        if (!id) throw new Error(`No vRack linked to OVHcloud project ${serviceName}`);
+        return id;
+      });
+      return vrackId;
+    },
     serviceName,
     region,
     vlan: privateNetwork.vlanId,
     networkId: privateNetwork.id,
     subnetId: subnet.id,
+    securityGroupId: securityGroup.id,
     imageId,
     flavors: ovh.getCloudInstanceFlavorsOutput({ serviceName, region }).flavors
   };
@@ -81,7 +106,6 @@ export function createMachine({ node, network, renderUserData, options }: Machin
   if (node.machine.kind === 'metal') {
     // TODO: order servers through Pulumi once https://github.com/ovh/pulumi-ovh/issues/425 is fixed
     const { serviceName } = node.machine;
-    const vrackId = new pulumi.Config().require('OvhVrackId');
     const vrackInterface = ovh.getServerOutput({ serviceName }).vnis.apply((interfaces) => {
       const vrackInterfaces = interfaces.filter(({ enabled, mode }) => enabled && mode === 'vrack');
       if (vrackInterfaces.length !== 1 || vrackInterfaces[0].nics.length !== 1) {
@@ -91,19 +115,25 @@ export function createMachine({ node, network, renderUserData, options }: Machin
     });
     const attachment = new ovh.vrack.DedicatedServerInterface(
       `${node.name}-vrack`,
-      { serviceName: vrackId, interfaceId: vrackInterface.uuid },
-      { protect: options.protect, replaceOnChanges: ['interfaceId'] }
+      { serviceName: network.vrackId, interfaceId: vrackInterface.uuid },
+      { protect: options.protect, retainOnDelete: options.retainOnDelete }
     );
 
     const userData = renderUserData({
-      privateInterface: 'vrack',
+      privateInterface: METAL_PRIVATE_INTERFACE,
       netplan: {
         ethernets: { private: { match: { macaddress: vrackInterface.nics[0] } } },
-        vlans: { vrack: { id: network.vlan, link: 'private', addresses: [`${node.privateIp}/16`] } }
+        vlans: {
+          [METAL_PRIVATE_INTERFACE]: {
+            id: network.vlan,
+            link: 'private',
+            addresses: [`${node.privateIp}/16`]
+          }
+        }
       },
       dependsOn: attachment,
       // NOTE: the provider hardcodes a 60-minute install wait and ignores custom timeouts
-      timeoutSeconds: 60 * 60
+      installTimeoutSeconds: 60 * 60
     });
     new ovh.dedicated.ServerReinstallTask(
       node.name,
@@ -113,7 +143,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
         customizations: {
           hostname: node.hostname,
           imageUrl:
-            'https://cloud-images.ubuntu.com/releases/24.04/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img',
+            'https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img',
           imageCheckSum: '04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94',
           imageCheckSumType: 'sha256',
           imageType: 'qcow2',
@@ -121,7 +151,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
           configDriveUserData: userData.apply((data) => Buffer.from(data).toString('base64'))
         }
       },
-      { ...options, ignoreChanges: ['os', 'customizations'], replaceOnChanges: ['serviceName'] }
+      { ...options, ignoreChanges: ['os', 'customizations'] }
     );
     return;
   }
@@ -142,6 +172,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
       name: node.hostname,
       flavorId,
       imageId,
+      securityGroupIds: [network.securityGroupId],
       networks: [{ autoAssignPublicIp: true }, { networkId, subnetId, ip: node.privateIp }],
       // NOTE: OVHcloud takes user data base64-encoded
       userData: renderUserData({

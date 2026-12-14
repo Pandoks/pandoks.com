@@ -185,9 +185,19 @@ const refusals: [string, () => unknown, RegExp][] = [
     /other hardware on the ovh network/
   ],
   [
-    'a vRack range that is not a /16',
-    () => ovh.vrack({ cidr: '10.0.1.0/24', vlan: 11, region: 'US-EAST-VA-1' }),
-    /must be a \/16/
+    'a private network that is not a /16',
+    () => plan({ network: { ...NETWORK, cidr: '10.0.1.0/24' }, pools: {} }),
+    /private IPv4 network/
+  ],
+  [
+    'a public network that would allow public access to cluster ports',
+    () => plan({ network: { ...NETWORK, cidr: '203.0.0.0/16' }, pools: {} }),
+    /private IPv4 network/
+  ],
+  [
+    'an invalid private address',
+    () => plan({ network: { ...NETWORK, cidr: '10.256.0.0/16' }, pools: {} }),
+    /private IPv4 network/
   ]
 ];
 
