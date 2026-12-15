@@ -28,8 +28,8 @@ k3s/
 ```
 
 `pnpm cluster deploy` substitutes only the image variables (see
-[scripts/cluster/README.md](../scripts/cluster/README.md)). Each overlay sets its backup bucket. The
-dev and prod patches also set the SSM prefix and Tailscale hostnames and tags.
+[scripts/cluster/README.md](../scripts/cluster/README.md)). Each environment sets the ClickHouse
+backup bucket. The dev and prod patches also set the SSM prefix and Tailscale hostnames and tags.
 
 ## Secrets
 
