@@ -1,8 +1,9 @@
-<div align="center" id="top">
-  <h1>
-    <a href="https://pandoks.com"><img src="./apps/web/static/favicon/favicon.svg" alt="Visit pandoks.com" width="80" height="80"></a><br>
-    Pandoks 🐼
-  </h1>
+<div align="center">
+  <a href="https://pandoks.com">
+    <img src="./apps/web/static/favicon/favicon.svg" alt="Pandoks" width="96" height="96">
+  </a>
+
+  <h1>Pandoks</h1>
 
   <p>
     <strong>Everything Pandoks, in one monorepo.</strong><br>
@@ -11,7 +12,10 @@
 
   <p>
     <a href="https://github.com/Pandoks/pandoks.com/actions/workflows/pipeline.yaml"><img src="https://github.com/Pandoks/pandoks.com/actions/workflows/pipeline.yaml/badge.svg" alt="Pipeline"></a>
-    <a href="https://github.com/Pandoks/pandoks.com/actions/workflows/security-audit.yaml"><img src="https://github.com/Pandoks/pandoks.com/actions/workflows/security-audit.yaml/badge.svg" alt="Security Audit"></a><br>
+    <a href="https://github.com/Pandoks/pandoks.com/actions/workflows/security-audit.yaml"><img src="https://github.com/Pandoks/pandoks.com/actions/workflows/security-audit.yaml/badge.svg" alt="Security Audit"></a>
+  </p>
+
+  <p>
     <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-24-5FA04E?logo=nodedotjs&logoColor=white" alt="Node.js 24"></a>
     <a href="https://pnpm.io/"><img src="https://img.shields.io/badge/pnpm-12-F69220?logo=pnpm&logoColor=white" alt="pnpm 12"></a>
     <a href="https://www.pulumi.com/docs/"><img src="https://img.shields.io/badge/Pulumi-IaC-8A3391?logo=pulumi&logoColor=white" alt="Pulumi"></a>
@@ -19,26 +23,17 @@
     <a href="https://mise.jdx.dev/"><img src="https://img.shields.io/badge/mise-toolchain-8B5CF6" alt="Managed with mise"></a>
   </p>
 
-  <table>
-    <tr>
-      <td align="center" width="170">
-        <strong>Develop</strong><br>
-        <a href="#getting-started">Quickstart</a><br>
-        <a href="#local-kubernetes">Local K3s</a>
-      </td>
-      <td align="center" width="170">
-        <strong>Manage</strong><br>
-        <a href="#new-org-setup">New org</a><br>
-        <a href="#device-login">Devices</a>
-      </td>
-      <td align="center" width="170">
-        <strong>Explore</strong><br>
-        <a href="#infrastructure">Stacks</a><br>
-        <a href="#repository-layout">Repo map</a>
-      </td>
-    </tr>
-  </table>
+  <p>
+    <a href="#getting-started"><strong>Get&nbsp;started</strong></a> &emsp;
+    <a href="#local-kubernetes">Local&nbsp;K3s</a> &emsp;
+    <a href="#infrastructure">Infrastructure</a> &emsp;
+    <a href="#new-org-setup">New&nbsp;org</a> &emsp;
+    <a href="#device-login">Device&nbsp;login</a> &emsp;
+    <a href="#repository-layout">Directories</a>
+  </p>
 </div>
+
+---
 
 ## Getting Started
 
@@ -440,15 +435,15 @@ rotate it first.
 
 ## Repository Layout
 
-| Directory                    | Contents                                                                                   |
-| ---------------------------- | ------------------------------------------------------------------------------------------ |
-| [`apps/`](./apps/)           | [Website](./apps/web/) · [Functions](./apps/functions/) · [Example app](./apps/example/)   |
-| [`packages/`](./packages/)   | Shared libraries, Helm charts, and images                                                  |
-| [`templates/`](./templates/) | [Desktop](./templates/desktop/) and [mobile](./templates/mobile/) starters, never deployed |
-| [`infra/`](./infra/)         | [Pulumi](https://www.pulumi.com/docs/) infrastructure                                      |
-| [`k3s/`](./k3s/)             | [Kustomize overlays and Argo CD](./k3s/README.md)                                          |
-| [`scripts/`](./scripts/)     | Setup, bootstrap, lint, format, and [cluster CLI](./scripts/cluster/README.md)             |
+| Directory                    | Contents                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| [`apps/`](./apps/)           | Deployable apps ([web](./apps/web/), [functions](./apps/functions/), [example](./apps/example/)) |
+| [`packages/`](./packages/)   | Shared libraries, Helm charts, and images                                                        |
+| [`templates/`](./templates/) | [Desktop](./templates/desktop/) and [mobile](./templates/mobile/) starters, never deployed       |
+| [`infra/`](./infra/)         | [Pulumi](https://www.pulumi.com/docs/) infrastructure                                            |
+| [`k3s/`](./k3s/)             | [Kustomize overlays and Argo CD](./k3s/README.md)                                                |
+| [`scripts/`](./scripts/)     | Setup, bootstrap, lint, format, and [cluster CLI](./scripts/cluster/README.md)                   |
 
 <p align="center">
-  <a href="#top">↑ Back to top</a>
+  <a href="#pandoks">Back to top</a>
 </p>
