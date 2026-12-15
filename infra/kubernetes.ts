@@ -10,7 +10,6 @@ const KMS_ALIAS = isProduction ? 'alias/pulumi-production' : 'alias/pulumi-nonpr
 
 const clusterSecretParameterArnPattern = `arn:aws:ssm:${defaultAwsRegion}:${awsAccountId}:parameter/kubernetes/${STAGE_NAME}/*`;
 
-// NOTE: ExternalSecrets read each one by name (`remoteRef.key`) through External Secrets Operator.
 export function createClusterSecret({
   name,
   value
@@ -26,7 +25,6 @@ export function createClusterSecret({
   });
 }
 
-// NOTE: infra/index.ts loads this only for core stacks, which create the operator OAuth client.
 for (const [name, value] of Object.entries({
   KubernetesGrafanaAdminPassword: secrets.k8s.grafana.AdminPassword,
   KubernetesTailscaleOauthClientId: kubernetesOperatorOauthClient!.id,
@@ -77,7 +75,6 @@ new aws.iam.UserPolicy('ExternalSecretsPolicy', {
   })
 });
 
-// NOTE: deploy-infra.yaml syncs these to prod (k3s/README.md#rotating-the-external-secrets-access-key)
 export const outputs = {
   ExternalSecretsAccessKeyId: externalSecretsAccessKey.id,
   ExternalSecretsSecretAccessKey: externalSecretsAccessKey.secret

@@ -106,7 +106,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: pulumi up --yes --refresh --run-program --stack production
 
-      # NOTE: after `pulumi up`, which manages this OAuth client, so a new one works in the same run.
       - name: Read the Tailscale OAuth secret
         id: tailscale-oauth
         run: |
@@ -114,14 +113,12 @@ jobs:
           echo "::add-mask::${oauth_secret}"
           echo "secret=${oauth_secret}" >> "${GITHUB_OUTPUT}"
 
-      # NOTE: with an OAuth client, the action reads only the secret, not the client ID.
       - name: Setup Tailscale
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           oauth-secret: ${{ steps.tailscale-oauth.outputs.secret }}
           tags: tag:ci-production
 
-      # NOTE: production servers ignore user-data changes, so a replaced key reaches the cluster here.
       - name: Sync the External Secrets access key
         run: |
           PEERS=$(sudo tailscale status --peers) || { echo "tailscale status failed"; exit 1; }
