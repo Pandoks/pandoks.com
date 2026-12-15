@@ -82,8 +82,9 @@ also leave the old key active in AWS.
 1. In `infra/kubernetes.ts`, keep the existing key. For prod only, create a second key for the same
    IAM user and export it as `externalSecretsAccessKey`. Merge to `main`. After Pulumi runs,
    `deploy-infra.yaml` uses `tag:ci-production` to update the Secret.
-2. Verify the workflow applied the Secret and ESO synced with the new key. If the workflow skipped
-   the cluster, wait for a successful sync.
+2. If the workflow logged `No cluster found — skipping key sync`, keep the old key active until a
+   later deploy from `main` applies the Secret. Confirm the apply in the workflow log, then verify
+   ESO synced with the new key before revoking the old one.
 3. Merge `status: 'Inactive'` on the old prod key to revoke it. Verify another sync. The inactive
    key still counts toward
    [IAM's two-key limit](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html).
