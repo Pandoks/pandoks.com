@@ -1,33 +1,43 @@
-<div align="center">
-  <a href="https://pandoks.com">
-    <img src="./apps/web/static/favicon/favicon.svg" alt="Pandoks" width="96" height="96">
-  </a>
+<div align="center" id="top">
+  <h1>
+    <a href="https://pandoks.com"><img src="./apps/web/static/favicon/favicon.svg" alt="Visit pandoks.com" width="80" height="80"></a><br>
+    Pandoks 🐼
+  </h1>
 
-  <h1>Pandoks</h1>
-
-  <p>Apps, cloud infrastructure, Kubernetes clusters, and developer tools in one monorepo.</p>
+  <p>
+    <strong>Everything Pandoks, in one monorepo.</strong><br>
+    The SvelteKit site, APIs, and infrastructure behind <a href="https://pandoks.com">pandoks.com</a>.
+  </p>
 
   <p>
     <a href="https://github.com/Pandoks/pandoks.com/actions/workflows/pipeline.yaml"><img src="https://github.com/Pandoks/pandoks.com/actions/workflows/pipeline.yaml/badge.svg" alt="Pipeline"></a>
-    <a href="https://github.com/Pandoks/pandoks.com/actions/workflows/security-audit.yaml"><img src="https://github.com/Pandoks/pandoks.com/actions/workflows/security-audit.yaml/badge.svg" alt="Security Audit"></a>
+    <a href="https://github.com/Pandoks/pandoks.com/actions/workflows/security-audit.yaml"><img src="https://github.com/Pandoks/pandoks.com/actions/workflows/security-audit.yaml/badge.svg" alt="Security Audit"></a><br>
+    <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-24-5FA04E?logo=nodedotjs&logoColor=white" alt="Node.js 24"></a>
+    <a href="https://pnpm.io/"><img src="https://img.shields.io/badge/pnpm-12-F69220?logo=pnpm&logoColor=white" alt="pnpm 12"></a>
+    <a href="https://www.pulumi.com/docs/"><img src="https://img.shields.io/badge/Pulumi-IaC-8A3391?logo=pulumi&logoColor=white" alt="Pulumi"></a>
+    <a href="https://k3s.io/"><img src="https://img.shields.io/badge/K3s-Kubernetes-FFC61C?logo=k3s&logoColor=black" alt="K3s"></a>
+    <a href="https://mise.jdx.dev/"><img src="https://img.shields.io/badge/mise-toolchain-8B5CF6" alt="Managed with mise"></a>
   </p>
 
-  <p>
-    <img src="https://img.shields.io/badge/Node.js-24-5FA04E?logo=nodedotjs&logoColor=white" alt="Node.js 24">
-    <img src="https://img.shields.io/badge/pnpm-12-F69220?logo=pnpm&logoColor=white" alt="pnpm 12">
-    <img src="https://img.shields.io/badge/Pulumi-IaC-8A3391?logo=pulumi&logoColor=white" alt="Pulumi">
-    <img src="https://img.shields.io/badge/K3s-Kubernetes-FFC61C?logo=k3s&logoColor=black" alt="K3s">
-    <img src="https://img.shields.io/badge/mise-toolchain-8B5CF6" alt="Managed with mise">
-  </p>
-
-  <p>
-    <a href="#getting-started">Get Started</a> ·
-    <a href="#local-kubernetes">Local K3s</a> ·
-    <a href="#infrastructure">Stacks</a> ·
-    <a href="#new-org-setup">New Org</a> ·
-    <a href="#device-login">Device Login</a> ·
-    <a href="#repository-layout">Directories</a>
-  </p>
+  <table>
+    <tr>
+      <td align="center" width="170">
+        <strong>Develop</strong><br>
+        <a href="#getting-started">Quickstart</a><br>
+        <a href="#local-kubernetes">Local K3s</a>
+      </td>
+      <td align="center" width="170">
+        <strong>Manage</strong><br>
+        <a href="#new-org-setup">New org</a><br>
+        <a href="#device-login">Devices</a>
+      </td>
+      <td align="center" width="170">
+        <strong>Explore</strong><br>
+        <a href="#infrastructure">Stacks</a><br>
+        <a href="#repository-layout">Repo map</a>
+      </td>
+    </tr>
+  </table>
 </div>
 
 ## Getting Started
@@ -43,15 +53,15 @@ Ask an admin for repo access and AWS SSO on `pandoks-dev`. Run setup from the re
 ./scripts/setup.sh
 ```
 
-Sign in when prompted. **Setup complete** means your tools and dependencies are installed and Pulumi
-state is accessible.
-
-Refresh SSO every 12 hours with `pnpm sso`. For always-on hosts, use
-[`./scripts/setup.sh --device`](#device-login).
+Sign in when prompted. Setup installs the tools and dependencies, then checks access to Pulumi
+state.
 
 > [!NOTE]
-> **You can stop here for local work.** No personal stack or production, Cloudflare, or Hetzner
-> credentials are required.
+> **When you see `Setup complete`, you're ready for local work.** You can skip the personal stack.
+> You won't need production, Cloudflare, or Hetzner credentials.
+
+- **Developers** — Refresh AWS SSO every 12 hours with `pnpm sso`.
+- **Always-on hosts** — Use [`./scripts/setup.sh --device`](#device-login).
 
 <details>
 <summary><strong>Create a personal stack (optional)</strong></summary>
@@ -92,7 +102,8 @@ using shared `dev` stack outputs.
 pnpm local:init
 ```
 
-`pnpm local:destroy` deletes the cluster, local dependencies, and their Docker volumes.
+**Teardown** — `pnpm local:destroy` deletes the cluster, local dependencies, and their Docker
+volumes.
 
 <details>
 <summary><strong>Run local cluster steps individually</strong></summary>
@@ -429,11 +440,15 @@ rotate it first.
 
 ## Repository Layout
 
-| Directory                    | Contents                                                                       |
-| ---------------------------- | ------------------------------------------------------------------------------ |
-| [`apps/`](./apps/)           | Deployable apps (`web`, `functions`, `example`)                                |
-| [`packages/`](./packages/)   | Shared libraries, Helm charts, and images                                      |
-| [`templates/`](./templates/) | Desktop and mobile starters, never deployed                                    |
-| [`infra/`](./infra/)         | [Pulumi](https://www.pulumi.com/docs/) infrastructure                          |
-| [`k3s/`](./k3s/)             | [Kustomize overlays and Argo CD](./k3s/README.md)                              |
-| [`scripts/`](./scripts/)     | Setup, bootstrap, lint, format, and [cluster CLI](./scripts/cluster/README.md) |
+| Directory                    | Contents                                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------------------------ |
+| [`apps/`](./apps/)           | [Website](./apps/web/) · [Functions](./apps/functions/) · [Example app](./apps/example/)   |
+| [`packages/`](./packages/)   | Shared libraries, Helm charts, and images                                                  |
+| [`templates/`](./templates/) | [Desktop](./templates/desktop/) and [mobile](./templates/mobile/) starters, never deployed |
+| [`infra/`](./infra/)         | [Pulumi](https://www.pulumi.com/docs/) infrastructure                                      |
+| [`k3s/`](./k3s/)             | [Kustomize overlays and Argo CD](./k3s/README.md)                                          |
+| [`scripts/`](./scripts/)     | Setup, bootstrap, lint, format, and [cluster CLI](./scripts/cluster/README.md)             |
+
+<p align="center">
+  <a href="#top">↑ Back to top</a>
+</p>
