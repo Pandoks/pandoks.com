@@ -7,7 +7,8 @@
 
   <p>
     <strong>Everything Pandoks, in one monorepo.</strong><br>
-    The SvelteKit site, APIs, and infrastructure behind <a href="https://pandoks.com">pandoks.com</a>.
+    The <a href="./apps/web/">SvelteKit site</a>, <a href="./infra/api.ts">APIs</a>, and
+    <a href="./infra/">infrastructure</a> behind <a href="https://pandoks.com">pandoks.com</a>.
   </p>
 
   <p>
@@ -24,12 +25,14 @@
   </p>
 
   <p>
-    <a href="#getting-started"><strong>Get&nbsp;started</strong></a> &emsp;
-    <a href="#local-kubernetes">Local&nbsp;K3s</a> &emsp;
-    <a href="#infrastructure">Infrastructure</a> &emsp;
-    <a href="#new-org-setup">New&nbsp;org</a> &emsp;
-    <a href="#device-login">Device&nbsp;login</a> &emsp;
-    <a href="#repository-layout">Directories</a>
+    <samp>
+      <a href="#getting-started"><strong>Get&nbsp;started</strong></a> &ensp;
+      <a href="#local-kubernetes">Local&nbsp;K3s</a> &ensp;
+      <a href="#infrastructure">Infrastructure</a> &ensp;
+      <a href="#new-org-setup">New&nbsp;org</a> &ensp;
+      <a href="#device-login">Device&nbsp;login</a> &ensp;
+      <a href="#repository-layout">Directories</a>
+    </samp>
   </p>
 </div>
 
@@ -42,7 +45,7 @@ Install [Git](https://git-scm.com/downloads) and activate
 
 ### Developer Setup
 
-Ask an admin for repo access and AWS SSO on `pandoks-dev`. Run setup from the repo root.
+Ask an admin for **repo access** and **AWS SSO** on `pandoks-dev`. Run setup from the repo root.
 
 ```sh
 ./scripts/setup.sh
@@ -52,14 +55,15 @@ Sign in when prompted. Setup installs the tools and dependencies, then checks ac
 state.
 
 > [!NOTE]
-> **When you see `Setup complete`, you're ready for local work.** You can skip the personal stack.
-> You won't need production, Cloudflare, or Hetzner credentials.
+> **When you see `Setup complete`, you're ready for local work.**
+>
+> You can skip the personal stack. You won't need production, Cloudflare, or Hetzner credentials.
 
 - **Developers** — Refresh AWS SSO every 12 hours with `pnpm sso`.
 - **Always-on hosts** — Use [`./scripts/setup.sh --device`](#device-login).
 
 <details>
-<summary><strong>Create a personal stack (optional)</strong></summary>
+<summary><strong>Create a personal stack</strong> <code>optional</code></summary>
 
 Use a personal stack to deploy your own copy of the app infrastructure in `pandoks-dev`. Replace
 `<personal-stack>` with a unique name. For example, `alice` gets `api.alice.pandoks.com`.
@@ -77,7 +81,7 @@ new checkout, restore it with `pulumi config refresh --stack <personal-stack>`.
 </details>
 
 <details>
-<summary><strong>Add a developer (admins)</strong></summary>
+<summary><strong>Add a developer</strong> <code>admins</code></summary>
 
 1. In **IAM Identity Center** (`us-west-1`), add a user under **Users → Add user**.
 2. Grant `AdministratorAccess` on `pandoks-dev`. Leave production unassigned unless they need
@@ -115,22 +119,29 @@ Run `--bootstrap` once on a fresh cluster for Helm charts and CRDs, then deploy 
 
 </details>
 
-[Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README.md) ·
-[Chart tests](./packages/e2e/README.md)
+<p align="center">
+  <samp>
+    <a href="./scripts/cluster/README.md">Cluster CLI</a> &nbsp;·&nbsp;
+    <a href="./k3s/README.md">K3s</a> &nbsp;·&nbsp;
+    <a href="./packages/e2e/README.md">Chart tests</a>
+  </samp>
+</p>
 
 ## Infrastructure
 
 `production` runs in `pandoks-production`. Shared `dev` and personal stacks run in `pandoks-dev`.
 
-| Stack              | Created by                  | Deployed by                                             |
-| ------------------ | --------------------------- | ------------------------------------------------------- |
-| `production`       | [Bootstrap](#new-org-setup) | [GitHub Actions](./.github/workflows/deploy-infra.yaml) |
-| `dev`              | [Bootstrap](#new-org-setup) | Admin                                                   |
-| `<personal-stack>` | Developer                   | Developer                                               |
+| Stack              |          Created by           |                       Deployed by                       |
+| ------------------ | :---------------------------: | :-----------------------------------------------------: |
+| `production`       |  [Bootstrap](#new-org-setup)  | [GitHub Actions](./.github/workflows/deploy-infra.yaml) |
+| `dev`              |  [Bootstrap](#new-org-setup)  |                          Admin                          |
+| `<personal-stack>` | [Developer](#developer-setup) |                        Developer                        |
 
 > [!IMPORTANT]
-> **Never deploy `production` locally.** For the first deploy, merge the setup PR to `main` and wait
-> for GitHub Actions to finish before deploying `dev`.
+> **Never deploy `production` locally.**
+>
+> For the first deploy, merge the setup PR to `main` and wait for GitHub Actions to finish before
+> deploying `dev`.
 
 <details>
 <summary><strong>Use the production AWS profile</strong></summary>
@@ -183,16 +194,17 @@ Replace `<stack>` with `dev` or your personal stack name.
 
 ## New-Org Setup
 
-After setting up AWS and the repo, an admin runs `./scripts/bootstrap.sh` once. It creates empty
-`production` and `dev` stacks. Deploy them after quota approval and secret setup.
+After setting up AWS and the repo, an admin runs [`./scripts/bootstrap.sh`](./scripts/bootstrap.sh)
+once. It creates **empty** `production` and `dev` stacks. Deploy them after quota approval and
+secret setup.
 
 <details>
-<summary><strong>New-org walkthrough (8 steps)</strong></summary>
+<summary><strong>New-org walkthrough</strong> <code>8 steps</code></summary>
 
 **Before you start**, get GitHub repo admin access, Cloudflare R2 and the `pandoks.com` zone, and
 OpenSSL 3.5+ for the certificate authority (CA).
 
-### 1. Create the AWS accounts and your admin login
+### `1.` Create the AWS accounts and your admin login
 
 1. Create an AWS management account. Under **AWS Organizations → AWS accounts**, add
    `pandoks-production` and `pandoks-dev`, each with a unique root email.
@@ -200,7 +212,7 @@ OpenSSL 3.5+ for the certificate authority (CA).
    and, if needed, `ReadOnlyAccess`.
 3. Under **Users → Add user**, create your SSO user. Grant `AdministratorAccess` on both accounts.
 
-### 2. Point the repo at the new accounts
+### `2.` Point the repo at the new accounts
 
 | File                                               | Required changes                                                                                  |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -216,7 +228,7 @@ OpenSSL 3.5+ for the certificate authority (CA).
 - **Other providers** — if accounts changed or you're reusing a tailnet or other resources, check
   **Different provider accounts or existing org resources** below before continuing.
 
-### 3. Bootstrap accounts and empty stacks
+### `3.` Bootstrap accounts and empty stacks
 
 ```sh
 ./scripts/bootstrap.sh
@@ -226,7 +238,7 @@ OpenSSL 3.5+ for the certificate authority (CA).
 - **Setup** — tools and dependencies, state storage, encryption, CI access, and the device CA.
 - **Reruns** skip existing stacks. This is why a new org needs a fresh bucket.
 
-### 4. Request EC2 GPU quotas
+### `4.` Request EC2 GPU quotas
 
 ```sh
 for profile in pandoks-production pandoks-dev; do
@@ -242,7 +254,7 @@ done
 - After approval, retry a failed [production job](./.github/workflows/deploy-infra.yaml) or rerun
   `pulumi up --stack dev` for `dev`.
 
-### 5. Set secrets on both stacks
+### `5.` Set secrets on both stacks
 
 Follow **Use the production AWS profile** under [Infrastructure](#infrastructure). Repeat these
 commands for every `<Name>` in [infra/secrets.ts](./infra/secrets.ts).
@@ -256,7 +268,7 @@ AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Na
 - A new `HetznerOriginTlsKey` needs a paired `infra/vps/vps.origin.<stage>.csr`
   ([infra/cloudflare.ts](./infra/cloudflare.ts)).
 
-### 6. Deploy `production` via PR to `main`
+### `6.` Deploy `production` via PR to `main`
 
 ```sh
 git switch -c infra/new-org
@@ -271,7 +283,7 @@ git commit -m "update(infra): configure new org stacks" &&
   owns the [Tailscale ACL](./infra/tailscale.ts) that defines the `dev` tags. Reserve manual
   `workflow_dispatch` for recovery.
 
-### 7. Deploy `dev` by hand
+### `7.` Deploy `dev` by hand
 
 ```sh
 git switch main && git pull
@@ -280,7 +292,7 @@ pulumi up --stack dev
 
 Once `dev` is live, [add developers](#developer-setup) or [enroll hosts](#device-login).
 
-### 8. Bring up cloud clusters (optional)
+### `8.` Bring up cloud clusters (optional)
 
 - Raise `CONTROL_PLANE_NODE_COUNT` in [infra/vps/vps.ts](./infra/vps/vps.ts). Merge the PR to deploy
   `production`, then run `pulumi up --stack dev` from the updated `main`.
@@ -435,15 +447,18 @@ rotate it first.
 
 ## Repository Layout
 
-| Directory                    | Contents                                                                                         |
-| ---------------------------- | ------------------------------------------------------------------------------------------------ |
-| [`apps/`](./apps/)           | Deployable apps ([web](./apps/web/), [functions](./apps/functions/), [example](./apps/example/)) |
-| [`packages/`](./packages/)   | Shared libraries, Helm charts, and images                                                        |
-| [`templates/`](./templates/) | [Desktop](./templates/desktop/) and [mobile](./templates/mobile/) starters, never deployed       |
-| [`infra/`](./infra/)         | [Pulumi](https://www.pulumi.com/docs/) infrastructure                                            |
-| [`k3s/`](./k3s/)             | [Kustomize overlays and Argo CD](./k3s/README.md)                                                |
-| [`scripts/`](./scripts/)     | Setup, bootstrap, lint, format, and [cluster CLI](./scripts/cluster/README.md)                   |
+| Directory                    | Contents                                                                                                                                                                             |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`apps/`](./apps/)           | Deployable apps ([web](./apps/web/), [functions](./apps/functions/), [example](./apps/example/))                                                                                     |
+| [`packages/`](./packages/)   | Shared libraries, Helm charts, and images                                                                                                                                            |
+| [`templates/`](./templates/) | [Desktop](./templates/desktop/) and [mobile](./templates/mobile/) starters, never deployed                                                                                           |
+| [`infra/`](./infra/)         | [Pulumi](https://www.pulumi.com/docs/) infrastructure                                                                                                                                |
+| [`k3s/`](./k3s/)             | [Kustomize overlays and Argo CD](./k3s/README.md)                                                                                                                                    |
+| [`scripts/`](./scripts/)     | [Setup](./scripts/setup.sh), [bootstrap](./scripts/bootstrap.sh), [lint](./scripts/lint/main.sh), [format](./scripts/format/main.sh), and [cluster CLI](./scripts/cluster/README.md) |
 
 <p align="center">
-  <a href="#pandoks">Back to top</a>
+  <a href="#pandoks">
+    <img src="./apps/web/static/favicon/favicon.svg" width="32" height="32" alt=""><br>
+    <samp>Back to top</samp>
+  </a>
 </p>
