@@ -21,15 +21,15 @@ k3s/
     apps/                    # References to apps/*/kube
     monitoring/              # HAProxy Grafana dashboards
   overlays/                  # deploy <env> (includes base + bootstrap/<env>)
-    local/                   # k3d: placeholder secret store, MetalLB docker IPs, k3d etcd endpoints, apps/*/kube/dev-patch.yaml
-    cluster/                 # Shared by dev + prod: AWS secret store, Tailscale operator, system upgrades, Hetzner etcd endpoints
-    dev/                     # cluster + bootstrap/dev
-    prod/                    # cluster + bootstrap/prod + prod patches, ArgoCD plugin and Application
+    local/                   # k3d: placeholder secret store, MetalLB docker IPs, k3d etcd endpoints, apps/*/kube/local-patch.yaml
+    cloud/                   # Shared by dev + prod: AWS secret store, Tailscale operator, system upgrades, Hetzner etcd endpoints
+    dev/                     # cloud + bootstrap/dev + dev patches
+    prod/                    # cloud + bootstrap/prod + prod patches, ArgoCD plugin and Application
 ```
 
 `pnpm cluster deploy` substitutes only the image variables (see
-[scripts/cluster/README.md](../scripts/cluster/README.md)); manifests hold `dev` names and buckets,
-and `overlays/prod` patches them to `prod`.
+[scripts/cluster/README.md](../scripts/cluster/README.md)). Each overlay sets its backup bucket. The
+dev and prod patches also set the SSM prefix and Tailscale hostnames and tags.
 
 ## Secrets
 
@@ -48,7 +48,7 @@ flowchart LR
   store --> eso[ExternalSecret] --> secret[Secret]
 ```
 
-- **dev and prod** (`overlays/cluster/cluster-secrets.yaml`): the AWS Parameter Store provider reads
+- **dev and prod** (`overlays/cloud/cluster-secrets.yaml`): the AWS Parameter Store provider reads
   `/kubernetes/dev/<Name>` (`/kubernetes/prod/` in prod) as the stack's `external-secrets-<stack>`
   IAM user, which can only read and decrypt that path.
 - **local** (`overlays/local/cluster-secrets.yaml`): the `fake` provider serves committed
@@ -71,17 +71,23 @@ too.
 
 ### Rotating the External Secrets access key
 
-Rename `ExternalSecretsAccessKey` in `infra/kubernetes.ts` and merge; this rotates the `production`
-and `dev` keys. The bootstrap node's cloud-config writes `external-secrets/external-secrets-aws` on
-first boot:
+The bootstrap node writes `external-secrets/external-secrets-aws` on first boot. Changing the key in
+**dev** replaces every server on the next `pulumi up --stack dev`, wiping cluster data.
 
-- **prod** ignores user-data changes, so after every `pulumi up`, `deploy-infra.yaml` writes the
-  stack's key into that Secret. It joins the tailnet as `tag:ci-production`, the only CI tag allowed
-  to write it, with an OAuth client whose secret is a production stack output that only `main`'s AWS
-  role can read. Pulumi creates the new key before deleting the old one, so syncs can fail only in
-  the seconds between, and Secrets keep their last values.
-- **dev**: the user data changes, so the next `pulumi up --stack dev` replaces every server and
-  rebuilds the cluster, wiping its data, with the new key.
+**Prod** ignores user-data changes. Renaming `ExternalSecretsAccessKey` fails because
+[`protect`](https://www.pulumi.com/docs/iac/concepts/resources/options/protect/) blocks deletion.
+[`retainOnDelete`](https://www.pulumi.com/docs/iac/concepts/resources/options/retainondelete/) would
+also leave the old key active in AWS.
+
+1. In `infra/kubernetes.ts`, keep the existing key. For prod only, create a second key for the same
+   IAM user and export it as `externalSecretsAccessKey`. Merge to `main`. After Pulumi runs,
+   `deploy-infra.yaml` uses `tag:ci-production` to update the Secret.
+2. Verify the workflow applied the Secret and ESO synced with the new key. If the workflow skipped
+   the cluster, wait for a successful sync.
+3. Merge `status: 'Inactive'` on the old prod key to revoke it. Verify another sync. The inactive
+   key still counts toward
+   [IAM's two-key limit](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html).
+   Deleting it before the next rotation requires separate approval to change its protections.
 
 ## Local Development
 
@@ -108,7 +114,7 @@ pnpm local:build && pnpm local:push
 # Install base infrastructure (helm charts + CRDs)
 ./scripts/cluster/main.sh deploy local --bootstrap
 
-# Deploy local overlay (placeholder secret store, MetalLB IP patch, app dev patches)
+# Deploy local overlay (placeholder secret store, MetalLB IP patch, local app patches)
 ./scripts/cluster/main.sh deploy local
 ```
 
@@ -243,8 +249,9 @@ patches in its etcd endpoints with a `HelmChartConfig` because they're environme
 ```
 k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, HelmChart
 k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig with k3d control plane IPs (172.30.0.4-6)
-k3s/overlays/cluster/prom-etcd-config.yaml     → HelmChartConfig with Hetzner IPs (10.0.1.10+)
-k3s/base/core/monitoring.yaml                  → Grafana service exposed via Tailscale (<stage>-grafana), Grafana ExternalSecret
+k3s/overlays/cloud/prom-etcd-config.yaml       → HelmChartConfig with Hetzner IPs (10.0.1.10+)
+k3s/base/core/monitoring.yaml                  → Grafana Service and ExternalSecret
+k3s/overlays/<stage>/<stage>-patch.yaml        → Tailscale access to <stage>-grafana (dev and prod)
 k3s/base/monitoring/                           → HAProxy Grafana dashboards
 ```
 

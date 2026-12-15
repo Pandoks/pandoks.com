@@ -21,13 +21,6 @@ spec:
           oauth:
             clientId: "{{ .clientId }}"
             clientSecret: "{{ .clientSecret }}"
-        operator-config: |
-          operatorConfig:
-            hostname: "dev-cluster"
-            defaultTags:
-              - tag:k8s-operator
-              - tag:k8s
-              - tag:dev
   data:
     - secretKey: clientId
       remoteRef:
