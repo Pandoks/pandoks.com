@@ -313,13 +313,14 @@ Each host uses a certificate to get **1-hour sessions** in `pandoks-dev` through
 [IAM Roles Anywhere](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html).
 Certificates last **365 days** by default. Access ends sooner if the 10-year CA expires.
 
-**On the host** · Deploy `dev` first. Use admin SSO on both accounts, `mise`, OpenSSL 3.5+ (on
-macOS, put Homebrew OpenSSL before `/usr/bin` for `ML-DSA-65`), and
-[`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
-v1.8.0+.
+**Before enrollment** · Deploy `dev` first. Use admin SSO on both accounts and OpenSSL 3.5+
+(on macOS, put Homebrew OpenSSL before `/usr/bin` for `ML-DSA-65`).
+
+On macOS and Linux, `mise` installs [`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
+with the other tools. It signs AWS session requests with the device key.
 
 ```sh
-./scripts/setup.sh --device   # prompts for a unique name or offers the saved name
+./scripts/setup.sh --device
 ```
 
 **Renew** · Rerun the same command. It reuses a valid certificate with at least 30 days left. With

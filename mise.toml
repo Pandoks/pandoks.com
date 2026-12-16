@@ -28,6 +28,11 @@ java = "temurin-17.0.21+9"
 cocoapods = "1.17.0"
 maestro = { version = "2.11.0", version_prefix = "cli-" }
 
+[tools."http:aws_signing_helper"]
+# renovate: datasource=github-releases depName=aws/rolesanywhere-credential-helper
+version = "1.8.7"
+url = 'https://rolesanywhere.amazonaws.com/releases/{{ version }}/{{ arch(x64="X86_64", arm64="Aarch64") }}/{{ os(macos="MacOS/Sonoma", linux="Linux/Amzn2023") }}/aws_signing_helper'
+
 [settings]
 python.uv_venv_auto = "source" # auto-activate uv-created .venvs (uv.lock projects)
 

@@ -126,8 +126,6 @@ main() {
   esac
   if [ "${main_device_login}" = true ]; then
     umask 077
-    command -v aws_signing_helper > /dev/null 2>&1 \
-      || die "aws_signing_helper v1.8.0+ is not on PATH: https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html"
     if [ "${AWS_PROFILE:-pandoks-dev}" = 'pandoks-dev' ]; then
       DEVICE_LOGIN_SSO_USED=true
       ensure_aws_login
