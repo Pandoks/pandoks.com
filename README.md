@@ -45,10 +45,10 @@
 
 Install [Git](https://git-scm.com/downloads), activate
 [mise](https://mise.jdx.dev/installing-mise.html), and ask an admin for repo access plus AWS SSO on
-`pandoks-dev`.
+`pandoks-dev`. Setup installs tools and dependencies, signs in, and checks Pulumi state.
 
 ```sh
-./scripts/setup.sh   # installs tools/deps, signs into AWS SSO, checks Pulumi state
+./scripts/setup.sh
 ```
 
 > [!NOTE]
@@ -65,15 +65,20 @@ Install [Git](https://git-scm.com/downloads), activate
 <details>
 <summary><strong>Create a personal stack</strong> &nbsp; <sup><samp>OPTIONAL</samp></sup></summary>
 
+Replace `alice` with your stack name. This example creates `api.alice.pandoks.com` in `pandoks-dev`.
+
 ```sh
-# Own app stack in pandoks-dev (e.g., alice -> api.alice.pandoks.com)
-pulumi stack init <personal-stack> --no-select \
+stack=alice
+pulumi stack init "$stack" --no-select \
   --secrets-provider 'awskms://alias/pulumi-nonproduction?region=us-west-1' \
   --copy-config-from dev
-pulumi up --stack <personal-stack>
+pulumi up --stack "$stack"
+```
 
-# In a fresh checkout, restore gitignored Pulumi.<personal-stack>.yaml from state:
-pulumi config refresh --stack <personal-stack>
+In a fresh checkout, restore the gitignored `Pulumi.<personal-stack>.yaml` from state.
+
+```sh
+pulumi config refresh --stack alice
 ```
 
 </details>
@@ -94,7 +99,7 @@ Run a local K3s mirror in [Docker](https://docs.docker.com/get-docker/) with [k3
 using shared `dev` stack outputs.
 
 ```sh
-pnpm local:init   # deps + k3d + build/push + bootstrap + deploy local
+pnpm local:init
 ```
 
 **Teardown** · `pnpm local:destroy` deletes the cluster, local deps, and Docker volumes.
@@ -140,9 +145,11 @@ AMIs, R2 backups, S3 buckets, and GitHub environments.
 > For a first deploy, merge the setup PR to `main` and wait for
 > [GitHub Actions](./.github/workflows/deploy-infra.yaml) before deploying `dev`.
 
+Use your personal stack name in place of `alice`, or `dev` for the shared stack.
+
 ```sh
-pulumi preview --stack <stack>   # dev or <personal-stack>
-pulumi up --stack <stack>
+pulumi preview --stack alice
+pulumi up --stack alice
 ```
 
 - **Profiles** — Loaded from [.aws/config](./.aws/config) via `mise` (override `AWS_CONFIG_FILE` in
@@ -159,7 +166,7 @@ targeting production.
 
 ```sh
 pnpm sso --profile pandoks-production
-AWS_PROFILE=pandoks-production <cmd>
+AWS_PROFILE=pandoks-production aws sts get-caller-identity
 ```
 
 Outside CI, `mise exec` and shims reset `pandoks-production` to `pandoks-dev` or the saved device
@@ -202,8 +209,10 @@ first.
 
 ### `03` Bootstrap accounts &amp; empty stacks
 
+Have AWS SSO, GitHub, Cloudflare, and three R2 tokens ready. Bootstrap skips existing stacks.
+
 ```sh
-./scripts/bootstrap.sh   # prompts for AWS SSO, GitHub, Cloudflare, 3 R2 tokens; skips existing stacks (needs fresh bucket)
+./scripts/bootstrap.sh
 ```
 
 ### `04` Request EC2 GPU quotas
@@ -217,27 +226,30 @@ for profile in pandoks-production pandoks-dev; do
   aws service-quotas request-service-quota-increase --profile "$profile" \
     --region us-west-2 --service-code ec2 --quota-code L-DB2E81BA --desired-value 64
 done
-# Wait for approval on both accounts (new accounts can also hit PendingVerification).
-# After approval, retry deploy-infra.yaml or rerun `pulumi up --stack dev`.
 ```
+
+Wait for both approvals. If a deploy failed with `PendingVerification` or `VcpuLimitExceeded`, retry
+the production workflow or rerun `pulumi up --stack dev` after approval.
 
 ### `05` Set secrets on both stacks
 
-Repeat for every `<Name>` in [infra/secrets.ts](./infra/secrets.ts) (append `--raw < <file>` for
-multiline values; a new `HetznerOriginTlsKey` needs a paired `infra/vps/vps.origin.<stage>.csr` for
-[infra/cloudflare.ts](./infra/cloudflare.ts)):
+Repeat the `NotionApiKey` example for every key in [infra/secrets.ts](./infra/secrets.ts) (append
+`--raw < <file>` for multiline values; a new `HetznerOriginTlsKey` needs a paired
+`infra/vps/vps.origin.<stage>.csr` for [infra/cloudflare.ts](./infra/cloudflare.ts)):
 
 ```sh
 pnpm sso --profile pandoks-production
-pulumi config set --secret --stack dev <Name>
-AWS_PROFILE=pandoks-production pulumi config set --secret --stack production <Name>
+pulumi config set --secret --stack dev NotionApiKey
+AWS_PROFILE=pandoks-production pulumi config set --secret --stack production NotionApiKey
 ```
 
 ### `06` Deploy `production` via PR to `main`
 
+Review tracked changes before staging. Keep private keys out of Git.
+
 ```sh
 git switch -c infra/new-org
-git add -u   # tracked files only; excludes untracked keys
+git add -u
 git commit -m "update(infra): configure new org stacks"
 git push -u origin HEAD && gh pr create
 ```
@@ -263,7 +275,7 @@ Raise `CONTROL_PLANE_NODE_COUNT` in [infra/vps/vps.ts](./infra/vps/vps.ts), merg
 
 ```sh
 tailscale configure kubeconfig dev-cluster
-pnpm cluster deploy dev --bootstrap && pnpm cluster deploy dev   # from updated main (dev tags follow branch)
+pnpm cluster deploy dev --bootstrap && pnpm cluster deploy dev
 ```
 
 For one-time `prod` K3s cluster bring-up (separate from the `production` Pulumi stack), see
@@ -313,11 +325,14 @@ Each host uses a certificate to get **1-hour sessions** in `pandoks-dev` through
 [IAM Roles Anywhere](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html).
 Certificates last **365 days** by default. Access ends sooner if the 10-year CA expires.
 
-**Before enrollment** · Deploy `dev` first. Use admin SSO on both accounts and OpenSSL 3.5+
-(on macOS, put Homebrew OpenSSL before `/usr/bin` for `ML-DSA-65`).
+**Before enrollment** · Deploy `dev` first. Use admin SSO on both accounts and OpenSSL 3.5+ (on
+macOS, put Homebrew OpenSSL before `/usr/bin` for `ML-DSA-65`).
 
-On macOS and Linux, `mise` installs [`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
+On macOS and Linux, `mise` installs
+[`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
 with the other tools. It signs AWS session requests with the device key.
+
+**Enroll** · Choose a unique host name at the prompt.
 
 ```sh
 ./scripts/setup.sh --device
@@ -362,9 +377,10 @@ Existing sessions last up to an hour unless
 
 ```sh
 pnpm sso --profile pandoks-dev
-AWS_PROFILE=pandoks-dev pulumi stack output --stack dev   # IDs at ends of DeviceLoginProfileArn & DeviceLoginTrustAnchorArn
-aws rolesanywhere disable-profile --profile pandoks-dev --profile-id <profile-id>
-aws rolesanywhere disable-trust-anchor --profile pandoks-dev --trust-anchor-id <trust-anchor-id>
+profile_arn=$(AWS_PROFILE=pandoks-dev pulumi stack output --stack dev DeviceLoginProfileArn)
+anchor_arn=$(AWS_PROFILE=pandoks-dev pulumi stack output --stack dev DeviceLoginTrustAnchorArn)
+aws rolesanywhere disable-profile --profile pandoks-dev --profile-id "${profile_arn##*/}"
+aws rolesanywhere disable-trust-anchor --profile pandoks-dev --trust-anchor-id "${anchor_arn##*/}"
 ```
 
 Restore after fixing (rotate the CA first if leaked):
