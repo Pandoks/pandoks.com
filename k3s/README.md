@@ -9,27 +9,38 @@ As it stands, the dev and prod clusters are hosted on Hetzner VPS's.
 
 ## Directory Structure
 
-```
-k3s/
-  bootstrap/                 # Helm charts + CRD providers (deploy <env> --bootstrap)
-    core/                    # MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack, HAProxy ingress
-    local/                   # core
-    dev/                     # core + system-upgrade-controller CRDs
-    prod/                    # core + ArgoCD + system-upgrade-controller CRDs
-  base/                      # Shared resources for every environment
-    core/                    # MetalLB pool, cert-manager issuers, shared ClusterRoles, Grafana ExternalSecret
-    apps/                    # References to apps/*/kube
-    monitoring/              # HAProxy Grafana dashboards
-  overlays/                  # deploy <env> (includes base + bootstrap/<env>)
-    local/                   # k3d: placeholder secret store, MetalLB docker IPs, k3d etcd endpoints, apps/*/kube/local-patch.yaml
-    cloud/                   # Shared by dev + prod: AWS secret store, Tailscale operator, system upgrades, Hetzner etcd endpoints
-    dev/                     # cloud + bootstrap/dev + dev patches
-    prod/                    # cloud + bootstrap/prod + prod patches, ArgoCD plugin and Application
-```
+Keep app resources in `apps/<app>/kube/` and cluster resources in `k3s/`. On a fresh cluster,
+`--bootstrap` installs the controllers and custom resource definitions (CRDs) first. The full
+overlay includes that bootstrap configuration again, plus the resources that use it.
 
-`pnpm cluster deploy` substitutes only the image variables (see
-[scripts/cluster/README.md](../scripts/cluster/README.md)). Each environment sets the ClickHouse
-backup bucket. The dev and prod patches also set the SSM prefix and Tailscale hostnames and tags.
+`k3s/base/` holds resources common to all environments. Under `k3s/overlays/`, local imports the
+base directly. Dev and prod inherit it through `k3s/overlays/cloud/`.
+
+| Path from the repo root | What goes here                                                                                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `k3s/bootstrap/core/`   | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress.    |
+| `k3s/bootstrap/local/`  | Add k3d prerequisites. Currently imports only the shared controllers.                                                                              |
+| `k3s/bootstrap/dev/`    | Add dev prerequisites, including the system upgrade CRDs.                                                                                          |
+| `k3s/bootstrap/prod/`   | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                      |
+| `k3s/base/core/`        | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
+| `k3s/base/apps/`        | Register apps that run in local, dev and prod.                                                                                                     |
+| `k3s/base/monitoring/`  | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
+| `k3s/overlays/local/`   | Add k3d settings to the base, including the fake secret store, Docker address range and local etcd endpoints.                                      |
+| `k3s/overlays/cloud/`   | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
+| `k3s/overlays/dev/`     | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags.                                                                             |
+| `k3s/overlays/prod/`    | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main`.                                                  |
+| `apps/<app>/kube/`      | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                    |
+
+To add an app, list its manifests in `apps/<app>/kube/kustomization.yaml` and register the directory
+once in [k3s/base/apps/kustomization.yaml](base/apps/kustomization.yaml).
+
+Only add a patch when an app setting differs. Keep `local-patch.yaml`, `dev-patch.yaml` or
+`prod-patch.yaml` with the app and list it under `patches` in the matching overlay. For example,
+[k3s/overlays/prod/kustomization.yaml](overlays/prod/kustomization.yaml) includes
+[apps/example/kube/prod-patch.yaml](../apps/example/kube/prod-patch.yaml) to set the ClickHouse
+backup bucket to `prod-backups`.
+
+[`pnpm cluster deploy`](../scripts/cluster/README.md) substitutes only the image variables.
 
 ## Secrets
 
