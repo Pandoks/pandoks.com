@@ -79,7 +79,7 @@
       "customType": "regex",
       "managerFilePatterns": [
         "/^infra/vps/cloud-config\\.yaml$/",
-        "/^k3s/overlays/cloud/cluster-upgrade-plan\\.yaml$/",
+        "/^k3s/overlays/shared/cluster-upgrade-plan\\.yaml$/",
         "/^scripts/cluster/k3d\\.sh$/"
       ],
       "matchStrings": ["(?<currentValue>v\\d+\\.\\d+\\.\\d+\\+k3s\\d+)"],

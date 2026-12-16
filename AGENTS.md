@@ -119,7 +119,7 @@ checkout.
 - Prove changes through their real entry point:
   - Cluster behavior (`k3s/`, `apps/*/kube`, charts, cluster images): render, deploy to local k3d,
     and exercise it, including the failure paths you touched. k3d has no ArgoCD and skips
-    `k3s/overlays/cloud` (AWS secret store, Tailscale operator, upgrade controller); for those,
+    `k3s/overlays/shared` (AWS secret store, Tailscale operator, upgrade controller); for those,
     render the `dev` and `prod` overlays and build the image instead of forcing them onto k3d. Run a
     changed chart's e2e suite if it has one.
   - `scripts/`: run the real CLI for each result and failure path you touched, argument errors

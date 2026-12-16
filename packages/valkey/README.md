@@ -50,13 +50,13 @@ The chart expects the `valkey-reconciler` ClusterRole from
 `ServiceMonitor`) to already be in the cluster.
 
 To pin Valkey to the dedicated database nodes (label and taint `role=db`), patch the HelmChart in
-the cloud overlay, since local k3d has no such nodes. Put the patch in the app's `cloud-patch.yaml`
-and add it to the `patches` in
-[k3s/overlays/cloud/kustomization.yaml](/k3s/overlays/cloud/kustomization.yaml), which `dev` and
+the shared overlay, since local k3d has no such nodes. Put the patch in the app's
+`shared-patch.yaml` and add it to the `patches` in
+[k3s/overlays/shared/kustomization.yaml](/k3s/overlays/shared/kustomization.yaml), which `dev` and
 `prod` share:
 
 ```yaml
-# apps/<app>/kube/cloud-patch.yaml
+# apps/<app>/kube/shared-patch.yaml
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:

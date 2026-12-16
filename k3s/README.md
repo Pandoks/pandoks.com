@@ -14,7 +14,7 @@ Keep app resources in `apps/<app>/kube/` and cluster resources in `k3s/`. On a f
 overlay includes that bootstrap configuration again, plus the resources that use it.
 
 `k3s/base/` holds resources common to all environments. Under `k3s/overlays/`, local imports the
-base directly. Dev and prod inherit it through `k3s/overlays/cloud/`.
+base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 
 | Path from the repo root | What goes here                                                                                                                                     |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -26,7 +26,7 @@ base directly. Dev and prod inherit it through `k3s/overlays/cloud/`.
 | `k3s/base/apps/`        | Register apps that run in local, dev and prod.                                                                                                     |
 | `k3s/base/monitoring/`  | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
 | `k3s/overlays/local/`   | Add k3d settings to the base, including the fake secret store, Docker address range and local etcd endpoints.                                      |
-| `k3s/overlays/cloud/`   | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
+| `k3s/overlays/shared/`  | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
 | `k3s/overlays/dev/`     | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags.                                                                             |
 | `k3s/overlays/prod/`    | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main`.                                                  |
 | `apps/<app>/kube/`      | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                    |
@@ -59,7 +59,7 @@ flowchart LR
   store --> eso[ExternalSecret] --> secret[Secret]
 ```
 
-- **dev and prod** (`overlays/cloud/cluster-secrets.yaml`): the AWS Parameter Store provider reads
+- **dev and prod** (`overlays/shared/cluster-secrets.yaml`): the AWS Parameter Store provider reads
   `/kubernetes/dev/<Name>` (`/kubernetes/prod/` in prod) as the stack's `external-secrets-<stack>`
   IAM user, which can only read and decrypt that path.
 - **local** (`overlays/local/cluster-secrets.yaml`): the `fake` provider serves committed
@@ -261,7 +261,7 @@ patches in its etcd endpoints with a `HelmChartConfig` because they're environme
 ```
 k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, HelmChart
 k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig with k3d control plane IPs (172.30.0.4-6)
-k3s/overlays/cloud/prom-etcd-config.yaml       → HelmChartConfig with Hetzner IPs (10.0.1.10+)
+k3s/overlays/shared/prom-etcd-config.yaml      → HelmChartConfig with Hetzner IPs (10.0.1.10+)
 k3s/base/core/monitoring.yaml                  → Grafana Service and ExternalSecret
 k3s/overlays/<stage>/<stage>-patch.yaml        → Tailscale access to <stage>-grafana (dev and prod)
 k3s/base/monitoring/                           → HAProxy Grafana dashboards
