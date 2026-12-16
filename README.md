@@ -332,7 +332,7 @@ On macOS and Linux, `mise` installs
 [`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
 with the other tools. It signs AWS session requests with the device key.
 
-**Enroll** · Choose a unique host name at the prompt.
+**Enroll** · Choose a unique host name at the prompt. On reruns, press Enter to keep the saved name.
 
 ```sh
 ./scripts/setup.sh --device
@@ -345,7 +345,7 @@ less time left or after expiry, it issues a new 365-day certificate.
 certificate.
 
 ```sh
-./scripts/setup.sh --device my-host --days 730
+./scripts/setup.sh --device --days 730
 ```
 
 > [!IMPORTANT]

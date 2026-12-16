@@ -73,7 +73,7 @@ validate_device_days() {
     case "${validate_device_days_value}" in
       '' | 0* | *[!0-9]*) exit 1 ;;
     esac
-  ) || [ "${#validate_device_days_value}" -gt 4 ] \
+  ) || [ "${#validate_device_days_value}" -gt "${#DEVICE_LOGIN_MAX_DAYS}" ] \
     || [ "${validate_device_days_value}" -gt "${DEVICE_LOGIN_MAX_DAYS}" ]; then
     die "Invalid --days '${validate_device_days_value}': expected an integer from 1 to ${DEVICE_LOGIN_MAX_DAYS} (certs expire with the 10-year CA)"
   fi

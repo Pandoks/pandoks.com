@@ -31,7 +31,8 @@
       "managerFilePatterns": ["/^mise\\.toml$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+version = \"(?<currentValue>[\\d.]+)\""
-      ]
+      ],
+      "extractVersionTemplate": "^v?(?<version>[\\d.]+)$"
     },
     {
       "customType": "regex",
