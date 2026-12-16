@@ -208,14 +208,9 @@ first.
 
 ### `04` Request EC2 GPU quotas
 
-> [!NOTE]
-> **Why this is required on new AWS accounts.**
->
-> Both `production` and `dev` bake GitHub runner GPU AMIs (`g6.xlarge` and `g5g.2xlarge`) in
-> `us-west-2` ([infra/runner/ami.ts](./infra/runner/ami.ts)). New AWS accounts default to `0` vCPUs
-> for **Running On-Demand G and VT instances** (`L-DB2E81BA`), so the first deploy fails with
-> `VcpuLimitExceeded` until AWS approves the increase. Skip this step if reusing accounts that
-> already have the quota.
+> **Why GPUs?** Both stacks [build GPU runner images](./infra/runner/ami.ts) in `us-west-2`. New
+> accounts start with **0 On-Demand G and VT vCPUs**, so the first deploy can fail with
+> `VcpuLimitExceeded`. Skip accounts that already have enough quota.
 
 ```sh
 for profile in pandoks-production pandoks-dev; do
@@ -314,42 +309,53 @@ Changing provider accounts? Update `infra/`, `k3s/`, `apps/example/kube/`,
 
 <sup><samp>ALWAYS-ON HOSTS · DEV ONLY</samp></sup>
 
-Always-on hosts use a client certificate (`1`–`3650` days; default `365`; certs stop working when
-the 10-year root CA expires) to request 1-hour **`pandoks-dev` only** sessions via
+Each host uses a certificate to get **1-hour sessions** in `pandoks-dev` through
 [IAM Roles Anywhere](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html).
+Certificates last **365 days** by default. Access ends sooner if the 10-year CA expires.
+
+**On the host** · Deploy `dev` first. Use admin SSO on both accounts, `mise`, OpenSSL 3.5+ (on
+macOS, put Homebrew OpenSSL before `/usr/bin` for `ML-DSA-65`), and
+[`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
+v1.8.0+.
 
 ```sh
-# Enroll (prompts for a unique device name, or pass --device my-host);
-# reuses cert if >=30d left, or renews to 365d on rerun when <30d left or expired:
-./scripts/setup.sh --device
+./scripts/setup.sh --device   # prompts for a unique name or offers the saved name
+```
 
-# Set a custom lifetime (1-3650 days) or force early renewal with no rm needed:
+**Renew** · Rerun the same command. It reuses a valid certificate with at least 30 days left. With
+less time left or after expiry, it issues a new 365-day certificate.
+
+**Custom lifetime or early renewal** · `--days` accepts 1–3650 days and always issues a new
+certificate.
+
+```sh
 ./scripts/setup.sh --device my-host --days 730
 ```
 
-- **Prereqs** — `dev` deployed; admin SSO on `pandoks-dev` + `pandoks-production`; host has `mise`,
-  OpenSSL 3.5+ (macOS: Homebrew OpenSSL before `/usr/bin` on `PATH` for `ML-DSA-65`), and
-  [`aws_signing_helper`](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html)
-  v1.8.0+.
-- **What it does** — When a reissue is needed, reads `/device-login/ca-key` from
-  `pandoks-production` SSM over stdin, writes `~/.pandoks/device-login/` (auto-loaded across
-  worktrees via [mise.toml](./mise.toml)), allowlists the device via targeted
-  `pulumi up --stack dev` if missing, verifies access, and runs `aws sso logout` whenever SSO was
-  used (**clears all cached AWS SSO sessions on this host**).
-- **After enrolling** — **Open a PR for [Pulumi.dev.yaml](./Pulumi.dev.yaml)** so later deploys keep
-  the device allowlisted. Sessions default to `AdministratorAccess` in `pandoks-dev`; set
-  `DeviceLoginPolicyArns` to narrow them. Reissuing leaves an older unexpired cert valid until
-  expiry; revoking a device name blocks new sessions for every cert with that name (existing 1-hour
-  sessions last until expiry unless
-  [separately revoked in IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html)),
-  so re-enroll under a new name.
+> [!IMPORTANT]
+> If setup uses SSO, it signs out **all cached AWS SSO sessions** on this host. Open a PR for any
+> [Pulumi.dev.yaml](./Pulumi.dev.yaml) changes so later deploys keep the host enrolled.
+
+<details>
+<summary><strong>What enrollment changes</strong></summary>
+
+- **Host** · Setup signs with `/device-login/ca-key` from production SSM. [mise](./mise.toml) loads
+  `~/.pandoks/device-login/` across worktrees.
+- **AWS** · Setup adds missing names via a targeted `pulumi up --stack dev` and verifies access. Set
+  `DeviceLoginPolicyArns` to narrow the default `AdministratorAccess` in `pandoks-dev`.
+
+</details>
 
 <details>
 <summary><strong>Revoke, emergency disable, and CA rotation</strong></summary>
 
-**Revoke a host** — Move `<name>` from `DeviceLoginDeviceNames` to `DeviceLoginRevokedDeviceNames`
-in [Pulumi.dev.yaml](./Pulumi.dev.yaml), merge the PR, and run `pulumi up --stack dev` (revoked
-names cannot be re-enrolled; pick a new name).
+**Revoke a host** · Renewal leaves previous certificates valid. Move the name from
+`DeviceLoginDeviceNames` to `DeviceLoginRevokedDeviceNames` in [Pulumi.dev.yaml](./Pulumi.dev.yaml),
+merge the PR, then run `pulumi up --stack dev`. This blocks new sessions for every certificate with
+that name. Re-enroll under a new name.
+
+Existing sessions last up to an hour unless
+[revoked separately in IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html).
 
 **Emergency disable** (admin SSO so commands still work while device login is off):
 
@@ -363,25 +369,27 @@ aws rolesanywhere disable-trust-anchor --profile pandoks-dev --trust-anchor-id <
 Restore after fixing (rotate the CA first if leaked):
 `AWS_PROFILE=pandoks-dev pulumi up --refresh --stack dev`.
 
-**Rotate a leaked CA** ([Cloudflare R2 tokens](https://developers.cloudflare.com/r2/api/tokens/),
-[AWS 30s delete wait](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_DeleteParameter.html)):
+**Rotate a leaked CA** · Keep device login disabled. Remove the old CA certificate and key.
 
 ```sh
-# 1. Run Emergency disable above and keep device login disabled during rotation.
-# 2. Remove CA cert config and CA private key:
 AWS_PROFILE=pandoks-dev pulumi config rm --stack dev DeviceLoginCaCertificate
 aws ssm delete-parameter --profile pandoks-production --region us-west-1 --name /device-login/ca-key
-
-# 3. If devices had AdministratorAccess, revoke the dev R2 token in Cloudflare and delete it in dev SSM:
-aws ssm delete-parameter --profile pandoks-dev --region us-west-1 --name /pulumi/r2-state-credentials
-
-# 4. Wait at least 30s, then rerun bootstrap (creates new CA; prompts for replacement R2 token if deleted):
-./scripts/bootstrap.sh
-
-# 5. Rotate exposed dev secrets at source, update & PR Pulumi.dev.yaml (secrets + CA cert), restore & re-enroll:
-AWS_PROFILE=pandoks-dev pulumi up --refresh --stack dev
-./scripts/setup.sh --device
 ```
+
+If devices had `AdministratorAccess`, revoke the
+[dev R2 token in Cloudflare](https://developers.cloudflare.com/r2/api/tokens/) and remove its SSM
+copy.
+
+```sh
+aws ssm delete-parameter --profile pandoks-dev --region us-west-1 --name /pulumi/r2-state-credentials
+```
+
+[Wait at least 30 seconds](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_DeleteParameter.html)
+after deletion, then run `./scripts/bootstrap.sh` to replace the CA and any missing token.
+
+Rotate exposed dev secrets at their source and merge the updated secrets and CA certificate in
+`Pulumi.dev.yaml`. Run the restore command above, then rerun `./scripts/setup.sh --device` on each
+host.
 
 </details>
 
