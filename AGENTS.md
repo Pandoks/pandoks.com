@@ -93,10 +93,11 @@ are unpinned globals; run repo commands, `kubectl` included, as `mise exec -- <c
 checkout.
 
 - `./scripts/setup.sh` sets up tools/deps and AWS login (`.aws/config` via `mise`;
-  `--device [<name>]` enrolls/renews a dev host in `~/.pandoks/device-login/`, updates
-  `Pulumi.dev.yaml`, runs a targeted `pulumi up --stack dev`, and logs out of SSO);
-  `./scripts/bootstrap.sh` (mine to run) creates KMS keys, SSM R2 tokens, R2 bucket, prod CI role,
-  missing `production`/`dev` stacks, and the device-login CA.
+  `--device [<name>] [--days <1-3650>]` enrolls/renews a dev host in `~/.pandoks/device-login/`,
+  renewing on rerun when `<30` days remain or forcing reissue when `--days` is passed, updates
+  `Pulumi.dev.yaml` and runs a targeted `pulumi up --stack dev` when needed, and logs out of SSO if
+  used); `./scripts/bootstrap.sh` (mine to run) creates KMS keys, SSM R2 tokens, R2 bucket, prod CI
+  role, missing `production`/`dev` stacks, and the device-login CA.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.

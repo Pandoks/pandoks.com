@@ -4,6 +4,8 @@ readonly DEVICE_LOGIN_CA_CN='pandoks-device-login-ca'
 readonly DEVICE_LOGIN_DIR="${HOME}/.pandoks/device-login"
 readonly DEVICE_LOGIN_PROFILE_FILE="${DEVICE_LOGIN_DIR}/profile"
 readonly DEVICE_LOGIN_DEFAULT_NAME='pandoks-host'
+readonly DEVICE_LOGIN_MAX_DAYS=3650
+readonly DEVICE_LOGIN_RENEW_WINDOW_SECONDS=2592000
 readonly SSM_DEVICE_LOGIN_CA_KEY_NAME='/device-login/ca-key'
 
 DEVICE_LOGIN_TEMP_DIR=''
@@ -62,6 +64,19 @@ validate_device_name() {
   fi
   [ "${#validate_device_name_value}" -le 64 ] \
     || die "Invalid device name '${validate_device_name_value}': must be at most 64 characters (X.509 CN limit)"
+}
+
+validate_device_days() {
+  validate_device_days_value=$1
+  if ! (
+    LC_ALL=C
+    case "${validate_device_days_value}" in
+      '' | 0* | *[!0-9]*) exit 1 ;;
+    esac
+  ) || [ "${#validate_device_days_value}" -gt 4 ] \
+    || [ "${validate_device_days_value}" -gt "${DEVICE_LOGIN_MAX_DAYS}" ]; then
+    die "Invalid --days '${validate_device_days_value}': expected an integer from 1 to ${DEVICE_LOGIN_MAX_DAYS} (certs expire with the 10-year CA)"
+  fi
 }
 
 prompt_device_name() {
@@ -235,6 +250,8 @@ ensure_device_allowlisted() {
 
 ensure_device_certificate() {
   ensure_device_certificate_name=$1
+  ensure_device_certificate_days=$2
+  ensure_device_certificate_force=$3
 
   ensure_device_certificate_certificate="${DEVICE_LOGIN_DIR}/${ensure_device_certificate_name}.pem"
   ensure_device_certificate_key="${DEVICE_LOGIN_DIR}/${ensure_device_certificate_name}.key"
@@ -247,9 +264,11 @@ ensure_device_certificate() {
   pulumi config get --stack dev DeviceLoginCaCertificate > "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" \
     || die "Missing DeviceLoginCaCertificate in Pulumi.dev.yaml; run './scripts/bootstrap.sh' first"
 
-  if [ -f "${ensure_device_certificate_certificate}" ] \
+  if [ "${ensure_device_certificate_force}" != true ] \
+    && [ -f "${ensure_device_certificate_certificate}" ] \
     && [ -f "${ensure_device_certificate_key}" ] \
-    && openssl verify -trusted "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" "${ensure_device_certificate_certificate}" > /dev/null 2>&1; then
+    && openssl verify -trusted "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" "${ensure_device_certificate_certificate}" > /dev/null 2>&1 \
+    && openssl x509 -checkend "${DEVICE_LOGIN_RENEW_WINDOW_SECONDS}" -noout -in "${ensure_device_certificate_certificate}" > /dev/null 2>&1; then
     ensure_device_certificate_subject=$(
       openssl x509 -noout -subject -nameopt RFC2253 -in "${ensure_device_certificate_certificate}" 2> /dev/null \
         | sed -n 's/^subject=[[:space:]]*//p'
@@ -301,7 +320,7 @@ EOF
     -in "${DEVICE_LOGIN_TEMP_DIR}/device.csr" \
     -CA "${DEVICE_LOGIN_TEMP_DIR}/ca.pem" \
     -CAkey /dev/stdin \
-    -days 365 \
+    -days "${ensure_device_certificate_days}" \
     -extfile "${DEVICE_LOGIN_TEMP_DIR}/device.cnf" \
     -extensions v3_device \
     -out "${DEVICE_LOGIN_TEMP_DIR}/device.pem"
@@ -310,7 +329,7 @@ EOF
   mv "${DEVICE_LOGIN_TEMP_DIR}/device.pem" "${ensure_device_certificate_certificate}"
   remove_device_login_temp_dir
 
-  print_added "Device certificate ${ensure_device_certificate_name} (${ensure_device_certificate_certificate})"
+  print_added "Device certificate ${ensure_device_certificate_name} (${ensure_device_certificate_days}d, ${ensure_device_certificate_certificate})"
 }
 
 ensure_device_login_profile() {
