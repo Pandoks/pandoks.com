@@ -156,6 +156,19 @@ Before calling infra, cluster, or tooling work done, check:
   or symlink one from another. Gate risky bumps behind Dependency Dashboard approval instead of
   disabling or capping them.
 
+## Root README style
+
+- Center only the header. Use the project icon, name, one-line description, linked badges and short
+  navigation links in page order. Keep the rest left-aligned.
+- Give each setup task a sentence-case heading, one line of context and a copyable shell block. Keep
+  comments outside commands and separate setup, teardown and recovery.
+- Put optional steps in flat `<details>` sections with short action labels. Keep prerequisites,
+  important side effects and the next action visible.
+- Use two-column tables for comparisons and GitHub alerts for actions with consequences. Skip
+  decorative labels, emoji, diagrams and extra dividers.
+- Check the GitHub rendering at phone and desktop widths. Keep navigation and tables within the page
+  and verify every link and disclosure.
+
 ## Code style
 
 - Match surrounding naming, abstraction, and layout; use descriptive names, even in callbacks.
