@@ -162,12 +162,13 @@ Before calling infra, cluster, or tooling work done, check:
   navigation links in page order. Keep the rest left-aligned.
 - Give each setup task a sentence-case heading, one line of context and a copyable shell block. Keep
   comments outside commands and separate setup, teardown and recovery.
-- Keep setup steps visible without dropdowns. Use bullets for prerequisites, numbered steps for
-  ordered actions and short tables for choices. Link admin procedures to `infra/README.md`.
-- Use two-column tables for comparisons and GitHub alerts for actions with consequences. Skip
-  decorative labels, emoji, diagrams and extra dividers.
-- Check both READMEs at phone and desktop widths. Verify links and examples, and keep navigation and
-  tables within the page.
+- Explain how the apps, packages, infrastructure and deployments fit together. Keep developer,
+  device and admin workflows complete in the root README. Use same-page links for navigation.
+- Keep steps visible without dropdowns. Use bullets for prerequisites, numbers for ordered actions,
+  two-column tables for choices and GitHub alerts for consequences. Skip decorative labels, emoji,
+  diagrams and extra dividers.
+- Check the rendered page at phone and desktop widths. Verify links and examples, and keep
+  navigation and tables within the page.
 
 ## Code style
 
