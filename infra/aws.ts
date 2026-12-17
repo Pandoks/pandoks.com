@@ -12,10 +12,7 @@ export const usWest2Provider = new aws.Provider('UsWest2', {
 
 const defaultAwsRegionJson = await aws.getRegion();
 export const defaultAwsRegion = defaultAwsRegionJson.region;
-
-export const outputs: Record<string, string | pulumi.Output<string> | string[]> = {
-  AwsRegion: defaultAwsRegion
-};
+export const outputs: Record<string, string | pulumi.Output<string> | string[]> = {};
 
 if (isDev) {
   const config = new pulumi.Config();

@@ -100,8 +100,9 @@ Ask an admin for repo access and `pandoks-dev` AWS SSO, then run setup.
 
 ## Local Kubernetes
 
-Run a local K3s mirror in [Docker](https://docs.docker.com/get-docker/) with [k3d](https://k3d.io/)
-using shared `dev` stack outputs.
+Run a local K3s mirror in [Docker](https://docs.docker.com/get-docker/) with [k3d](https://k3d.io/).
+It needs no AWS login or Pulumi stack: its secrets are placeholders in
+`k3s/overlays/local/cluster-secrets.yaml`.
 
 ```sh
 pnpm local:init
@@ -129,16 +130,17 @@ Related guides: [Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README
 
 ## Infrastructure
 
-| Stack        | Deployment                                                      |
-| :----------- | :-------------------------------------------------------------- |
-| Personal     | Developer · isolated per-stack app API                          |
-| `dev`        | Admin · shared K3s, runners, backups, device login, k3d outputs |
-| `production` | CI on `main` only · site, prod API, Tailscale ACL, GitHub, OVH  |
+| Stack        | Deployment                                                     |
+| :----------- | :------------------------------------------------------------- |
+| Personal     | Developer · isolated per-stack app API                         |
+| `dev`        | Admin · shared K3s, runners, backups, device login             |
+| `production` | CI on `main` only · site, prod API, Tailscale ACL, GitHub, OVH |
 
 - **AWS accounts** — Personal and `dev` use `pandoks-dev`; `production` uses `pandoks-production`.
 - **APIs** — `api.<name>.pandoks.com` (personal), `api.dev.pandoks.com`, and `api.pandoks.com`.
 - **State & secrets** — Cloudflare R2 (`Pulumi.yaml`) with AWS KMS encryption; shared configs ship
-  by PR.
+  by PR. Cluster secrets are mirrored to SSM `/kubernetes/<prod|dev>/<Name>` and synced in by
+  External Secrets Operator ([k3s/README.md](./k3s/README.md#secrets)).
 
 > [!IMPORTANT]
 > **Never deploy the `production` Pulumi stack locally.**
@@ -300,12 +302,12 @@ Keep device login disabled until rotation finishes.
 One-time admin bootstrap provisions AWS, Cloudflare, and GitHub prerequisites, the device CA, and
 **empty** `production` and `dev` stacks.
 
-| Target     | Provisioned                                    |
-| :--------- | :--------------------------------------------- |
-| Cloudflare | R2 state bucket                                |
-| Production | KMS key, SSM R2 tokens, CA key, CI role, stack |
-| Dev        | KMS key, SSM R2 token, stack                   |
-| Repo       | GitHub vars and CA cert in `Pulumi.dev.yaml`   |
+| Target     | Provisioned                                   |
+| :--------- | :-------------------------------------------- |
+| Cloudflare | R2 state bucket                               |
+| Production | KMS key, SSM R2 token, CA key, CI role, stack |
+| Dev        | KMS key, SSM R2 token, stack                  |
+| Repo       | GitHub vars and CA cert in `Pulumi.dev.yaml`  |
 
 <details>
 <summary><strong>Set up a new org (6 steps)</strong></summary>
@@ -335,7 +337,7 @@ accounts** under **Manage cloud clusters and reference** below before continuing
 
 #### 2. Run bootstrap
 
-Expect AWS SSO, GitHub, Cloudflare, and three R2 API token prompts. Existing stacks are skipped.
+Expect AWS SSO, GitHub, Cloudflare, and two R2 API token prompts. Existing stacks are skipped.
 
 ```sh
 ./scripts/bootstrap.sh
@@ -442,8 +444,8 @@ Once live, [enroll hosts](#device-login) or bring up cloud clusters below.
 
    ```sh
    tailscale configure kubeconfig prod-cluster \
-     && AWS_PROFILE=pandoks-production pnpm cluster deploy prod --bootstrap \
-     && AWS_PROFILE=pandoks-production pnpm cluster deploy prod
+     && pnpm cluster deploy prod --bootstrap \
+     && pnpm cluster deploy prod
    ```
 
 #### Resource names
@@ -452,7 +454,8 @@ Once live, [enroll hosts](#device-login) or bring up cloud clusters below.
 - **KMS aliases** — `alias/pulumi-nonproduction` (dev), `alias/pulumi-production` (prod)
 - **GitHub OIDC role** — `PandoksGithubActions`
 - **SSM (both accounts)** — `/pulumi/r2-state-credentials`
-- **SSM (production)** — `/pulumi/r2-state-read-credentials`, `/device-login/ca-key`
+- **SSM (production)** — `/device-login/ca-key`
+- **SSM (cluster secrets)** — `/kubernetes/<prod|dev>/*`
 - **GitHub vars** — `AWS_ROLE_ARN`, `AWS_REGION`
 - **Dev config** — `DeviceLoginCaCertificate` in `Pulumi.dev.yaml`
 
