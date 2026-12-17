@@ -323,8 +323,10 @@ One-time admin bootstrap provisions AWS, Cloudflare, and GitHub prerequisites, t
 Update repo config:
 
 - **`.aws/config`** — `sso_start_url` and both AWS account IDs.
-- **`Pulumi.yaml`** (and `PULUMI_BACKEND_URL` / `PULUMI_PRODUCTION_BUCKET` for `production`) — fresh
-  R2 buckets and Cloudflare ID.
+- **`Pulumi.yaml`** (non-production), `PULUMI_PRODUCTION_BUCKET` in `scripts/bootstrap.sh`, and
+  `PULUMI_BACKEND_URL` in `.github/workflows/deploy-infra.yaml`,
+  `.github/workflows/sync-notion.yaml`, `README.md`, and `apps/functions/src/api/notion/webhook.ts`
+  — fresh R2 buckets and Cloudflare ID.
 - **`Pulumi.production.yaml` & `Pulumi.dev.yaml`** — set `aws:allowedAccountIds` per account.
 
 Clear old entries before bootstrapping:
