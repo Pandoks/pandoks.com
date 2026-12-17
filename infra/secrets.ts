@@ -16,6 +16,11 @@ export const secrets = {
     ApiKey: requireSecret('NotionApiKey'),
     WebhookVerificationToken: requireSecret('NotionWebhookVerificationToken')
   },
+  apple: {
+    TeamId: requireSecret('AppleTeamId'),
+    ApnsKeyId: requireSecret('AppleApnsKeyId'),
+    ApnsKey: requireSecret('AppleApnsKey') // .p8 file contents
+  },
   cloudflare: {
     ApiKey: requireSecret('CloudflareApiKey'),
     BackupAccessKey: requireSecret('CloudflareBackupAccessKey'),

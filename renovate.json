@@ -71,6 +71,13 @@
     },
     {
       "customType": "regex",
+      "managerFilePatterns": ["/^mise\\.toml$/"],
+      "matchStrings": ["\\ngcloud = \"(?<currentValue>[\\d.]+)\""],
+      "depNameTemplate": "gcr.io/google.com/cloudsdktool/google-cloud-cli",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": ["/^infra/runner/ami\\.yaml$/"],
       "matchStrings": ["npm install -g (?<depName>pnpm)@(?<currentValue>[\\d.]+)"],
       "datasourceTemplate": "npm"
@@ -142,6 +149,11 @@
       "description": "Our app charts too, and a chart's `version:` can't carry a digest.",
       "matchPackageNames": ["ghcr.io/pandoks/charts/**"],
       "groupName": null,
+      "pinDigests": false
+    },
+    {
+      "description": "gcloud's image tags only version the mise pin, which can't carry a digest.",
+      "matchPackageNames": ["gcr.io/google.com/cloudsdktool/google-cloud-cli"],
       "pinDigests": false
     },
     {
