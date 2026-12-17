@@ -28,6 +28,14 @@
   "customManagers": [
     {
       "customType": "regex",
+      "managerFilePatterns": ["/^mise\\.toml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+version = \"(?<currentValue>[\\d.]+)\""
+      ],
+      "extractVersionTemplate": "^v?(?<version>[\\d.]+)$"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": ["/(^|/)go\\.work$/"],
       "matchStrings": ["(^|\\n)go (?<currentValue>[\\d.]+)\\s*(\\n|$)"],
       "depNameTemplate": "go",
@@ -48,22 +56,19 @@
     },
     {
       "customType": "regex",
+      "managerFilePatterns": ["/^k3s/.+\\.ya?ml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+tag: (?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"
+      ]
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": ["/^apps/.+/kube/.+\\.ya?ml$/"],
       "matchStrings": [
         "chart: oci://ghcr\\.io/pandoks/(?<depName>charts/[a-z0-9-]+)\\s+version: (?<currentValue>\\S+)"
       ],
       "packageNameTemplate": "ghcr.io/pandoks/{{{depName}}}",
       "datasourceTemplate": "docker"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": ["/^sst\\.config\\.ts$/"],
-      "matchStrings": [
-        "\\n\\s+(?<depName>cloudflare|github|hcloud|tailscale): '(?<currentValue>[\\d.]+)'",
-        "package: '(?<packageName>@ovhcloud/pulumi-ovh)',[\\s\\S]*?version: '(?<currentValue>[\\d.]+)'"
-      ],
-      "depNameTemplate": "{{#if packageName}}{{{packageName}}}{{else}}@pulumi/{{{depName}}}{{/if}}",
-      "datasourceTemplate": "npm"
     },
     {
       "customType": "regex",
@@ -82,7 +87,7 @@
       "customType": "regex",
       "managerFilePatterns": [
         "/^infra/vps/cloud-config\\.yaml$/",
-        "/^k3s/overlays/cluster/cluster-upgrade-plan\\.yaml$/",
+        "/^k3s/overlays/shared/cluster-upgrade-plan\\.yaml$/",
         "/^scripts/cluster/k3d\\.sh$/"
       ],
       "matchStrings": ["(?<currentValue>v\\d+\\.\\d+\\.\\d+\\+k3s\\d+)"],
@@ -91,17 +96,29 @@
     },
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^k3s/.+/kustomization\\.ya?ml$/"],
+      "managerFilePatterns": [
+        "/^k3s/.+/kustomization\\.ya?ml$/",
+        "/^packages/e2e/kustomization\\.yaml$/"
+      ],
       "matchStrings": [
         "https://github\\.com/(?<depName>[^/]+/[^/]+)/releases/download/(?<currentValue>[^/]+)/"
       ],
       "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": ["repository: (?<depName>\\S+)\\s+ref: (?<currentDigest>[a-f0-9]{40})"],
+      "packageNameTemplate": "https://github.com/{{{depName}}}",
+      "currentValueTemplate": "main",
+      "datasourceTemplate": "git-refs"
     }
   ],
   "packageRules": [
     {
-      "description": "scripts/ci/publish.sh pins first-party images per release, and the local overlay uses the local registry.",
+      "description": "Kustomize supplies app image digests from the images component and rewrites local images to the local registry.",
       "matchManagers": ["kustomize", "kubernetes"],
+      "matchFileNames": ["apps/*/kube/**", "k3s/overlays/local/**"],
       "matchPackageNames": ["ghcr.io/pandoks/**", "local-registry:5000/**"],
       "enabled": false
     },
@@ -121,6 +138,12 @@
       ]
     },
     {
+      "description": "A chart major can carry breaking values, CRD or subchart changes, and one PR can cross several.",
+      "matchDatasources": ["helm"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
       "description": "Each argo-cd chart minor carries an Argo CD minor.",
       "matchDatasources": ["helm"],
       "matchPackageNames": ["argo-cd"],
@@ -137,13 +160,57 @@
       "pinDigests": false
     },
     {
+      "description": "Main publishes each chart under its Chart.yaml version, so a chart change bumps it and every copy that pins it. Templates compile against the branch's first update, so each chart names its own files.",
+      "matchFileNames": ["packages/clickhouse/chart/**"],
+      "bumpVersions": [
+        {
+          "filePatterns": [
+            "packages/clickhouse/chart/Chart.yaml",
+            "apps/example/kube/clickhouse.yaml"
+          ],
+          "matchStrings": [
+            "\\nversion: (?<version>\\S+)",
+            "charts/clickhouse\\s+version: (?<version>\\S+)"
+          ]
+        }
+      ]
+    },
+    {
+      "matchFileNames": ["packages/postgres/chart/**"],
+      "bumpVersions": [
+        {
+          "filePatterns": [
+            "packages/postgres/chart/Chart.yaml",
+            "apps/example/kube/postgres.yaml",
+            "packages/postgres/README.md"
+          ],
+          "matchStrings": [
+            "\\nversion: (?<version>\\S+)",
+            "charts/postgres\\s+version: (?<version>\\S+)"
+          ]
+        }
+      ]
+    },
+    {
+      "matchFileNames": ["packages/valkey/chart/**"],
+      "bumpVersions": [
+        {
+          "filePatterns": [
+            "packages/valkey/chart/Chart.yaml",
+            "apps/example/kube/valkey.yaml",
+            "packages/valkey/README.md"
+          ],
+          "matchStrings": [
+            "\\nversion: (?<version>\\S+)",
+            "charts/valkey\\s+version: (?<version>\\S+)"
+          ]
+        }
+      ]
+    },
+    {
       "description": "PgDog's chart uses two-part versions (v0.27).",
       "matchPackageNames": ["pgdog"],
       "versioning": "loose"
-    },
-    {
-      "matchFileNames": ["sst.config.ts"],
-      "groupName": "sst providers"
     },
     {
       "description": "Kubernetes can't skip minors, so each k3s minor is its own PR.",
@@ -160,9 +227,38 @@
       ]
     },
     {
-      "description": "Every pnpm copy, the runner AMI's included, moves in one PR. ghcr.io tags have no release timestamp, so they skip minimumReleaseAge; approve once the npm copies are in the PR too.",
-      "matchPackageNames": ["pnpm", "ghcr.io/pnpm/pnpm"],
-      "groupName": "pnpm",
+      "description": "Every pnpm copy, the runner AMI's included, moves in one PR.",
+      "matchPackageNames": ["pnpm"],
+      "groupName": "pnpm"
+    },
+    {
+      "description": "The Expo SDK pins these, react and react-native exactly; upgrade them together with `pnpm expo install expo@<sdk> --fix`, then remove the `~` Expo writes, match the `react` override in pnpm-workspace.yaml, and run `pnpm install`.",
+      "matchPackageNames": [
+        "expo",
+        "expo-*",
+        "@expo/*",
+        "jest-expo",
+        "test-renderer",
+        "react",
+        "@types/react",
+        "react-native",
+        "react-native-*",
+        "@react-native/*"
+      ],
+      "groupName": "expo sdk",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "`expo install --check` also holds these to the Expo SDK's versions in the Expo app and its packages.",
+      "matchFileNames": ["templates/mobile/package.json", "packages/react-native-*/package.json"],
+      "matchPackageNames": ["typescript", "jest", "@types/jest"],
+      "groupName": "expo sdk",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "React Native's Android build supports JDK 17.",
+      "matchDepNames": ["java"],
+      "matchUpdateTypes": ["major"],
       "dependencyDashboardApproval": true
     },
     {

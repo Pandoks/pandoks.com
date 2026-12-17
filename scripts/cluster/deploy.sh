@@ -2,44 +2,6 @@
 
 QUIET=false
 
-deploy_get_template_vars() {
-  deploy_get_template_vars_stage="${1:-}" # --stage <stage> equivalent
-
-  if [ -n "${deploy_get_template_vars_stage}" ]; then
-    log_info --quiet="${QUIET}" "Fetching SST resources for stage '${deploy_get_template_vars_stage}'..."
-  else
-    log_info --quiet="${QUIET}" "Fetching SST resources..."
-  fi
-
-  deploy_get_template_vars_sst=$(get_sst_resources "${deploy_get_template_vars_stage}")
-  if [ -z "${deploy_get_template_vars_sst}" ]; then
-    log_error "Failed to fetch SST resources. Make sure you're authenticated with SST."
-    printf "Try running: %bpnpm sso%b.\n" "${BOLD}" "${NORMAL}" >&2
-    return 1
-  fi
-
-  log_info --quiet="${QUIET}" "SST resources fetched"
-  printf '%s\n' "${deploy_get_template_vars_sst}"
-}
-
-deploy_render_templated_yaml() {
-  deploy_render_templated_yaml_kustomize_path="$1"
-  deploy_render_templated_yaml_template_vars="$2"
-  deploy_render_templated_yaml_is_bootstrap="$3" # true|false
-
-  if [ "${deploy_render_templated_yaml_is_bootstrap}" = "true" ]; then
-    log_info --quiet="${QUIET}" "Running kustomize on bootstrap..."
-  else
-    log_info --quiet="${QUIET}" "Running kustomize on overlay..."
-  fi
-
-  deploy_render_templated_yaml_kustomize=$(kustomize build \
-    "${deploy_render_templated_yaml_kustomize_path}" --load-restrictor LoadRestrictionsNone)
-
-  log_info --quiet="${QUIET}" "Substituting template variables..."
-  template_substitute "${deploy_render_templated_yaml_kustomize}" "${deploy_render_templated_yaml_template_vars}"
-}
-
 deploy_wait_for_crds() {
   deploy_wait_for_crds_env="${1:-}" # local|dev|prod
 
@@ -59,6 +21,14 @@ deploy_wait_for_crds() {
   wait_for_rollout cert-manager cert-manager-webhook 300
   wait_for_rollout cert-manager cert-manager-cainjector 300
   printf "%b  cert-manager deployments established%b\n" "${GREEN}" "${NORMAL}"
+
+  echo "Waiting for External Secrets Operator..."
+  wait_for_crd "externalsecrets.external-secrets.io" 180
+  wait_for_crd "clustersecretstores.external-secrets.io" 180
+  wait_for_rollout external-secrets external-secrets 300
+  wait_for_rollout external-secrets external-secrets-webhook 300
+  wait_for_rollout external-secrets external-secrets-cert-controller 300
+  printf "%b  External Secrets Operator established%b\n" "${GREEN}" "${NORMAL}"
 
   echo "Waiting for MetalLB CRDs..."
   wait_for_crd "ipaddresspools.metallb.io" 120
@@ -101,7 +71,6 @@ cmd_deploy() {
 
   cmd_deploy_dry_run=false
   cmd_deploy_is_bootstrap=false
-  cmd_deploy_stage=""
   cmd_deploy_kubeconfig=""
 
   while [ $# -gt 0 ]; do
@@ -113,12 +82,6 @@ cmd_deploy() {
       --bootstrap)
         cmd_deploy_is_bootstrap=true
         shift
-        ;;
-      --stage)
-        [ $# -ge 2 ] || die "Missing value for --stage"
-
-        cmd_deploy_stage="$2"
-        shift 2
         ;;
       --kubeconfig)
         [ $# -ge 2 ] || die "Missing value for --kubeconfig"
@@ -137,8 +100,6 @@ cmd_deploy() {
         ;;
     esac
   done
-  [ "${cmd_deploy_env}" = "prod" ] && cmd_deploy_stage="production"
-
   if [ -n "${cmd_deploy_kubeconfig}" ]; then
     KUBECONFIG="$(validate_and_get_absolute_kubeconfig_path "${cmd_deploy_kubeconfig}")"
     export KUBECONFIG
@@ -172,9 +133,7 @@ cmd_deploy() {
     fi
   fi
 
-  cmd_deploy_template_vars=$(deploy_get_template_vars "${cmd_deploy_stage}") || return 1
-
-  cmd_deploy_rendered=$(deploy_render_templated_yaml "${cmd_deploy_kustomize_path}" "${cmd_deploy_template_vars}" "${cmd_deploy_is_bootstrap}")
+  cmd_deploy_rendered=$(kustomize build "${cmd_deploy_kustomize_path}" --load-restrictor LoadRestrictionsNone)
 
   if [ "${cmd_deploy_dry_run}" = "true" ]; then
     if [ "${QUIET}" = "false" ]; then

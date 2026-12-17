@@ -1,10 +1,15 @@
-import { cloudflareAccountId, isProduction, STAGE_NAME } from './dns';
-import { defaultAwsRegion } from './aws';
-import { secrets } from './secrets';
-import { tailscaleAcl } from './tailscale';
+import type * as pulumi from '@pulumi/pulumi';
+import * as github from '@pulumi/github';
+import * as tailscale from '@pulumi/tailscale';
+import * as tls from '@pulumi/tls';
+import { isProduction, isCoreStack, STAGE_NAME } from '@pandoks.com/infra/stack';
+import { cloudflareAccountId } from './dns.ts';
+import { secrets } from './secrets.ts';
+import { tailscaleAcl } from './tailscale.ts';
 
 export const githubOrg = 'Pandoks';
-export const githubRepoName = 'pandoks.com';
+export const githubRepositoryName = 'pandoks.com';
+export const outputs: Record<string, pulumi.Output<string>> = {};
 
 const GITHUB_ACTIONS_APP_ID = 15368;
 // NOTE: AWS trusts every job in the production environment, so only main gets it.
@@ -12,29 +17,25 @@ const DEPLOYMENT_BRANCH_POLICY = isProduction
   ? { protectedBranches: false, customBranchPolicies: true }
   : undefined;
 
-const githubEnvironment = new github.RepositoryEnvironment('GithubStageEnvironment', {
-  repository: githubRepoName,
-  environment: isProduction ? 'production' : 'dev',
-  deploymentBranchPolicy: DEPLOYMENT_BRANCH_POLICY
-});
+let githubEnvironment: github.RepositoryEnvironment | undefined;
+if (isCoreStack) {
+  githubEnvironment = new github.RepositoryEnvironment('GithubStageEnvironment', {
+    repository: githubRepositoryName,
+    environment: isProduction ? 'production' : 'dev',
+    deploymentBranchPolicy: DEPLOYMENT_BRANCH_POLICY
+  });
+}
 
-new github.ActionsEnvironmentSecret('GithubHetznerApiKey', {
-  repository: githubRepoName,
-  environment: githubEnvironment.environment,
-  secretName: 'HCLOUD_TOKEN',
-  value: secrets.hetzner.ApiKey.value
-});
-
-if (isProduction) {
+if (isProduction && githubEnvironment) {
   new github.RepositoryEnvironmentDeploymentPolicy('GithubProductionDeploymentPolicy', {
-    repository: githubRepoName,
+    repository: githubRepositoryName,
     environment: githubEnvironment.environment,
     branchPattern: 'main'
   });
 
   new github.RepositoryRuleset('GithubMainRuleset', {
     name: 'main',
-    repository: githubRepoName,
+    repository: githubRepositoryName,
     target: 'branch',
     enforcement: 'active',
     conditions: { refName: { includes: ['refs/heads/main'], excludes: [] } },
@@ -49,115 +50,68 @@ if (isProduction) {
           'security-pass',
           'tests-pass',
           'build-and-publish-pass'
-        ].map((context) => ({ context, integrationId: GITHUB_ACTIONS_APP_ID }))
+        ].map((context) => ({ context, integrationId: GITHUB_ACTIONS_APP_ID })),
+        strictRequiredStatusChecksPolicy: true
       }
     }
   });
 
   new github.RepositoryRuleset('GithubDeployProductionRuleset', {
     name: 'deploy/production',
-    repository: githubRepoName,
+    repository: githubRepositoryName,
     target: 'branch',
     enforcement: 'active',
     conditions: { refName: { includes: ['refs/heads/deploy/production'], excludes: [] } },
-    // NOTE: Only Build and Publish's lease-guarded push writes the ref Argo deploys prod from.
-    bypassActors: [
-      { actorId: GITHUB_ACTIONS_APP_ID, actorType: 'Integration', bypassMode: 'always' }
-    ],
+    bypassActors: [{ actorType: 'DeployKey', bypassMode: 'always' }],
     rules: { creation: true, update: true, deletion: true, nonFastForward: true }
   });
 
+  const deployKey = new tls.PrivateKey('GithubProductionDeployKey', { algorithm: 'ED25519' });
+  new github.RepositoryDeployKey('GithubProductionDeployKey', {
+    repository: githubRepositoryName,
+    title: 'deploy/production',
+    key: deployKey.publicKeyOpenssh,
+    readOnly: false
+  });
+
+  // WARNING: scripts/bootstrap.sh owns AWS_ROLE_ARN and AWS_REGION, which CI needs to run this.
+  new github.ActionsEnvironmentSecret('GithubProductionDeployKey', {
+    repository: githubRepositoryName,
+    environment: githubEnvironment.environment,
+    secretName: 'PRODUCTION_DEPLOY_KEY',
+    value: deployKey.privateKeyOpenssh
+  });
+
+  // NOTE: Production protects and retains this secret, so revoke branch access by overwriting it.
   new github.ActionsSecret('GithubGithubAccessToken', {
-    repository: githubRepoName,
+    repository: githubRepositoryName,
     secretName: 'GH_TOKEN',
-    value: secrets.github.PersonalAccessToken.value
+    value: 'disabled'
+  });
+
+  new github.ActionsEnvironmentSecret('GithubRenovateToken', {
+    repository: githubRepositoryName,
+    environment: githubEnvironment.environment,
+    secretName: 'RENOVATE_TOKEN',
+    value: secrets.github.PersonalAccessToken
   });
 
   new github.ActionsSecret('GithubGithubPackageManagementToken', {
-    repository: githubRepoName,
+    repository: githubRepositoryName,
     secretName: 'GH_PACKAGE_MANAGEMENT_TOKEN',
-    value: secrets.github.PackageManagementToken.value
+    value: secrets.github.PackageManagementToken
   });
 
   new github.ActionsSecret('GithubCloudflareApiToken', {
-    repository: githubRepoName,
+    repository: githubRepositoryName,
     secretName: 'CLOUDFLARE_API_TOKEN',
-    value: secrets.cloudflare.ApiKey.value
+    value: secrets.cloudflare.ApiKey
   });
 
   new github.ActionsSecret('GithubCloudflareAccountId', {
-    repository: githubRepoName,
+    repository: githubRepositoryName,
     secretName: 'CLOUDFLARE_DEFAULT_ACCOUNT_ID',
     value: cloudflareAccountId
-  });
-
-  new github.ActionsSecret('GithubOvhApplicationSecret', {
-    repository: githubRepoName,
-    secretName: 'OVH_APPLICATION_SECRET',
-    value: secrets.ovh.ApplicationSecret.value
-  });
-
-  new github.ActionsSecret('GithubOvhConsumerKey', {
-    repository: githubRepoName,
-    secretName: 'OVH_CONSUMER_KEY',
-    value: secrets.ovh.ConsumerKey.value
-  });
-
-  const githubAWSOidcProvider = new aws.iam.OpenIdConnectProvider('AWSGithubActionsOidc', {
-    url: 'https://token.actions.githubusercontent.com',
-    clientIdLists: ['sts.amazonaws.com']
-  });
-
-  const githubActionsAWSRole = new aws.iam.Role('AWSGithubActionsRole', {
-    name: 'PersonalGithubActions',
-    assumeRolePolicy: $jsonStringify({
-      Version: '2012-10-17',
-      Statement: [
-        {
-          Effect: 'Allow',
-          Principal: {
-            Federated: githubAWSOidcProvider.arn
-          },
-          Action: 'sts:AssumeRoleWithWebIdentity',
-          Condition: {
-            StringEquals: {
-              'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-              'token.actions.githubusercontent.com:sub': [
-                `repo:${githubOrg}/${githubRepoName}:environment:production`,
-                `repo:${githubOrg}/${githubRepoName}:ref:refs/heads/main`
-              ]
-            }
-          }
-        }
-      ]
-    })
-  });
-
-  new aws.iam.RolePolicyAttachment('AWSGithubActionsPolicy', {
-    role: githubActionsAWSRole.name,
-    policyArn: aws.iam.ManagedPolicy.AdministratorAccess
-  });
-
-  new github.ActionsVariable('GithubAWSRole', {
-    repository: githubRepoName,
-    variableName: 'AWS_ROLE_ARN',
-    value: githubActionsAWSRole.arn
-  });
-  new github.ActionsVariable('GithubAWSRegion', {
-    repository: githubRepoName,
-    variableName: 'AWS_REGION',
-    value: defaultAwsRegion
-  });
-
-  new github.ActionsSecret('GithubTailscaleOauthClientId', {
-    repository: githubRepoName,
-    secretName: 'TAILSCALE_OAUTH_CLIENT_ID',
-    value: secrets.tailscale.OauthClientId.value
-  });
-  new github.ActionsSecret('GithubTailscaleOauthClientSecret', {
-    repository: githubRepoName,
-    secretName: 'TAILSCALE_OAUTH_CLIENT_SECRET',
-    value: secrets.tailscale.OauthClientSecret.value
   });
 
   const githubActionsOauthClient = new tailscale.OauthClient(
@@ -167,22 +121,33 @@ if (isProduction) {
       scopes: ['devices:core', 'auth_keys'],
       tags: ['tag:ci']
     },
-    { dependsOn: [tailscaleAcl] }
+    { dependsOn: tailscaleAcl }
   );
   new github.ActionsSecret('GithubActionsTailscaleOauthClientId', {
-    repository: githubRepoName,
+    repository: githubRepositoryName,
     secretName: 'TS_OAUTH_CLIENT_ID',
     value: githubActionsOauthClient.id
   });
   new github.ActionsSecret('GithubActionsTailscaleOauthSecret', {
-    repository: githubRepoName,
+    repository: githubRepositoryName,
     secretName: 'TS_OAUTH_SECRET',
     value: githubActionsOauthClient.key
   });
 
+  const githubProductionOauthClient = new tailscale.OauthClient(
+    `${STAGE_NAME}TailscaleGithubProductionOauthClient`,
+    {
+      description: `${STAGE_NAME} github production ci`,
+      scopes: ['auth_keys'],
+      tags: ['tag:ci-production']
+    },
+    { dependsOn: tailscaleAcl }
+  );
+  outputs.TailscaleProductionOauthSecret = githubProductionOauthClient.key;
+
   // NOTE: Renovate handles the security-PRs, and reads dependabot alerts.
   new github.RepositoryDependabotSecurityUpdates('GithubDependabotSecurityUpdates', {
-    repository: githubRepoName,
+    repository: githubRepositoryName,
     enabled: false
   });
 }

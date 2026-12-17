@@ -14,7 +14,7 @@ metadata:
   namespace: kube-system # the helm chart controller that k3s uses needs to be in the kube-system namespace
 spec:
   chart: oci://ghcr.io/pandoks/charts/valkey
-  version: 0.1.3
+  version: 0.1.5
   targetNamespace: &namespace <namespace>
   createNamespace: true
   failurePolicy: abort
@@ -24,9 +24,9 @@ spec:
     field: string value
 ```
 
-Manifests name `ghcr.io/pandoks` images and charts. Remote overlays pin image digests from
-[k3s/components/images](/k3s/components/images/kustomization.yaml), and the local overlay points
-images and charts at `local-registry:5000`. See
+`k3s/overlays/shared` pins the bare `ghcr.io/pandoks/*` image names by digest via
+`k3s/components/images` (mapped in `k3s/base/image-fields.yaml`), while `k3s/overlays/local`
+rewrites them to `local-registry:5000/<image>:latest`. See
 [apps/example/kube/valkey.yaml](/apps/example/kube/valkey.yaml) for a full example.
 
 The default values are in [values.yaml](./chart/values.yaml). The common values to set are:
@@ -51,13 +51,13 @@ The chart expects the `valkey-reconciler` ClusterRole from
 `ServiceMonitor`) to already be in the cluster.
 
 To pin Valkey to the dedicated database nodes (label and taint `role=db`), patch the HelmChart in
-the cloud overlay, since local k3d has no such nodes. Put the patch in the app's
-`cluster-patch.yaml` and add it to the `patches` in
-[k3s/overlays/cluster/kustomization.yaml](/k3s/overlays/cluster/kustomization.yaml), which `dev` and
+the shared overlay, since local k3d has no such nodes. Put the patch in the app's
+`shared-patch.yaml` and add it to the `patches` in
+[k3s/overlays/shared/kustomization.yaml](/k3s/overlays/shared/kustomization.yaml), which `dev` and
 `prod` share:
 
 ```yaml
-# apps/<app>/kube/cluster-patch.yaml
+# apps/<app>/kube/shared-patch.yaml
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -86,19 +86,21 @@ ones.
 
 ### Local Development
 
-For local development, the [local overlay](/k3s/overlays/local/kustomization.yaml) overrides images
-with `images:`; [charts-patch.yaml](/k3s/overlays/local/charts-patch.yaml) selects the chart
-registry. If your valkey chart needs extra local-only tweaks (like hook behavior), add a patch for
-it in `k3s/overlays/local`:
+`k3s/overlays/local` rewrites the images to `local-registry:5000/<image>:latest`, so local patches
+switch the chart to `local-registry:5000` with `plainHTTP: true` and make the hook jobs fail fast
+and stick around for debugging. Put them in the app's `local-patch.yaml`. If you have multiple
+valkey clusters, you put all of the patches in the same file:
 
 ```yaml
-# k3s/overlays/local/<your>-patch.yaml
+# apps/<app>/kube/local-patch.yaml
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
-  name: main-valkey-main-cluster
+  name: <namespace>-valkey-<name>-cluster
   namespace: kube-system
 spec:
+  chart: oci://local-registry:5000/charts/valkey
+  plainHTTP: true
   set:
     hooks.restartPolicy: Never
     hooks.backoffLimit: 0
@@ -106,13 +108,14 @@ spec:
     hooks.hookDeletePolicy: before-hook-creation
 ```
 
-_Register any new patch file under `patches:` in the
+_If you haven't already, remember to add all `local-patch.yaml` files to the `patches` in the
 [/k3s/overlays/local/kustomization.yaml](/k3s/overlays/local/kustomization.yaml) file._
 
 #### Images & Helm Charts
 
-Build and push the images and chart at least once before the local k3d cluster can pull them from
-the local registry (`localhost:12345` on your machine, `local-registry:5000` inside the cluster):
+You'll have to build and push the images and chart at least once before the local k3d cluster can
+pull them from the local registry (`localhost:12345` on your machine, `local-registry:5000` inside
+the cluster):
 
 ```sh
 pnpm local:build && pnpm local:push

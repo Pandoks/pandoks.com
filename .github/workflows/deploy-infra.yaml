@@ -1,59 +1,85 @@
 name: Deploy Infrastructure
 
-# Main deploys production SST; other stages deploy locally. Argo CD delivers Kubernetes from deploy/* refs.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'sst.config.ts'
-      - 'infra/**'
-      - 'pnpm-lock.yaml'
-      - 'apps/**'
-      - '!apps/desktop-template/**'
-      - '!apps/example/**'
-      - 'packages/svelte/**'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   id-token: write
   contents: read
 
-concurrency:
-  group: deploy-infrastructure
-  cancel-in-progress: false
-
 jobs:
-  deploy-sst:
+  deploy-pulumi:
     if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: deploy-pulumi
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     environment: production
     env:
-      GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_DEFAULT_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_DEFAULT_ACCOUNT_ID }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
-      OVH_APPLICATION_SECRET: ${{ secrets.OVH_APPLICATION_SECRET }}
-      OVH_CONSUMER_KEY: ${{ secrets.OVH_CONSUMER_KEY }}
-      TAILSCALE_OAUTH_CLIENT_ID: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
-      TAILSCALE_OAUTH_CLIENT_SECRET: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
-
+      AWS_PROFILE: pandoks-production
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-node-pnpm
+
+      - uses: ./.github/actions/setup-mise
+        with:
+          tools: aqua:pulumi/pulumi
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+          aws-profile: ${{ env.AWS_PROFILE }}
 
-      # TODO: remove continue-on-error after sst fixes refresh exit code bug
-      # https://github.com/anomalyco/sst/issues/6713
-      - name: Refresh SST state
-        continue-on-error: true
-        run: pnpm sst refresh --stage production
+      - name: Configure the Pulumi state profile
+        run: |
+          aws configure set profile.pandoks-pulumi-state.region auto
+          aws configure set profile.pandoks-pulumi-state.credential_process \
+            'aws ssm get-parameter --region us-west-1 --name /pulumi/r2-state-credentials --with-decryption --query Parameter.Value --output text'
 
-      - name: Deploy SST
-        run: pnpm sst deploy --stage production
+      - name: Deploy Pulumi
+        # NOTE: OVH plugin downloads use GitHub's API, which rate-limits anonymous runner IPs.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pulumi up --yes --refresh --run-program --stack production
+
+      - name: Read the Tailscale OAuth secret
+        id: tailscale-oauth
+        run: |
+          oauth_secret=$(pulumi stack output --stack production --show-secrets TailscaleProductionOauthSecret)
+          echo "::add-mask::${oauth_secret}"
+          echo "secret=${oauth_secret}" >> "${GITHUB_OUTPUT}"
+
+      - name: Setup Tailscale
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-secret: ${{ steps.tailscale-oauth.outputs.secret }}
+          tags: tag:ci-production
+
+      - name: Sync the External Secrets access key
+        run: |
+          PEERS=$(sudo tailscale status --peers) || { echo "tailscale status failed"; exit 1; }
+          if ! echo "$PEERS" | grep -q prod-cluster; then
+            echo "No cluster found — skipping key sync"
+            exit 0
+          fi
+          sudo tailscale configure kubeconfig prod-cluster
+
+          outputs=$(pulumi stack output --stack production --json --show-secrets)
+          secret_access_key=$(jq -er .ExternalSecretsSecretAccessKey <<<"${outputs}")
+          echo "::add-mask::${secret_access_key}"
+          secret=$(jq '{
+            apiVersion: "v1",
+            kind: "Secret",
+            metadata: {name: "external-secrets-aws", namespace: "external-secrets"},
+            type: "Opaque",
+            data: {
+              "access-key-id": (.ExternalSecretsAccessKeyId | @base64),
+              "secret-access-key": (.ExternalSecretsSecretAccessKey | @base64)
+            }
+          }' <<<"${outputs}")
+          sudo kubectl apply --server-side -f - <<<"${secret}"

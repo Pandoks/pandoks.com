@@ -1,23 +1,10 @@
-import { secrets, setSecret } from './secrets';
+import * as aws from '@pulumi/aws';
+import * as cloudflare from '@pulumi/cloudflare';
+import { isProduction, STAGE_NAME } from '@pandoks.com/infra/stack';
 
-export const isProduction = $app.stage === 'production';
-export const isSharedDev = $app.stage === 'dev';
+export const domain = isProduction ? 'pandoks.com' : `${STAGE_NAME}.pandoks.com`;
 
-export const domain = isProduction
-  ? 'pandoks.com'
-  : isSharedDev
-    ? 'preview.pandoks.com'
-    : 'dev.pandoks.com';
-
-export const EXAMPLE_DOMAIN = isSharedDev ? '*.pandoks.com' : 'example.pandoks.com';
-
-export const STAGE_NAME = isProduction ? 'prod' : isSharedDev ? 'preview' : 'dev';
-
-secrets.Stage.value.apply((stageName) => {
-  if (stageName !== STAGE_NAME) {
-    setSecret(secrets.Stage.name, STAGE_NAME);
-  }
-});
+export const EXAMPLE_DOMAIN = 'example.pandoks.com';
 
 const awsAccountIdentityJson = await aws.getCallerIdentity();
 export const awsAccountId = awsAccountIdentityJson.accountId;

@@ -1,96 +1,80 @@
-import { execSync } from 'node:child_process';
+import * as pulumi from '@pulumi/pulumi';
+
+const config = new pulumi.Config();
 
 export const secrets = {
-  Stage: new sst.Secret('StageName', 'dev'), // Automatically set during deploy
   notion: {
-    ApiKey: new sst.Secret('NotionApiKey'),
-    WebhookVerificationToken: new sst.Secret('NotionWebhookVerificationToken')
-  },
-  aws: {
-    Region: new sst.Secret('AwsRegion', 'us-west-1')
+    ApiKey: config.requireSecret('NotionApiKey'),
+    WebhookVerificationToken: config.requireSecret('NotionWebhookVerificationToken')
   },
   cloudflare: {
-    ApiKey: new sst.Secret('CloudflareApiKey'),
-    BackupAccessKey: new sst.Secret('CloudflareBackupAccessKey'),
-    BackupSecretKey: new sst.Secret('CloudflareBackupSecretKey')
+    ApiKey: config.requireSecret('CloudflareApiKey'),
+    BackupAccessKey: config.requireSecret('CloudflareBackupAccessKey'),
+    BackupSecretKey: config.requireSecret('CloudflareBackupSecretKey')
   },
   github: {
-    PersonalAccessToken: new sst.Secret('GithubPersonalAccessToken'),
-    PackageManagementToken: new sst.Secret('GithubPackageManagementToken')
+    PersonalAccessToken: config.requireSecret('GithubPersonalAccessToken'),
+    PackageManagementToken: config.requireSecret('GithubPackageManagementToken')
   },
   personal: {
-    KwokPhoneNumber: new sst.Secret('KwokPhoneNumber'),
-    MichellePhoneNumber: new sst.Secret('MichellePhoneNumber')
+    KwokPhoneNumber: config.requireSecret('KwokPhoneNumber'),
+    MichellePhoneNumber: config.requireSecret('MichellePhoneNumber')
   },
   twilio: {
-    PhoneNumber: new sst.Secret('TwilioPhoneNumber'),
-    AccountSid: new sst.Secret('TwilioAccountSid'),
-    AuthToken: new sst.Secret('TwilioAuthToken'),
-    NotionMessagingServiceSid: new sst.Secret('TwilioNotionMessagingServiceSid')
+    PhoneNumber: config.requireSecret('TwilioPhoneNumber'),
+    AccountSid: config.requireSecret('TwilioAccountSid'),
+    AuthToken: config.requireSecret('TwilioAuthToken'),
+    NotionMessagingServiceSid: config.requireSecret('TwilioNotionMessagingServiceSid')
   },
   oxylabs: {
     residential: {
-      Username: new sst.Secret('OxylabsResidentialUsername'),
-      Password: new sst.Secret('OxylabsResidentialPassword')
+      Username: config.requireSecret('OxylabsResidentialUsername'),
+      Password: config.requireSecret('OxylabsResidentialPassword')
     },
     webUnblocker: {
-      Username: new sst.Secret('OxylabsWebUnblockerUsername'),
-      Password: new sst.Secret('OxylabsWebUnblockerPassword')
+      Username: config.requireSecret('OxylabsWebUnblockerUsername'),
+      Password: config.requireSecret('OxylabsWebUnblockerPassword')
     }
   },
   hetzner: {
-    ApiKey: new sst.Secret('HetznerApiKey'),
-    K3sToken: new sst.Secret('HetznerK3sToken')
+    ApiKey: config.requireSecret('HetznerApiKey'),
+    K3sToken: config.requireSecret('HetznerK3sToken')
   },
   ovh: {
-    ApplicationSecret: new sst.Secret('OvhApplicationSecret'),
-    ConsumerKey: new sst.Secret('OvhConsumerKey')
+    ApplicationSecret: config.requireSecret('OvhApplicationSecret'),
+    ConsumerKey: config.requireSecret('OvhConsumerKey')
   },
   tailscale: {
-    OauthClientId: new sst.Secret('TailscaleOauthClientId'),
-    OauthClientSecret: new sst.Secret('TailscaleOauthClientSecret')
+    OauthClientId: config.requireSecret('TailscaleOauthClientId'),
+    OauthClientSecret: config.requireSecret('TailscaleOauthClientSecret')
   },
   k8s: {
-    tailscale: {
-      OauthClientId: new sst.Secret('KubernetesTailscaleOauthClientId', 'Placeholder'), // Automatically set during deploy
-      OauthClientSecret: new sst.Secret('KubernetesTailscaleOauthClientSecret', 'Placeholder') // Automatically set during deploy
-    },
-    argocd: {
-      AccessKeyId: new sst.Secret('KubernetesArgocdAccessKeyId', 'Placeholder'), // Automatically set during deploy
-      SecretAccessKey: new sst.Secret('KubernetesArgocdSecretAccessKey', 'Placeholder') // Automatically set during deploy
-    },
     grafana: {
-      AdminPassword: new sst.Secret('KubernetesGrafanaAdminPassword', 'password')
+      AdminPassword: config.requireSecret('KubernetesGrafanaAdminPassword')
     },
-    HetznerOriginTlsKey: new sst.Secret('HetznerOriginTlsKey', 'No Origin Tls Key Set'), // Automatically set during deploy
-    HetznerOriginTlsCrt: new sst.Secret('HetznerOriginTlsCrt', 'No Origin Tls Cert Set'), // Automatically set during deploy
+    // NOTE: the key behind the CSR in infra/vps, generated once with vps.openssl.conf.
+    HetznerOriginTlsKey: config.requireSecret('HetznerOriginTlsKey'),
     main: {
       // namespace
-      // NOTE: sst Secret names are named '<namespace><db-name><resource><var>' (ie. MainMainPostgresSuperuserPassword)
+      // NOTE: names are <namespace><db-name><resource><var>, like MainMainPostgresSuperuserPassword
       mainPostgres: {
-        SuperuserPassword: new sst.Secret('MainMainPostgresSuperuserPassword'),
-        AdminPassword: new sst.Secret('MainMainPostgresAdminPassword'),
-        ClientPassword: new sst.Secret('MainMainPostgresClientPassword'),
-        ReplicationPassword: new sst.Secret('MainMainPostgresReplicationPassword'),
-        PatroniPassword: new sst.Secret('MainMainPostgresPatroniPassword'),
-        PgdogAdminPassword: new sst.Secret('MainMainPostgresPgdogAdminPassword')
+        SuperuserPassword: config.requireSecret('MainMainPostgresSuperuserPassword'),
+        AdminPassword: config.requireSecret('MainMainPostgresAdminPassword'),
+        ClientPassword: config.requireSecret('MainMainPostgresClientPassword'),
+        ReplicationPassword: config.requireSecret('MainMainPostgresReplicationPassword'),
+        PatroniPassword: config.requireSecret('MainMainPostgresPatroniPassword'),
+        PgdogAdminPassword: config.requireSecret('MainMainPostgresPgdogAdminPassword')
       },
       mainValkey: {
-        AdminPassword: new sst.Secret('MainMainValkeyAdminPassword'),
-        ClientPassword: new sst.Secret('MainMainValkeyClientPassword')
+        AdminPassword: config.requireSecret('MainMainValkeyAdminPassword'),
+        ClientPassword: config.requireSecret('MainMainValkeyClientPassword')
       },
       mainClickhouse: {
-        AdminPassword: new sst.Secret('MainMainClickhouseAdminPassword'),
-        ClientPassword: new sst.Secret('MainMainClickhouseClientPassword')
+        AdminPassword: config.requireSecret('MainMainClickhouseAdminPassword'),
+        ClientPassword: config.requireSecret('MainMainClickhouseClientPassword')
       }
     }
   }
 };
 
-export function setSecret(secretName: $util.Input<string>, secretValue: $util.Input<string>) {
-  $resolve([secretName, secretValue]).apply(([name, value]) => {
-    execSync(`sst secret set ${name} --stage ${$app.stage} ${value}`, {
-      stdio: 'inherit'
-    });
-  });
-}
+export const outputs = { NotionApiKey: secrets.notion.ApiKey };

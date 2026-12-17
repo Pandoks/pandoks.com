@@ -5,7 +5,7 @@ metadata:
   namespace: kube-system
 spec:
   chart: oci://ghcr.io/pandoks/charts/clickhouse
-  version: 0.1.1
+  version: 0.1.2
   targetNamespace: &namespace main
   createNamespace: true
   failurePolicy: abort
@@ -14,7 +14,6 @@ spec:
     name: main
     namespace: *namespace
     credentials.secret: clickhouse-main-creds
-    backup.bucket: ${BackupBucket}
     backup.path: kubernetes/main/clickhouse
     clickhouse.image: ghcr.io/pandoks/clickhouse
     keeper.image: ghcr.io/pandoks/clickhouse-keeper

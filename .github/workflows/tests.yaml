@@ -4,55 +4,16 @@ permissions:
   contents: read
 
 on:
-  pull_request:
-    branches:
-      - main
-  push:
-    branches:
-      - main
-
-concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_call:
+    inputs:
+      jobs:
+        description: JSON list of the unit test jobs to run, like ["web","valkey-reconciler"].
+        type: string
+        required: true
 
 jobs:
-  detect-changes:
-    runs-on: ubuntu-latest
-    outputs:
-      web: ${{ steps.filter.outputs.web }}
-      desktop: ${{ steps.filter.outputs.desktop }}
-      svelte: ${{ steps.filter.outputs.svelte }}
-      prettier: ${{ steps.filter.outputs.prettier }}
-      valkey-reconciler: ${{ steps.filter.outputs.valkey-reconciler }}
-      release: ${{ steps.filter.outputs.release }}
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - id: filter
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        with:
-          filters: |
-            web:
-              - 'apps/web/**'
-              - 'packages/svelte/**'
-            desktop:
-              - 'apps/desktop-template/**'
-              - 'packages/svelte/**'
-            svelte:
-              - 'packages/svelte/**'
-            prettier:
-              - 'packages/prettier/**'
-            release:
-              - 'scripts/ci/**'
-              - 'k3s/components/images/**'
-              - '.github/workflows/build-and-publish.yaml'
-            valkey-reconciler:
-              - 'packages/valkey/reconciler/**'
-
   test-web:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.web == 'true'
+    if: contains(fromJSON(inputs.jobs), 'web')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,9 +26,8 @@ jobs:
       - name: Run web tests
         run: pnpm --filter @pandoks.com/web test
 
-  test-desktop:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.desktop == 'true'
+  test-desktop-template:
+    if: contains(fromJSON(inputs.jobs), 'desktop-template')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,14 +35,83 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
 
       - name: Install Playwright browsers
-        run: pnpm --filter @pandoks.com/desktop-template exec playwright install --with-deps chromium
+        run: pnpm --filter @pandoks.com/desktop exec playwright install --with-deps chromium
 
-      - name: Run desktop tests
-        run: xvfb-run -a pnpm --filter @pandoks.com/desktop-template test
+      - name: Run desktop template tests
+        run: xvfb-run -a pnpm --filter @pandoks.com/desktop test
+
+  test-mobile-template:
+    if: contains(fromJSON(inputs.jobs), 'mobile-template')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-node-pnpm
+
+      # NOTE: offline, so Expo patches still inside Renovate's minimumReleaseAge don't fail every PR
+      - name: Check Expo SDK versions
+        env:
+          EXPO_OFFLINE: '1'
+        run: pnpm --filter @pandoks.com/mobile exec expo install --check
+
+      - name: Run mobile unit tests
+        run: pnpm --filter @pandoks.com/mobile test:unit
+
+  test-mobile-template-android:
+    if: contains(fromJSON(inputs.jobs), 'mobile-template')
+    runs-on: ubuntu-latest
+    env:
+      EXPO_NO_TELEMETRY: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-node-pnpm
+
+      - uses: ./.github/actions/setup-mise
+        with:
+          tools: java
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+
+      - name: Generate Android project
+        run: pnpm --filter @pandoks.com/mobile exec expo prebuild --platform android --no-install
+
+      - name: Compile Android release
+        working-directory: templates/mobile/android
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+
+  test-mobile-template-ios:
+    if: contains(fromJSON(inputs.jobs), 'mobile-template')
+    runs-on: macos-26
+    env:
+      EXPO_NO_TELEMETRY: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-node-pnpm
+
+      - uses: ./.github/actions/setup-mise
+        with:
+          tools: ruby cocoapods
+
+      - name: Generate iOS project
+        run: pnpm --filter @pandoks.com/mobile exec expo prebuild --platform ios --no-install
+
+      - name: Install pods
+        working-directory: templates/mobile/ios
+        run: pod install
+
+      - name: Compile iOS simulator release
+        working-directory: templates/mobile/ios
+        run: >-
+          xcodebuild build -workspace MobileTemplate.xcworkspace -scheme MobileTemplate
+          -configuration Release -destination 'generic/platform=iOS Simulator'
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
 
   test-svelte-pkg:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.svelte == 'true'
+    if: contains(fromJSON(inputs.jobs), 'svelte')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,8 +125,7 @@ jobs:
         run: pnpm --filter @pandoks.com/svelte test
 
   test-prettier-pkg:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.prettier == 'true'
+    if: contains(fromJSON(inputs.jobs), 'prettier')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,8 +136,7 @@ jobs:
         run: pnpm --filter @pandoks.com/prettier test
 
   test-valkey-reconciler:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.valkey-reconciler == 'true'
+    if: contains(fromJSON(inputs.jobs), 'valkey-reconciler')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,27 +153,13 @@ jobs:
         run: pnpm --filter @pandoks.com/valkey test
 
   test-release:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.release == 'true'
+    if: contains(fromJSON(inputs.jobs), 'release')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - uses: ./.github/actions/setup-mise
         with:
-          tools: kustomize yq
-      - run: python3 -B -m unittest discover -s scripts/ci/tests -v
+          tools: python kustomize yq
 
-  tests-pass:
-    needs:
-      - detect-changes
-      - test-web
-      - test-desktop
-      - test-svelte-pkg
-      - test-prettier-pkg
-      - test-valkey-reconciler
-      - test-release
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    steps:
-      - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
+      - run: python3 -B -m unittest discover -s scripts/ci/tests -v

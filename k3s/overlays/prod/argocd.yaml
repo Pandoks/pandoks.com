@@ -1,52 +1,3 @@
-# patches argocd to include a sidecar container plugin to render kustomize with sst
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: argocd-repo-server
-  namespace: argocd
-spec:
-  template:
-    spec:
-      securityContext:
-        runAsUser: 999
-      containers:
-        - name: kustomize-sst-render
-          image: ghcr.io/pandoks/argocd-sst-plugin
-          command: [/var/run/argocd/argocd-cmp-server]
-          securityContext:
-            readOnlyRootFilesystem: true
-          env:
-            - name: HOME
-              value: /tmp
-            - name: AWS_ACCESS_KEY_ID
-              valueFrom:
-                secretKeyRef:
-                  name: sst-credentials
-                  key: AWS_ACCESS_KEY_ID
-            - name: AWS_SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: sst-credentials
-                  key: AWS_SECRET_ACCESS_KEY
-            - name: AWS_REGION
-              valueFrom:
-                secretKeyRef:
-                  name: sst-credentials
-                  key: AWS_REGION
-            - name: CLOUDFLARE_API_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: sst-credentials
-                  key: CLOUDFLARE_API_TOKEN
-          volumeMounts:
-            - name: var-files
-              mountPath: /var/run/argocd
-            - name: plugins
-              mountPath: /home/argocd/cmp-server/plugins
-            - name: cmp-tmp
-              mountPath: /tmp
-
----
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -58,8 +9,6 @@ spec:
     repoURL: https://github.com/Pandoks/pandoks.com
     targetRevision: deploy/production
     path: k3s/overlays/prod
-    plugin:
-      name: kustomize-sst-render-v1.0
   destination:
     server: https://kubernetes.default.svc
   syncPolicy:
@@ -92,4 +41,31 @@ subjects:
 roleRef:
   kind: ClusterRole
   name: argocd-application-annotator
+  apiGroup: rbac.authorization.k8s.io
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: external-secrets-aws-writer
+  namespace: external-secrets
+rules:
+  - apiGroups: ['']
+    resources: ['secrets']
+    resourceNames: ['external-secrets-aws']
+    verbs: ['patch']
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: external-secrets-aws-writer
+  namespace: external-secrets
+subjects:
+  - kind: Group
+    name: external-secrets-aws-writer
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: external-secrets-aws-writer
   apiGroup: rbac.authorization.k8s.io

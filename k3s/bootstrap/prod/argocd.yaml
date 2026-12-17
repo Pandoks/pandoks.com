@@ -17,6 +17,7 @@ spec:
   valuesContent: |-
     configs:
       cm:
+        kustomize.buildOptions: --load-restrictor LoadRestrictionsNone
         timeout.reconciliation: 180s
         # NOTE: helm-controller sets Failed only after 1000 Job retries, so this rarely fires.
         resource.customizations.health.helm.cattle.io_HelmChart: |
@@ -36,10 +37,5 @@ spec:
         type: ClusterIP
         annotations:
           tailscale.com/expose: 'true'
-          tailscale.com/hostname: ${StageName}-argocd
-          tailscale.com/tags: tag:k8s,tag:${StageName}
-
-    repoServer:
-      volumes:
-        - name: cmp-tmp
-          emptyDir: {}
+          tailscale.com/hostname: prod-argocd
+          tailscale.com/tags: tag:k8s,tag:prod

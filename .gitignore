@@ -12,10 +12,15 @@ build
 Thumbs.db
 *.pem
 
+# Pulumi restores personal stacks' settings from state; shared ones are committed
+Pulumi.*.yaml
+!Pulumi.production.yaml
+!Pulumi.dev.yaml
+
 # Env
 .env
 .env.*
-!.env.example
+mise.local.toml
 
 # Vite
 vite.config.js.timestamp-*
@@ -27,9 +32,6 @@ test-results
 playwright*/
 __pycache__/
 
-# sst
-.sst
-
 # Only pnpm
 package-lock.json
 yarn.lock
@@ -39,6 +41,8 @@ yarn.lock
 dist/
 web-build/
 expo-env.d.ts
+templates/mobile/ios/
+templates/mobile/android/
 
 # Native
 .kotlin/
@@ -65,5 +69,4 @@ apps/web/static/blog-images
 *.tgz
 
 # Local development
-/data
 /k3dconfig.yaml

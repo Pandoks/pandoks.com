@@ -1,7 +1,8 @@
 # Cluster CLI
 
 This directory contains the shell-based CLI used for managing local k3d clusters, shared
-dependencies, and Kubernetes resources. The cluster scripts use POSIX `sh`.
+dependencies, and Kubernetes resources during development. All commands are POSIX-compliant `sh`
+scripts—no Bash-specific features are required.
 
 ## Entry Point
 
@@ -40,56 +41,41 @@ detailed options. Package scripts in `package.json` are wired directly to
 `deploy` applies environment-specific kustomize paths to the cluster:
 
 ```sh
-./scripts/cluster/main.sh deploy <local|dev|prod> [--bootstrap] [--stage <STAGE>] [--dry-run] [--kubeconfig <PATH>] [--quiet]
+./scripts/cluster/main.sh deploy <local|dev|prod> [--bootstrap] [--dry-run] [--kubeconfig <PATH>] [--quiet]
 ```
 
-Deploy uses `k3s/overlays/<env>` by default. On a fresh cluster, run `--bootstrap` first, then
-deploy without it. Overlays include bootstrap resources but skip bootstrap waits.
+Without `--bootstrap`, deploys the **overlay** at `k3s/overlays/<env>`. With `--bootstrap`, deploys
+the **bootstrap layer** at `k3s/bootstrap/<env>` instead (helm charts, CRDs, base resources). The
+two are separate kustomize paths — to deploy a fresh cluster end-to-end, run
+`deploy <env> --bootstrap` first, then `deploy <env>` again without the flag.
 
-| Environment | Description                                                      |
-| ----------- | ---------------------------------------------------------------- |
-| `local`     | Local images/charts; SST's default stage.                        |
-| `dev`       | Dev cluster; declared image pins; SST's default stage.           |
-| `prod`      | Production cluster; declared image pins; SST stage `production`. |
+| Environment | Description                                                                            |
+| ----------- | -------------------------------------------------------------------------------------- |
+| `local`     | Local k3d cluster with images (`:latest`) and charts from `local-registry:5000`.       |
+| `dev`       | Dev cloud cluster with pinned GHCR images (`k3s/components/images`) and charts.        |
+| `prod`      | Production cloud cluster with pinned GHCR images (`k3s/components/images`) and charts. |
 
-| Option         | Description                                            |
-| -------------- | ------------------------------------------------------ |
-| `--bootstrap`  | Apply bootstrap resources; wait for CRDs and rollouts. |
-| `--stage`      | Override the SST stage; prod always uses `production`. |
-| `--dry-run`    | Render YAML; skip confirmation, apply, and waits.      |
-| `--kubeconfig` | Kubeconfig file for kubectl.                           |
-| `--quiet`/`-q` | Hide info logs and the dry-run heading.                |
+| Option         | Description                                                                  |
+| -------------- | ---------------------------------------------------------------------------- |
+| `--bootstrap`  | Apply `k3s/bootstrap/<env>` (helm charts + CRD providers) and wait for CRDs. |
+| `--dry-run`    | Render manifests with Kustomize without applying.                            |
+| `--kubeconfig` | Kubeconfig file for kubectl operations.                                      |
+| `--quiet`/`-q` | Suppress status messages; with `--dry-run`, output only YAML.                |
 
-Options can be combined. The selected kubeconfig/context chooses the actual cluster; manual deploys
-ask for confirmation. `--dry-run --quiet` prints only YAML.
+You will be prompted to confirm the destination kubectl context before anything is applied (unless
+using `--dry-run`).
 
-Renders need SST and standalone Kustomize; pinned remote resources need network access. Images are
-declared in Kustomize; deploy does not build images or query registries. Bootstrap failures stop the
-command. Dev/prod also wait for upgrade CRDs, and prod for Argo CD.
-
-CI builds images/charts and publishes `deploy/production` from successful `main` builds; Argo uses
-this CLI to render it. Manual commands handle bootstrap and recovery; see
-[the remote workflow](../../k3s/README.md).
-
-### Template Variables
-
-The `deploy` command renders templates with these substitutions before applying:
-
-| Variable                | Description                          |
-| ----------------------- | ------------------------------------ |
-| `${<SST Resource>}`     | Exported SST value by resource name. |
-| `${<Secret> \| quote}`  | Quote a secret value.                |
-| `${<Secret> \| base64}` | Base64 encode a secret value.        |
-
-SST exports `value`, falling back to `name`; resources with neither are omitted. Rendering fails if
-a referenced SST value is missing or empty.
+`deploy` renders manifests directly with `kustomize build --load-restrictor LoadRestrictionsNone`
+and applies them with server-side apply — there is no script templating, and it reads no Pulumi
+stack or AWS since External Secrets Operator syncs every secret
+([k3s/README.md](../../k3s/README.md#secrets)). Dev and prod pull digest pins from
+`k3s/components/images/kustomization.yaml` (via `k3s/overlays/shared`), while `k3s/overlays/local`
+overrides images to `local-registry:5000/<image>:latest` and app `local-patch.yaml` files switch
+charts to `oci://local-registry:5000/charts/<chart>`.
 
 ## Examples
 
 ### Local k3d Cluster
-
-Replace `your-stage` with your personal SST stage (for example, `pandoks`); `local` and `dev` select
-the deployment environment, not the SST stage.
 
 ```sh
 # Start dependencies and create the k3d cluster
@@ -100,38 +86,45 @@ the deployment environment, not the SST stage.
 pnpm local:build && pnpm local:push
 
 # Deploy in two steps: bootstrap (helm charts + CRDs), then overlay
-./scripts/cluster/main.sh deploy local --stage your-stage --bootstrap
-./scripts/cluster/main.sh deploy local --stage your-stage
+./scripts/cluster/main.sh deploy local --bootstrap
+./scripts/cluster/main.sh deploy local
 
-# Tear down everything
+# Tear down everything, local S3 data included
 ./scripts/cluster/main.sh k3d down
-./scripts/cluster/main.sh k3d deps down
+./scripts/cluster/main.sh k3d deps destroy
 ```
 
-### Remote Cluster (Hetzner via Tailscale)
-
-Provision SST stage `dev` locally (`pnpm sst deploy --stage dev`) or `production` (Deploy
-Infrastructure, automatic from `main`). Production bootstraps from a checkout of
-`deploy/production`. Shared dev uses the `preview` resource prefix and Tailscale hostname
-`preview-cluster`, preserving personal SST stages' existing names.
+### Cloud Cluster (Hetzner via Tailscale)
 
 ```sh
-# Switch to the shared dev cluster context in your tailnet (prod-cluster for production)
-tailscale configure kubeconfig preview-cluster
+# Check out the latest deploy/production release before bootstrapping (dev deploys from main)
+git fetch origin deploy/production
+git switch --detach origin/deploy/production
 
-# Two-step deploy on a fresh dev cluster (use prod for production)
-./scripts/cluster/main.sh deploy dev --stage dev --bootstrap
-./scripts/cluster/main.sh deploy dev --stage dev
+# Switch to the prod cluster context in your tailnet
+tailscale configure kubeconfig prod-cluster
+
+# Two-step deploy on a fresh cluster
+./scripts/cluster/main.sh deploy prod --bootstrap
+./scripts/cluster/main.sh deploy prod
+
+# Re-apply just the overlay (no bootstrap) on subsequent deploys
+./scripts/cluster/main.sh deploy prod
 ```
 
-### Render Without Applying
+For dev, stay on `main`, connect to `dev-cluster`, and use `deploy dev` in both steps, keeping
+`--bootstrap` on the first.
+
+The first prod overlay deploy creates the `prod-cluster` ArgoCD Application, which then keeps prod
+in sync with `k3s/overlays/prod` on `deploy/production` (`pipeline.yaml` publishes each `main`
+release to `deploy/production`, triggers a hard refresh, and waits for prod to be Synced and
+Healthy).
+
+### Preview Without Applying
 
 ```sh
 ./scripts/cluster/main.sh deploy prod --dry-run
 ./scripts/cluster/main.sh deploy prod --bootstrap --dry-run
-
-# Save YAML-only stdout; errors go to stderr
-./scripts/cluster/main.sh deploy prod --dry-run --quiet > rendered.yaml
 ```
 
 ---

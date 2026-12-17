@@ -1,0 +1,35 @@
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: main-postgres-main-cluster
+  namespace: kube-system
+spec:
+  chart: oci://local-registry:5000/charts/postgres
+  plainHTTP: true
+
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: main-valkey-main-cluster
+  namespace: kube-system
+spec:
+  chart: oci://local-registry:5000/charts/valkey
+  plainHTTP: true
+  set:
+    hooks.restartPolicy: Never
+    hooks.backoffLimit: 0
+    hooks.ttlSecondsAfterFinished: 86400 # 24 hours
+    hooks.hookDeletePolicy: before-hook-creation
+
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: main-clickhouse-main-cluster
+  namespace: kube-system
+spec:
+  chart: oci://local-registry:5000/charts/clickhouse
+  plainHTTP: true
+  set:
+    backup.bucket: dev-backups

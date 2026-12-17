@@ -1,4 +1,3 @@
-# HelmChart image values passed through to the chart.
 images:
   - group: helm.cattle.io
     kind: HelmChart

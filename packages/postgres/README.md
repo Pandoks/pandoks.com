@@ -88,7 +88,7 @@ graph TB
 - **Automated schedules** - full, differential, and incremental backups
 - **Point-in-time recovery** - restore to any moment
 - **Encryption** - AES-256-CBC for all backups
-- **S3-compatible storage** - works with AWS S3, MinIO, LocalStack
+- **S3-compatible storage** - works with AWS S3, MinIO, S3Mock
 - **Restore on bootstrap** - a new shard whose stanza already has a full backup restores it instead
   of starting empty
 
@@ -129,44 +129,69 @@ The chart expects these to already be in the cluster (all provided by [k3s](/k3s
 ### 1. Create Secrets
 
 The database secret is also mounted by PgDog, so it needs a `users.toml` key. Declare the `myapp`
-Namespace in the app's `namespaces.yaml` and add both secrets to its `credentials.yaml`, each listed
-in the app's `kustomization.yaml` (see [apps/example/kube](/apps/example/kube)). The `${...}` values
-are SST secrets defined in [infra/secrets.ts](/infra/secrets.ts).
+Namespace in the app's `namespaces.yaml` and add both ExternalSecrets to its `credentials.yaml`,
+each listed in the app's `kustomization.yaml` (see [apps/example/kube](/apps/example/kube)). Each
+`remoteRef.key` needs a `createClusterSecret` in [infra/kubernetes.ts](/infra/kubernetes.ts) and a
+placeholder in [k3s/overlays/local/cluster-secrets.yaml](/k3s/overlays/local/cluster-secrets.yaml).
 
 ```yaml
-apiVersion: v1
-kind: Secret
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
 metadata:
   name: postgres-myapp-creds
   namespace: myapp
-type: Opaque
-stringData:
-  SUPERUSER_PASSWORD: ${MyappMyappPostgresSuperuserPassword | quote}
-  ADMIN_PASSWORD: ${MyappMyappPostgresAdminPassword | quote}
-  CLIENT_PASSWORD: ${MyappMyappPostgresClientPassword | quote}
-  REPLICATION_PASSWORD: ${MyappMyappPostgresReplicationPassword | quote}
-  PATRONI_PASSWORD: ${MyappMyappPostgresPatroniPassword | quote}
-  users.toml: |
-    [[users]]
-    name = "admin"
-    database = "myapp"
-    password = "${MyappMyappPostgresAdminPassword}"
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: cluster-secrets
+  target:
+    template:
+      mergePolicy: Merge
+      data:
+        users.toml: |
+          [[users]]
+          name = "admin"
+          database = "myapp"
+          password = "{{ .ADMIN_PASSWORD }}"
 
-    [[users]]
-    name = "client"
-    database = "myapp"
-    password = "${MyappMyappPostgresClientPassword}"
+          [[users]]
+          name = "client"
+          database = "myapp"
+          password = "{{ .CLIENT_PASSWORD }}"
+  data:
+    - secretKey: SUPERUSER_PASSWORD
+      remoteRef:
+        key: MyappMyappPostgresSuperuserPassword
+    - secretKey: ADMIN_PASSWORD
+      remoteRef:
+        key: MyappMyappPostgresAdminPassword
+    - secretKey: CLIENT_PASSWORD
+      remoteRef:
+        key: MyappMyappPostgresClientPassword
+    - secretKey: REPLICATION_PASSWORD
+      remoteRef:
+        key: MyappMyappPostgresReplicationPassword
+    - secretKey: PATRONI_PASSWORD
+      remoteRef:
+        key: MyappMyappPostgresPatroniPassword
 
 ---
-apiVersion: v1
-kind: Secret
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
 metadata:
   name: backup-bucket-creds
   namespace: myapp
-type: Opaque
-stringData:
-  S3_ACCESS_KEY: ${CloudflareBackupAccessKey | quote}
-  S3_SECRET_KEY: ${CloudflareBackupSecretKey | quote}
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: cluster-secrets
+  data:
+    - secretKey: S3_ACCESS_KEY
+      remoteRef:
+        key: CloudflareBackupAccessKey
+    - secretKey: S3_SECRET_KEY
+      remoteRef:
+        key: CloudflareBackupSecretKey
 ```
 
 ### 2. Deploy with HelmChart
@@ -180,7 +205,7 @@ metadata:
   namespace: kube-system
 spec:
   chart: oci://ghcr.io/pandoks/charts/postgres
-  version: 0.1.2
+  version: 0.1.5
   targetNamespace: &namespace myapp
   createNamespace: true
   failurePolicy: abort
@@ -189,7 +214,7 @@ spec:
     db: myapp
     namespace: *namespace
     credentials.secret: postgres-myapp-creds
-    backup.path: kubernetes/myapp/postgres
+    backup.path: /kubernetes/myapp/postgres
     backup.image: ghcr.io/pandoks/pgbackrest
     patroni.image: ghcr.io/pandoks/patroni
     patroni.shards: 1
@@ -197,17 +222,23 @@ spec:
 ```
 
 Add the file to `apps/myapp/kube/kustomization.yaml` and `apps/myapp/kube` to
-[k3s/base/apps/kustomization.yaml](/k3s/base/apps/kustomization.yaml). See
-[apps/example/kube/postgres.yaml](/apps/example/kube/postgres.yaml) for a full example.
+[k3s/base/apps/kustomization.yaml](/k3s/base/apps/kustomization.yaml). `k3s/overlays/shared` pins
+the bare image names by digest via `k3s/components/images` (mapped in `k3s/base/image-fields.yaml`),
+while `k3s/overlays/local` rewrites them to `local-registry:5000/<image>:latest`. For local k3d,
+patch `chart: oci://local-registry:5000/charts/postgres` and `plainHTTP: true` in
+`apps/myapp/kube/local-patch.yaml` and add it to
+[k3s/overlays/local/kustomization.yaml](/k3s/overlays/local/kustomization.yaml). See
+[apps/example/kube/postgres.yaml](/apps/example/kube/postgres.yaml) and
+[apps/example/kube/local-patch.yaml](/apps/example/kube/local-patch.yaml) for a full example.
 
 To pin Patroni to the dedicated database nodes (label and taint `role=db`), patch the HelmChart in
-the cloud overlay, since local k3d has no such nodes. Put the patch in the app's
-`cluster-patch.yaml` and add it to the `patches` in
-[k3s/overlays/cluster/kustomization.yaml](/k3s/overlays/cluster/kustomization.yaml), which `dev` and
+the shared overlay, since local k3d has no such nodes. Put the patch in the app's
+`shared-patch.yaml` and add it to the `patches` in
+[k3s/overlays/shared/kustomization.yaml](/k3s/overlays/shared/kustomization.yaml), which `dev` and
 `prod` share:
 
 ```yaml
-# apps/myapp/kube/cluster-patch.yaml
+# apps/myapp/kube/shared-patch.yaml
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -454,10 +485,9 @@ spec:
     patroni.shards: 4 # Was 3, now 4
 ```
 
-For `local` or `dev`, redeploy with `pnpm cluster deploy <env> --stage your-stage`. Replace `<env>`
-with `local` or `dev` and `your-stage` with your personal SST stage (for example, `pandoks`). Prod
-syncs from `main` through ArgoCD. This creates the new shard (`myapp-shard-3`) with its own
-StatefulSet, services, certificates, and backup cronjobs.
+For `local` or `dev`, redeploy with `pnpm cluster deploy <env>` (replace `<env>` with `local` or
+`dev`). Prod syncs from `deploy/production` through ArgoCD. This creates the new shard
+(`myapp-shard-3`) with its own StatefulSet, services, certificates, and backup cronjobs.
 
 **Step 2: Verify New Shard**
 
@@ -669,7 +699,7 @@ after changing them:
 | `backup.credentials.secret`     | S3 credentials secret                              | `backup-bucket-creds`                                       |
 | `backup.credentials.dataKeys.*` | Access/secret keys in that secret                  | `S3_ACCESS_KEY`, `S3_SECRET_KEY`                            |
 | `backup.bucket`                 | S3 bucket                                          | `backups`                                                   |
-| `backup.path`                   | Path in the bucket                                 | `kubernetes/examples/postgres`                              |
+| `backup.path`                   | Path in the bucket                                 | `/kubernetes/examples/postgres`                             |
 | `backup.encryptionKey`          | pgBackRest cipher passphrase                       | `openssl-rand-hex-32` (placeholder, override it)            |
 | `backup.image`                  | pgBackRest image                                   | `ghcr.io/pandoks/pgbackrest:latest`                         |
 | `backup.schedules.full`         | Full backup cron                                   | `0 2 * * 0` (Sunday 2 AM)                                   |
@@ -678,7 +708,7 @@ after changing them:
 | `backup.retention.full`         | Full backups to keep                               | `4`                                                         |
 | `backup.retention.diff`         | Diff backups to keep                               | `2`                                                         |
 | `s3.region`                     | S3 region                                          | `us-west-1`                                                 |
-| `s3.host`                       | S3 endpoint                                        | `host.k3d.internal:4566` (LocalStack from `docker-compose`) |
+| `s3.host`                       | S3 endpoint                                        | `host.k3d.internal:9191` (S3Mock HTTPS from docker-compose) |
 | `s3.tls`                        | Verify S3 TLS (`y`/`n`)                            | `n`                                                         |
 | `s3.uriStyle`                   | S3 URI style                                       | `path`                                                      |
 | `patroni.shards`                | Number of shards                                   | `1`                                                         |

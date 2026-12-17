@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Plugin } from 'vite';
-import { BLOG_DIR, hasPosts } from '../globals';
+import { BLOG_DIR, hasPosts } from '../globals.ts';
 
 const ROOT = process.cwd();
 const TEMP_DIR = join(ROOT, '.temp');
