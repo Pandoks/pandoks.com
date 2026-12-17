@@ -41,7 +41,6 @@ fi
 ESCAPED_ADMIN_PASSWORD=$(printf '%s' "${primary_admin_password}" | sed 's/[\\"]/\\&/g') \
   envsubst "$(printf '$%s ' POD_NAME HEADLESS_SERVICE NAMESPACE ESCAPED_ADMIN_PASSWORD)" \
   < /tmp/conf_templates/valkey.conf > /etc/valkey/valkey.conf
-# NOTE: users.acl's >${ADMIN_PASSWORD} then also takes the last-applied password
 ADMIN_PASSWORD="${acl_admin_passwords}" \
   envsubst "$(printf '$%s ' ADMIN_PASSWORD CLIENT_PASSWORD METRICS_PASSWORD)" \
   < /tmp/conf_templates/users.acl > /etc/valkey/users.acl
@@ -76,7 +75,6 @@ else
   # NOTE: rdb-del-sync-files deletes the dump.rdb a replica's full sync leaves on the PVC, which a restart would load as stale data
   cat >> /etc/valkey/valkey.conf << EOF
 
-# disabled default rdb settings
 save ""
 rdb-del-sync-files yes
 EOF

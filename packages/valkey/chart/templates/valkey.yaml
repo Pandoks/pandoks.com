@@ -233,8 +233,7 @@ spec:
               port: 6379
             initialDelaySeconds: 20
             periodSeconds: 10
-          # NOTE: replicas turn ready only once synced, so a rollout waits for each restarted replica before the next pod.
-          # The secret can change before apply-config applies it, so fall back to the admin password it last applied
+          # NOTE: the Secret can change before apply-config rotates the password on the nodes.
           readinessProbe:
             exec:
               command:

@@ -71,9 +71,7 @@ func LoadConfig() (ConfigEnv, error) {
 	if usersACLTemplate == "" {
 		return ConfigEnv{}, fmt.Errorf("USERS_ACL environment variable is not set")
 	}
-	// NOTE: expanded like entrypoint.sh's envsubst. An empty ${CLIENT_PASSWORD} would turn ">${CLIENT_PASSWORD}" into
-	// a valid empty password, a space or newline would split its line after the lines before it already applied, and
-	// a restarted pod's aclfile load trims a leading or trailing tab or CR that ACL SETUSER keeps
+	// Valkey accepts an empty password, and whitespace can split ACL rules.
 	var unsetVariables, unsplittableVariables []string
 	usersACL := os.Expand(usersACLTemplate, func(name string) string {
 		value := os.Getenv(name)

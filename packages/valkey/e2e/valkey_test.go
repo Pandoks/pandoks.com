@@ -24,11 +24,9 @@ const (
 	clientPassword       = "client-test-password"
 	newAdminPassword     = "admin-test-password-2"
 	keyCount             = 1000
-	// NOTE: the parameters default
-	clusterNodeTimeout = 5 * time.Second
+	clusterNodeTimeout   = 5 * time.Second
 )
 
-// imageValues sets the images the suite's flags give, and otherwise leaves the chart's defaults.
 func imageValues() map[string]string {
 	chartValues := map[string]string{}
 	if valkeyImage != "" {
@@ -68,7 +66,6 @@ func installValkey(masterCount, replicasPerMaster int) string {
 	return installChart(valkeyChartDirectory, masterCount, replicasPerMaster, imageValues())
 }
 
-// installValkeyWithKeys installs the chart and waits for a healthy cluster holding every key, synced to every replica.
 func installValkeyWithKeys(masterCount, replicasPerMaster int) string {
 	GinkgoHelper()
 	namespace := installValkey(masterCount, replicasPerMaster)
@@ -115,7 +112,6 @@ func expectConfigOnEveryPod(namespace, parameter, value string) {
 	}
 }
 
-// clusterNode is a line of CLUSTER NODES.
 type clusterNode struct {
 	id, podName, masterID string
 	flags, slots          []string
@@ -170,7 +166,6 @@ func nodeByID(nodes []clusterNode, nodeID string) (clusterNode, bool) {
 	return clusterNode{}, false
 }
 
-// shardOfKey returns the pods of the master serving key and of its first replica.
 func shardOfKey(namespace, key string) (masterPodName, replicaPodName string) {
 	GinkgoHelper()
 	slotOutput, err := valkeyCli(namespace, "valkey-vk-0", "", "cluster", "keyslot", key)
@@ -195,9 +190,6 @@ func shardOfKey(namespace, key string) (masterPodName, replicaPodName string) {
 
 var clusterCheckMasterLine = regexp.MustCompile(`(?m)^\S+ \(\w+\.\.\.\) -> (\d+) keys \| (\d+) slots`)
 
-// expectHealthyCluster checks every pod of the StatefulSet is in the cluster, with cluster_state:ok, no failed,
-// handshake or open-slot entries in any node's view, and replicasPerMaster replicas for each of masterCount masters
-// that spread every slot.
 func expectHealthyCluster(g Gomega, namespace string, masterCount, replicasPerMaster int) {
 	podCount := masterCount * (1 + replicasPerMaster)
 	statefulSetReplicas, err := e2e.Run("", "kubectl", "-n", namespace, "get", "statefulset", "valkey-vk", "-o", "jsonpath={.spec.replicas}")
@@ -256,7 +248,6 @@ func dbsize(g Gomega, namespace, podName string) int {
 	return podKeyCount
 }
 
-// expectReplicasSynced checks every replica's link to its master is up and it holds as many keys as its master.
 func expectReplicasSynced(g Gomega, namespace string) {
 	nodes, err := clusterNodes(namespace, "valkey-vk-0")
 	g.Expect(err).NotTo(HaveOccurred())
@@ -297,7 +288,6 @@ func expectKeysReadable(g Gomega, namespace, podName string) {
 	g.Expect(returnedValues).To(Equal(expectedValues.String()), "not every key:N returned N")
 }
 
-// expectScaledCluster checks the cluster reached its new shape with every key, synced to every replica.
 func expectScaledCluster(namespace string, masterCount, replicasPerMaster int) {
 	GinkgoHelper()
 	waitForHealthyCluster(namespace, masterCount, replicasPerMaster)
@@ -305,8 +295,6 @@ func expectScaledCluster(namespace string, masterCount, replicasPerMaster int) {
 	Eventually(expectReplicasSynced).WithArguments(namespace).Should(Succeed())
 }
 
-// writeUntilStopped sets key through the cluster client in clientPodName, recording when each SET was acknowledged,
-// until stop closes, then sends the acknowledgements and the time it stopped.
 func writeUntilStopped(namespace, clientPodName, key string, stop <-chan struct{}, acknowledged chan<- []time.Time) {
 	defer GinkgoRecover()
 	var acknowledgedAt []time.Time
@@ -334,8 +322,6 @@ func longestGap(times []time.Time) time.Duration {
 	return gap
 }
 
-// measureWriteOutage keeps writing a key that master serves from a pod outside its shard while disrupt runs and
-// the cluster heals, and returns the longest time between acknowledged writes.
 func measureWriteOutage(namespace string, masterCount, replicasPerMaster int, key string, disrupt func(masterPodName, replicaPodName string)) time.Duration {
 	GinkgoHelper()
 	masterPodName, replicaPodName := shardOfKey(namespace, key)
@@ -358,8 +344,7 @@ func measureWriteOutage(namespace string, masterCount, replicasPerMaster int, ke
 	return writeOutage
 }
 
-// signalValkeyServer signals the pod's valkey-server from its k3d node, since in the pod's PID namespace it's PID 1,
-// which ignores SIGSTOP.
+// Signal from the node because PID 1 ignores SIGSTOP.
 func signalValkeyServer(namespace, podName, signal string) {
 	GinkgoHelper()
 	nodeName := e2e.MustRun("", "kubectl", "-n", namespace, "get", "pod", podName, "-o", "jsonpath={.spec.nodeName}")
@@ -379,7 +364,6 @@ func metricsPassword(namespace string) string {
 	return string(password)
 }
 
-// getThroughPodProxy GETs path from the pod's port through the API server.
 func getThroughPodProxy(namespace, podName, port, path string) (string, error) {
 	return e2e.Run("", "kubectl", "get", "--raw", fmt.Sprintf("/api/v1/namespaces/%s/pods/%s:%s/proxy%s", namespace, podName, port, path))
 }
@@ -726,7 +710,6 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 
 		BeforeAll(func() {
 			previousChartDirectory := GinkgoT().TempDir()
-			// NOTE: the last chart before the hooks this one adds for apply-config, which a 0.1.5 release has to get on its first upgrade
 			e2e.MustRun("", "helm", "pull", "oci://ghcr.io/pandoks/charts/valkey", "--version", "0.1.5", "--untar", "--untardir", previousChartDirectory)
 			previousImages := map[string]string{}
 			if previousValkeyImage != "" {
@@ -826,7 +809,6 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 
 		It("applies parameters to the running nodes without restarting them", func() {
 			originalPodUIDs := podUIDs(namespace)
-			// NOTE: no-failover and the sync delay set up the next specs
 			upgradeValkey(namespace, map[string]string{
 				"parameters.maxmemory":                   "200mb",
 				"parameters.cluster-replica-no-failover": "yes",
@@ -885,7 +867,6 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 			Expect(upgradeOutput + err.Error()).To(ContainSubstring("accepts neither the admin password"))
 			Expect(e2e.MustRun("", "kubectl", "-n", namespace, "get", "secret", "valkey-vk-applied", "-o", "jsonpath={.data}")).To(BeEmpty())
 
-			// NOTE: the recovery the README gives, which the next spec's rotation starts from
 			e2e.MustRun("", "kubectl", "-n", namespace, "patch", "secret", "valkey-vk-applied", "--type=merge",
 				"-p", fmt.Sprintf(`{"stringData":{"adminPassword":%q}}`, adminPassword))
 		})
@@ -894,7 +875,6 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 			upgradeOutput, err := e2e.Run("", "helm", "-n", namespace, "upgrade", "valkey", valkeyChartDirectory,
 				"--reset-then-reuse-values", "--timeout=5m", "--set", "parameters.maxmemory=lots")
 			Expect(err).To(HaveOccurred())
-			// NOTE: Helm prints the failed apply-config Job's logs before deleting it
 			Expect(upgradeOutput + err.Error()).To(ContainSubstring("argument must be a memory value"))
 
 			for _, podName := range podNames(namespace) {
