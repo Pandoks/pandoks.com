@@ -24,10 +24,8 @@ spec:
     field: string value
 ```
 
-`k3s/overlays/shared` pins the bare `ghcr.io/pandoks/*` image names by digest via
-`k3s/components/images` (mapped in `k3s/base/image-fields.yaml`), while `k3s/overlays/local`
-rewrites them to `local-registry:5000/<image>:latest`. See
-[apps/example/kube/valkey.yaml](/apps/example/kube/valkey.yaml) for a full example.
+See the [Kustomize image and chart setup](/k3s/README.md#directory-structure) and
+[example manifest](/apps/example/kube/valkey.yaml).
 
 The default values are in [values.yaml](./chart/values.yaml). The common values to set are:
 

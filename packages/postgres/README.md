@@ -222,14 +222,10 @@ spec:
 ```
 
 Add the file to `apps/myapp/kube/kustomization.yaml` and `apps/myapp/kube` to
-[k3s/base/apps/kustomization.yaml](/k3s/base/apps/kustomization.yaml). `k3s/overlays/shared` pins
-the bare image names by digest via `k3s/components/images` (mapped in `k3s/base/image-fields.yaml`),
-while `k3s/overlays/local` rewrites them to `local-registry:5000/<image>:latest`. For local k3d,
-patch `chart: oci://local-registry:5000/charts/postgres` and `plainHTTP: true` in
-`apps/myapp/kube/local-patch.yaml` and add it to
-[k3s/overlays/local/kustomization.yaml](/k3s/overlays/local/kustomization.yaml). See
-[apps/example/kube/postgres.yaml](/apps/example/kube/postgres.yaml) and
-[apps/example/kube/local-patch.yaml](/apps/example/kube/local-patch.yaml) for a full example.
+[k3s/base/apps/kustomization.yaml](/k3s/base/apps/kustomization.yaml). Follow the
+[Kustomize image and chart setup](/k3s/README.md#directory-structure) in
+[postgres.yaml](/apps/example/kube/postgres.yaml) and
+[local-patch.yaml](/apps/example/kube/local-patch.yaml).
 
 To pin Patroni to the dedicated database nodes (label and taint `role=db`), patch the HelmChart in
 the shared overlay, since local k3d has no such nodes. Put the patch in the app's

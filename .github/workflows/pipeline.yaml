@@ -177,7 +177,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           ssh-key: ${{ secrets.PRODUCTION_DEPLOY_KEY }}
 
       - uses: ./.github/actions/setup-mise
@@ -194,7 +193,6 @@ jobs:
       - name: Publish source and artifact pins for Argo CD
         id: release
         env:
-          SOURCE_REVISION: ${{ github.sha }}
           BUILT_IMAGES: ${{ join(fromJSON(needs.changes.outputs.images).*.name, ' ') }}
           BUILT_CHARTS: ${{ join(fromJSON(needs.changes.outputs.charts).*.name, ' ') }}
           PREVIOUS_RELEASE: ${{ needs.changes.outputs.previous-release }}

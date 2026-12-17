@@ -14,7 +14,7 @@ previous=$4
 target=deploy/production
 
 if [[ -n ${previous} ]]; then
-  git fetch origin "${previous}"
+  git fetch --depth=1 origin "${previous}"
 fi
 
 component=k3s/components/images/kustomization.yaml
@@ -50,21 +50,23 @@ for chart in postgres valkey clickhouse; do
 
   export CHART_REF="oci://ghcr.io/pandoks/charts/${chart}" VERSION="${version}"
   yq -i '.version = strenv(VERSION)' "${metadata}"
-  git grep -l -F "${CHART_REF}" -- 'apps/*.yaml' 'k3s/*.yaml' | while IFS= read -r manifest; do
+  manifests=$(git grep -l -F "${CHART_REF}" -- 'apps/*.yaml' 'k3s/*.yaml') \
+    || die "Could not find a HelmChart manifest for ${CHART_REF}."
+  while IFS= read -r manifest; do
     yq -i '(select(.kind == "HelmChart" and .spec.chart == strenv(CHART_REF)) | .spec.version) = strenv(VERSION)' "${manifest}"
-  done
+  done <<< "${manifests}"
 done
-printf '%s\n' "${SOURCE_REVISION}" > SOURCE_REVISION
+printf '%s\n' "${GITHUB_SHA}" > SOURCE_REVISION
 
 git add k3s apps packages/*/chart/Chart.yaml SOURCE_REVISION
 release=$(git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-  commit-tree "$(git write-tree)" ${previous:+-p "${previous}"} -m "Deploy ${SOURCE_REVISION}")
+  commit-tree "$(git write-tree)" ${previous:+-p "${previous}"} -m "Deploy ${GITHUB_SHA}")
 
 current=$(git ls-remote origin refs/heads/main | cut -f1)
-if [[ ${current} != "${SOURCE_REVISION}" ]]; then
+if [[ ${current} != "${GITHUB_SHA}" ]]; then
   echo 'A newer main revision exists. Skipping this build.'
   exit 0
 fi
 git push --force-with-lease="refs/heads/${target}:${previous}" origin "${release}:refs/heads/${target}"
 printf 'revision=%s\n' "${release}" >> "${GITHUB_OUTPUT}"
-printf 'Argo CD release: %s at %s (source %s).\n' "${target}" "${release}" "${SOURCE_REVISION}" >> "${GITHUB_STEP_SUMMARY}"
+printf 'Argo CD release: %s at %s (source %s).\n' "${target}" "${release}" "${GITHUB_SHA}" >> "${GITHUB_STEP_SUMMARY}"

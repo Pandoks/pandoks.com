@@ -1,7 +1,4 @@
-"""Exercise release publication against a local Git remote."""
-
 import os
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -57,7 +54,7 @@ class PublishTests(unittest.TestCase):
             (self.artifacts / f"{chart}.version").write_text("0.0.0-ci.123.1\n")
         self.env = dict(
             os.environ,
-            SOURCE_REVISION=self.source,
+            GITHUB_SHA=self.source,
             GITHUB_RUN_ID="123",
             GITHUB_RUN_ATTEMPT="1",
             GITHUB_OUTPUT=str(self.work / "output"),
@@ -121,7 +118,7 @@ class PublishTests(unittest.TestCase):
         self.git("add", "k3s/change.yaml")
         self.git("commit", "-m", "manifest only")
         self.git("push", "origin", "main")
-        self.env["SOURCE_REVISION"] = self.git("rev-parse", "HEAD")
+        self.env["GITHUB_SHA"] = self.git("rev-parse", "HEAD")
         self.env["GITHUB_RUN_ID"] = "124"
         self.publish(previous=first, images="", charts="")
         release = self.release()
@@ -149,15 +146,17 @@ class PublishTests(unittest.TestCase):
         self.publish(previous=first, images="", charts="", success=False)
         self.assertEqual(second, self.release())
 
-    def test_a_concurrent_ref_update_is_never_overwritten(self):
-        hook = self.repo / ".git/hooks/pre-push"
-        hook.write_text(
-            f"#!/bin/sh\ngit --git-dir={shlex.quote(str(self.remote))} "
-            f"update-ref refs/heads/deploy/production {self.source}\n"
-        )
-        hook.chmod(0o755)
-        self.publish(success=False)
-        self.assertEqual(self.release(), self.source)
+    def test_release_deleted_since_detection_is_not_recreated(self):
+        self.publish()
+        first = self.release()
+        self.git("push", "origin", "--delete", "deploy/production")
+        self.publish(previous=first, images="", charts="", success=False)
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/deploy/production"), "")
+
+    def test_missing_manifest_names_the_unpinned_chart(self):
+        self.git("rm", "apps/example/kube/postgres.yaml")
+        result = self.publish(success=False)
+        self.assertIn("oci://ghcr.io/pandoks/charts/postgres", result.stderr)
 
     def test_bad_or_incomplete_artifacts_cannot_advance_a_release(self):
         self.publish()

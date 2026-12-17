@@ -35,7 +35,7 @@ jobs:
           tags: |
             type=ref,event=branch
             type=raw,value=ref-{{branch}}-{{sha}}
-            type=raw,value=latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+            type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=build-${{ github.run_id }}-${{ github.run_attempt }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Build image

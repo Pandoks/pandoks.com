@@ -169,19 +169,12 @@ adds the `prod-cluster` Application. ArgoCD reads the public repo anonymously an
 secret. Once the first `deploy prod` creates it, ArgoCD syncs `k3s/overlays/prod` from
 `deploy/production`.
 
-On `main` pushes, `pipeline.yaml` diffs against the last released `SOURCE_REVISION` on
-`deploy/production` (or selects all inputs on the first release). When `changes.yaml`'s `pulumi`
-filter matches, `pipeline.yaml` waits for checks, scans, builds and tests before calling
-`deploy-infra.yaml` to apply Pulumi `production` and sync prod's External Secrets access key. Once
-all checks, scans, tests, builds, e2e, GHCR publishes, and any `deploy-infra` job pass (including
-manifest-only commits), `release` pushes a snapshot commit to `deploy/production` (protected by a
-deploy-key ruleset from `infra/github.ts`, using `PRODUCTION_DEPLOY_KEY` in the `main`-only
-`production` environment). It writes `SOURCE_REVISION`, replaces first-party image digests in
-[k3s/components/images/kustomization.yaml](components/images/kustomization.yaml), and sets
-first-party charts to `0.0.0-ci.<run>.<attempt>`, reusing previous release pins for unchanged
-inputs. A retry uses the latest successful upload for each image and chart in that run.
-`wait-for-argocd` then triggers a hard refresh on `prod-cluster` and fails unless prod becomes
-Synced and Healthy at that release within 10 minutes.
+The pipeline compares `main` with the last release's `SOURCE_REVISION` and builds everything on the
+first release. After checks, scans, builds and tests pass, it applies any Pulumi changes and syncs
+the External Secrets access key. Once publishing succeeds, `scripts/ci/publish.sh` writes the source
+snapshot to `deploy/production` with image digests and chart versions (`0.0.0-ci.<run>.<attempt>`).
+It keeps unchanged pins and uses each artifact's latest successful upload on retries. CI refreshes
+Argo and waits up to 10 minutes for that release to be Synced and Healthy.
 
 ## k9s
 

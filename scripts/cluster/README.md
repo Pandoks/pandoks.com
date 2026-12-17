@@ -65,13 +65,8 @@ two are separate kustomize paths — to deploy a fresh cluster end-to-end, run
 You will be prompted to confirm the destination kubectl context before anything is applied (unless
 using `--dry-run`).
 
-`deploy` renders manifests directly with `kustomize build --load-restrictor LoadRestrictionsNone`
-and applies them with server-side apply — there is no script templating, and it reads no Pulumi
-stack or AWS since External Secrets Operator syncs every secret
-([k3s/README.md](../../k3s/README.md#secrets)). Dev and prod pull digest pins from
-`k3s/components/images/kustomization.yaml` (via `k3s/overlays/shared`), while `k3s/overlays/local`
-overrides images to `local-registry:5000/<image>:latest` and app `local-patch.yaml` files switch
-charts to `oci://local-registry:5000/charts/<chart>`.
+`deploy` uses [Kustomize](../../k3s/README.md#directory-structure) and server-side apply.
+[External Secrets Operator](../../k3s/README.md#secrets) supplies secrets at runtime.
 
 ## Examples
 
@@ -115,10 +110,11 @@ tailscale configure kubeconfig prod-cluster
 For dev, stay on `main`, connect to `dev-cluster`, and use `deploy dev` in both steps, keeping
 `--bootstrap` on the first.
 
-The first prod overlay deploy creates the `prod-cluster` ArgoCD Application, which then keeps prod
-in sync with `k3s/overlays/prod` on `deploy/production` (`pipeline.yaml` publishes each `main`
-release to `deploy/production`, triggers a hard refresh, and waits for prod to be Synced and
-Healthy).
+Dev uses the checked-in pins even on a feature branch. To test a published branch image, run
+`kustomize edit set image ghcr.io/pandoks/valkey=ghcr.io/pandoks/valkey:<tag>` in
+`k3s/components/images` in a disposable checkout before deploying dev.
+
+[Argo CD](../../k3s/README.md#argocd-prod) takes over after the first prod overlay deploy.
 
 ### Preview Without Applying
 

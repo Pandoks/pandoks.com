@@ -66,23 +66,18 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
   runs from the changed paths (on `main`, against `deploy/production`'s `SOURCE_REVISION`, or all
   inputs on the first release), then `checks.yaml`, `security.yaml`, `tests.yaml`, `build.yaml`,
   `e2e.yaml`, and `publish.yaml` (GHCR images and charts, plus `0.0.0-ci.<run>.<attempt>` charts on
-  `main`, once checks pass). `ai-review.yaml` reviews each PR, `security-audit.yaml` rescans daily,
-  and Cloudflare Pages previews `apps/web`. Required checks are the `*-pass` aggregates, and a PR
-  must be up to date with `main` to merge.
+  `main`, once checks pass). `ai-review.yaml` reviews each PR, `security-audit.yaml` scans the
+  production release daily, and Cloudflare Pages previews `apps/web`. Required checks are the
+  `*-pass` aggregates, and a PR must be up to date with `main` to merge.
 - GHCR keeps every `main` image and chart version (semver and `0.0.0-ci.<run>.<attempt>`), since
   chart defaults and `deploy/production` pin them. Only a deleted branch's versions and untagged
   orphans are deleted.
-- After checks, scans, builds and tests pass on `main`, `pipeline.yaml` calls `deploy-infra.yaml`
-  when the `pulumi` filter matches. It deploys Pulumi and syncs the External Secrets access key
-  before release. Only the `production` environment on `main` holds `PRODUCTION_DEPLOY_KEY` and
-  `RENOVATE_TOKEN`. Keep this the only writable deploy key since the ruleset allows all deploy keys.
-  `release` writes `SOURCE_REVISION`, first-party image digests in
-  `k3s/components/images/kustomization.yaml`, and `0.0.0-ci.<run>.<attempt>` chart versions (reusing
-  prior pins for unchanged inputs), then `wait-for-argocd` hard-refreshes `prod-cluster` and waits
-  up to 10 minutes for Synced and Healthy. Pages builds `apps/web` on `pathIncludes` in
-  `infra/website.ts` except on `deploy/production`. Argo auto-syncs `k3s/overlays/prod` using stock
-  Kustomize (`--load-restrictor LoadRestrictionsNone`) and never prunes: deleted resources stay
-  until pruned.
+- After checks, scans, builds and tests pass on `main`, the pipeline runs `deploy-infra.yaml` for
+  Pulumi changes before [publishing the release](k3s/README.md#argocd-prod). Only the `production`
+  environment on `main` holds `PRODUCTION_DEPLOY_KEY` and `RENOVATE_TOKEN`. Keep this the only
+  writable deploy key since the ruleset allows all deploy keys. Argo syncs `deploy/production`
+  without pruning. Pages builds `apps/web` on `pathIncludes` in `infra/website.ts` except on that
+  ref.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.
   `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
   get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
@@ -207,13 +202,10 @@ Before calling infra, cluster, or tooling work done, check:
 - **Containers and manifests:** pin Dockerfile bases, third-party images, and chart defaults as
   `image:tag@sha256:…` in files a Renovate manager matches; no image lock files. Images in raw
   manifests in `k3s/` aren't matched yet, so add a `kubernetes` `managerFilePatterns` entry to
-  `renovate.json` before pinning an image there. First-party images in `apps/*/kube` `HelmChart`
-  manifests use bare `ghcr.io/pandoks/<img>` names (mapped in `k3s/base/image-fields.yaml`), pinned
-  by digest in `k3s/components/images/kustomization.yaml` (via `k3s/overlays/shared`; Renovate
-  updates `main` for dev and `publish.sh` replaces them in `deploy/production`) and overridden to
-  `local-registry:5000/<img>:latest` in `k3s/overlays/local/kustomization.yaml`. Prefer copying
-  official binaries from official images. Use `.yaml`, with anchors only for values that must stay
-  equal. Default unset or off-by-default `values.yaml` options to `~` (no `enabled` switch) under an
+  `renovate.json` before pinning an image there. Use bare `ghcr.io/pandoks/<img>` names in app
+  `HelmChart` manifests ([image pins](k3s/README.md#directory-structure)). Prefer copying official
+  binaries from official images. Use `.yaml`, with anchors only for values that must stay equal.
+  Default unset or off-by-default `values.yaml` options to `~` (no `enabled` switch) under an
   `# options:` comment listing the choices.
 
 ## Git and pull requests

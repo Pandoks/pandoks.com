@@ -45,7 +45,14 @@ jobs:
         # NOTE: OVH plugin downloads use GitHub's API, which rate-limits anonymous runner IPs.
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: pulumi up --yes --refresh --run-program --stack production
+        shell: bash
+        run: |
+          current=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [[ "${current}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::Refusing to deploy stale infrastructure. Run the pipeline on the current main commit."
+            exit 1
+          fi
+          pulumi up --yes --refresh --run-program --stack production
 
       - name: Read the Tailscale OAuth secret
         id: tailscale-oauth

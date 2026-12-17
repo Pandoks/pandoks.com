@@ -11,12 +11,37 @@ permissions:
   actions: read
 
 jobs:
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      revision: ${{ steps.checkout.outputs.commit }}
+      images: ${{ steps.pins.outputs.images }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          ref: refs/heads/deploy/production
+
+      - uses: ./.github/actions/setup-mise
+        with:
+          tools: yq
+
+      - id: pins
+        shell: bash
+        run: |
+          images=$(yq -o=json '.images' k3s/components/images/kustomization.yaml \
+            | jq -ce 'map({name: (.name | split("/") | last), ref: (.name + "@" + .digest)})')
+          echo "images=${images}" >> "${GITHUB_OUTPUT}"
+
   scan-kubernetes-config:
+    needs: release
     uses: ./.github/workflows/security.yaml
     with:
       kubernetes-config: true
+      production-revision: ${{ needs.release.outputs.revision }}
 
   scan-published-images:
+    needs: release
     # NOTE: we don't scan charts because the only issues are misconfigs, not CVEs.
     runs-on: ubuntu-latest
     permissions:
@@ -26,22 +51,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name:
-          - patroni
-          - pgbackrest
-          - valkey
-          - valkey-reconciler
-          - clickhouse
-          - clickhouse-keeper
-          - clickhouse-backup
+        image: ${{ fromJSON(needs.release.outputs.images) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Compute image reference
-        id: ref
-        env:
-          OWNER: ${{ github.repository_owner }}
-        run: echo "image=ghcr.io/${OWNER,,}/${{ matrix.name }}:latest" >> "${GITHUB_OUTPUT}"
+        with:
+          ref: ${{ needs.release.outputs.revision }}
 
       - name: Log in to GHCR
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
@@ -52,22 +66,24 @@ jobs:
 
       - name: Pull published image
         env:
-          IMAGE: ${{ steps.ref.outputs.image }}
+          IMAGE: ${{ matrix.image.ref }}
         run: docker pull "${IMAGE}"
 
       - name: Scan published image with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ${{ steps.ref.outputs.image }}
+          image-ref: ${{ matrix.image.ref }}
           scanners: vuln,secret
           trivy-config: trivy.yaml
           trivyignores: .trivyignore.yaml
           format: sarif
-          output: trivy-published-${{ matrix.name }}.sarif
+          output: trivy-published-${{ matrix.image.name }}.sarif
 
       - name: Upload SARIF to GitHub Code Scanning
         if: always()
         uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
         with:
-          sarif_file: trivy-published-${{ matrix.name }}.sarif
-          category: trivy-published-${{ matrix.name }}
+          ref: refs/heads/deploy/production
+          sha: ${{ needs.release.outputs.revision }}
+          sarif_file: trivy-published-${{ matrix.image.name }}.sarif
+          category: trivy-published-${{ matrix.image.name }}
