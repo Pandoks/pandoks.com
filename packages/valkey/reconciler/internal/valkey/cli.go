@@ -205,8 +205,15 @@ func DelNode(options DelNodeOptions) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	connection, release := nodeClient.Dedicate()
+	defer release()
+
 	// NOTE: peers gossip a forgotten ID for 60s, undoing any MEET of a pod that rejoins under it
-	return nodeClient.Do(ctx, nodeClient.B().ClusterReset().Hard().Build()).Error()
+	if err := connection.Do(ctx, connection.B().ClusterReset().Hard().Build()).Error(); err != nil {
+		return err
+	}
+	// NOTE: RESET clears the replica in memory but leaves its keys in the AOF on the retained volume.
+	return connection.Do(ctx, connection.B().Flushall().Build()).Error()
 }
 
 type DelShardOptions struct {

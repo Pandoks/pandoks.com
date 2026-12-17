@@ -587,6 +587,20 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 		})
 	})
 
+	It("re-adds a replica with AOF persistence on its retained volume", func() {
+		values := imageValues()
+		values["persistence"] = "aof"
+		namespace := installChart(valkeyChartDirectory, 1, 1, values)
+		waitForHealthyCluster(namespace, 1, 1)
+		writeKeys(namespace)
+		Eventually(expectReplicasSynced).WithArguments(namespace).Should(Succeed())
+
+		upgradeValkey(namespace, map[string]string{"cluster.replicasPerMaster": "0"})
+		expectScaledCluster(namespace, 1, 0)
+		upgradeValkey(namespace, map[string]string{"cluster.replicasPerMaster": "1"})
+		expectScaledCluster(namespace, 1, 1)
+	})
+
 	Context("scaling masters with replicas", Ordered, func() {
 		var namespace string
 
