@@ -2,8 +2,9 @@
 
 read_pulumi_config() {
   PULUMI_PROJECT=$(sed -n 's/^name: //p' Pulumi.yaml)
-  PULUMI_BUCKET=$(sed -n 's|^  url: s3://\([^?]*\)?.*|\1|p' Pulumi.yaml)
-  PULUMI_CLOUDFLARE_ACCOUNT_ID=$(sed -n 's|^  url: .*endpoint=\([0-9a-f]*\)\.r2\.cloudflarestorage\.com.*|\1|p' Pulumi.yaml)
+  PULUMI_BACKEND=$(sed -n 's|^  url: ||p' Pulumi.yaml)
+  PULUMI_BUCKET=$(printf '%s\n' "${PULUMI_BACKEND}" | sed -n 's|^s3://\([^?]*\)?.*|\1|p')
+  PULUMI_CLOUDFLARE_ACCOUNT_ID=$(printf '%s\n' "${PULUMI_BACKEND}" | sed -n 's|.*endpoint=\([0-9a-f]*\)\.r2\.cloudflarestorage\.com.*|\1|p')
   PULUMI_AWS_REGION=$(sed -n '/^  aws:region:$/{n;s|^    value: ||p;}' Pulumi.yaml)
   [ -n "${PULUMI_PROJECT}" ] && [ -n "${PULUMI_BUCKET}" ] && [ -n "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" ] && [ -n "${PULUMI_AWS_REGION}" ] \
     || die "Could not read the project, bucket, Cloudflare account and AWS region from Pulumi.yaml"

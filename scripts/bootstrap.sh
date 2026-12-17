@@ -16,6 +16,7 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/aws.sh"
 . "${REPO_ROOT}/scripts/lib/device.sh"
 
+readonly PULUMI_PRODUCTION_BUCKET='pandoks-pulumi-state'
 readonly KMS_PRODUCTION_ALIAS='pulumi-production'
 readonly KMS_NONPRODUCTION_ALIAS='pulumi-nonproduction'
 readonly SSM_READ_WRITE_NAME='/pulumi/r2-state-credentials'
@@ -28,7 +29,7 @@ usage() {
 
   printf "%bProvisions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %bpandoks-production%b  R2 state bucket, KMS key, SSM R2 token, Pulumi production stack, CI OIDC role, GitHub vars\n" "${GREEN}" "${NORMAL}" >&2
-  printf "  %bpandoks-dev%b         Nonproduction KMS key, SSM R2 token, Pulumi dev stack\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bpandoks-dev%b         R2 state bucket, nonproduction KMS key, SSM R2 token, Pulumi dev stack\n" "${GREEN}" "${NORMAL}" >&2
   printf "  %bdevice-login%b        Root CA key (prod SSM) and cert (Pulumi.dev.yaml)\n\n" "${GREEN}" "${NORMAL}" >&2
 
   exit "${1:-0}"
@@ -138,14 +139,15 @@ ensure_pulumi_stack() {
   ensure_pulumi_stack_name=$1
   ensure_pulumi_stack_kms_alias=$2
   ensure_pulumi_stack_region=$3
+  ensure_pulumi_stack_backend_url=$4
 
-  ensure_pulumi_stack_list=$(pulumi stack ls --json) \
+  ensure_pulumi_stack_list=$(PULUMI_BACKEND_URL="${ensure_pulumi_stack_backend_url}" pulumi stack ls --json) \
     || die "Could not list Pulumi stacks"
   if printf '%s\n' "${ensure_pulumi_stack_list}" \
     | jq -e --arg name "${ensure_pulumi_stack_name}" 'any(.[]; .name == $name)' > /dev/null; then
     print_ok "Pulumi stack ${ensure_pulumi_stack_name}"
   else
-    pulumi stack init "${ensure_pulumi_stack_name}" \
+    PULUMI_BACKEND_URL="${ensure_pulumi_stack_backend_url}" pulumi stack init "${ensure_pulumi_stack_name}" \
       --no-select \
       --secrets-provider "awskms://alias/${ensure_pulumi_stack_kms_alias}?region=${ensure_pulumi_stack_region}" \
       || die "Could not initialize Pulumi stack ${ensure_pulumi_stack_name}"
@@ -243,13 +245,14 @@ bootstrap_prod() {
   ensure_github_login
   bootstrap_prod_repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
   bootstrap_prod_aws_account_id=$(aws sts get-caller-identity --query Account --output text)
+  bootstrap_prod_backend="s3://${PULUMI_PRODUCTION_BUCKET}?${PULUMI_BACKEND#*[?]}"
   ensure_github_variable "${bootstrap_prod_repo}" AWS_ROLE_ARN "arn:aws:iam::${bootstrap_prod_aws_account_id}:role/${CI_ROLE_NAME}"
   ensure_github_variable "${bootstrap_prod_repo}" AWS_REGION "${PULUMI_AWS_REGION}"
   ensure_cloudflare_login "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
-  ensure_r2_bucket "${PULUMI_BUCKET}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
+  ensure_r2_bucket "${PULUMI_PRODUCTION_BUCKET}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
   ensure_kms_alias "${KMS_PRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "Pulumi secrets for the production stack"
-  ensure_r2_token_parameter "${SSM_READ_WRITE_NAME}" "${KMS_PRODUCTION_ALIAS}" "Pulumi (prod)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
-  ensure_pulumi_stack production "${KMS_PRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}"
+  ensure_r2_token_parameter "${SSM_READ_WRITE_NAME}" "${KMS_PRODUCTION_ALIAS}" "Pulumi (prod)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_PRODUCTION_BUCKET}"
+  ensure_pulumi_stack production "${KMS_PRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "${bootstrap_prod_backend}"
   ensure_github_oidc_provider
   ensure_github_role "${bootstrap_prod_aws_account_id}" "${bootstrap_prod_repo}"
 }
@@ -261,9 +264,10 @@ bootstrap_dev() {
   print_section "Non-production (pandoks-dev)"
   ensure_aws_login
   verify_aws_account dev
+  ensure_r2_bucket "${PULUMI_BUCKET}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}"
   ensure_kms_alias "${KMS_NONPRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "Pulumi secrets for non-production stacks"
   ensure_r2_token_parameter "${SSM_READ_WRITE_NAME}" "${KMS_NONPRODUCTION_ALIAS}" "Pulumi (dev)" "Object Read & Write" "${PULUMI_AWS_REGION}" "${PULUMI_CLOUDFLARE_ACCOUNT_ID}" "${PULUMI_BUCKET}"
-  ensure_pulumi_stack dev "${KMS_NONPRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}"
+  ensure_pulumi_stack dev "${KMS_NONPRODUCTION_ALIAS}" "${PULUMI_AWS_REGION}" "${PULUMI_BACKEND}"
 }
 
 main() {
@@ -282,7 +286,7 @@ main() {
   cd "${REPO_ROOT}"
 
   read_pulumi_config
-  print_banner "Pulumi Bootstrap" "${PULUMI_AWS_REGION} · ${PULUMI_BUCKET}"
+  print_banner "Pulumi Bootstrap" "${PULUMI_AWS_REGION} · ${PULUMI_PRODUCTION_BUCKET} · ${PULUMI_BUCKET}"
 
   print_section "Toolchain & Dependencies"
   ensure_mise_tools

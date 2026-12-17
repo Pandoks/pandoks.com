@@ -138,9 +138,10 @@ Related guides: [Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README
 
 - **AWS accounts** — Personal and `dev` use `pandoks-dev`; `production` uses `pandoks-production`.
 - **APIs** — `api.<name>.pandoks.com` (personal), `api.dev.pandoks.com`, and `api.pandoks.com`.
-- **State & secrets** — Cloudflare R2 (`Pulumi.yaml`) with AWS KMS encryption; shared configs ship
-  by PR. Cluster secrets are mirrored to SSM `/kubernetes/<prod|dev>/<Name>` and synced in by
-  External Secrets Operator ([k3s/README.md](./k3s/README.md#secrets)).
+- **State & secrets** — Cloudflare R2 (`Pulumi.yaml` for non-production, `pandoks-pulumi-state` via
+  `PULUMI_BACKEND_URL` for `production`) with AWS KMS encryption; shared configs ship by PR. Cluster
+  secrets are mirrored to SSM `/kubernetes/<prod|dev>/<Name>` and synced in by External Secrets
+  Operator ([k3s/README.md](./k3s/README.md#secrets)).
 
 > [!IMPORTANT]
 > **Never deploy the `production` Pulumi stack locally.**
@@ -172,8 +173,10 @@ pulumi stack init "$stack" --no-select \
 <details>
 <summary><strong>Use the production AWS profile</strong></summary>
 
-Prefix each production command with `AWS_PROFILE=pandoks-production`. **Never export it** — an
-export can leave later AWS commands targeting production.
+Prefix each production command with `AWS_PROFILE=pandoks-production` (and `PULUMI_BACKEND_URL`
+pointing to `pandoks-pulumi-state` for `pulumi` commands — see
+[Set required secrets](#4-set-required-secrets-on-both-stacks)). **Never export it** — an export can
+leave later AWS commands targeting production.
 
 ```sh
 pnpm sso --profile pandoks-production
@@ -304,7 +307,7 @@ One-time admin bootstrap provisions AWS, Cloudflare, and GitHub prerequisites, t
 
 | Target     | Provisioned                                   |
 | :--------- | :-------------------------------------------- |
-| Cloudflare | R2 state bucket                               |
+| Cloudflare | R2 state buckets (`production` and dev)       |
 | Production | KMS key, SSM R2 token, CA key, CI role, stack |
 | Dev        | KMS key, SSM R2 token, stack                  |
 | Repo       | GitHub vars and CA cert in `Pulumi.dev.yaml`  |
@@ -322,7 +325,10 @@ One-time admin bootstrap provisions AWS, Cloudflare, and GitHub prerequisites, t
 Update repo config:
 
 - **`.aws/config`** — `sso_start_url` and both AWS account IDs.
-- **`Pulumi.yaml`** — fresh R2 bucket and Cloudflare ID under `backend.url`.
+- **`Pulumi.yaml`** (non-production), `PULUMI_PRODUCTION_BUCKET` in `scripts/bootstrap.sh`, and
+  `PULUMI_BACKEND_URL` in `.github/workflows/deploy-infra.yaml`,
+  `.github/workflows/sync-notion.yaml`, `README.md`, and `apps/functions/src/api/notion/webhook.ts`
+  — fresh R2 buckets and Cloudflare ID.
 - **`Pulumi.production.yaml` & `Pulumi.dev.yaml`** — set `aws:allowedAccountIds` per account.
 
 Clear old entries before bootstrapping:
@@ -378,7 +384,9 @@ Then, for each key, set it on both stacks (append `--raw < file` for multiline v
 
 ```sh
 pulumi config set --secret --stack dev NotionApiKey
-AWS_PROFILE=pandoks-production pulumi config set --secret --stack production NotionApiKey
+AWS_PROFILE=pandoks-production \
+  PULUMI_BACKEND_URL='s3://pandoks-pulumi-state?endpoint=3c8d5c4cf3f877d2b7e81dd40485bdc5.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true&awssdk=v2&profile=pandoks-pulumi-state' \
+  pulumi config set --secret --stack production NotionApiKey
 ```
 
 For a new `HetznerOriginTlsKey`, generate each stage's key and CSR (`vps.origin.dev.csr` /
@@ -450,7 +458,7 @@ Once live, [enroll hosts](#device-login) or bring up cloud clusters below.
 
 #### Resource names
 
-- **R2 bucket** — `pandoks-pulumi-state`
+- **R2 buckets** — `pandoks-pulumi-state` (prod), `pandoks-pulumi-state-nonproduction` (dev)
 - **KMS aliases** — `alias/pulumi-nonproduction` (dev), `alias/pulumi-production` (prod)
 - **GitHub OIDC role** — `PandoksGithubActions`
 - **SSM (both accounts)** — `/pulumi/r2-state-credentials`
