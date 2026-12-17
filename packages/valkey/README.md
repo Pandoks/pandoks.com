@@ -50,13 +50,13 @@ The chart expects the `valkey-reconciler` ClusterRole from
 `ServiceMonitor`) to already be in the cluster.
 
 To pin Valkey to the dedicated database nodes (label and taint `role=db`), patch the HelmChart in
-the cloud overlay, since local k3d has no such nodes. Put the patch in the app's
-`cluster-patch.yaml` and add it to the `patches` in
-[k3s/overlays/cluster/kustomization.yaml](/k3s/overlays/cluster/kustomization.yaml), which `dev` and
+the shared overlay, since local k3d has no such nodes. Put the patch in the app's
+`shared-patch.yaml` and add it to the `patches` in
+[k3s/overlays/shared/kustomization.yaml](/k3s/overlays/shared/kustomization.yaml), which `dev` and
 `prod` share:
 
 ```yaml
-# apps/<app>/kube/cluster-patch.yaml
+# apps/<app>/kube/shared-patch.yaml
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -86,11 +86,11 @@ ones.
 ### Local Development
 
 The registry and tag are templated, so local patches only need to make the hook jobs fail fast and
-stick around for debugging. Put them in the app's `dev-patch.yaml`. If you have multiple valkey
+stick around for debugging. Put them in the app's `local-patch.yaml`. If you have multiple valkey
 clusters, you put all of the patches in the same file:
 
 ```yaml
-# apps/<app>/kube/dev-patch.yaml
+# apps/<app>/kube/local-patch.yaml
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -107,7 +107,7 @@ spec:
 These don't apply to the `apply-config` Job, which never retries; Helm prints its logs when it
 fails.
 
-_If you haven't already, remember to add all `dev-patch.yaml` files to the `patches` in the
+_If you haven't already, remember to add all `local-patch.yaml` files to the `patches` in the
 [/k3s/overlays/local/kustomization.yaml](/k3s/overlays/local/kustomization.yaml) file._
 
 #### Images & Helm Charts

@@ -1,21 +1,27 @@
-import type * as pulumi from '@pulumi/pulumi';
 import * as tailscale from '@pulumi/tailscale';
 import stringify from 'json-stringify-pretty-compact';
 import { isProduction, isCoreStack, STAGE_NAME } from '@pandoks.com/infra/stack';
 
 export const hubTailscaleServices = [
-  { name: 'cliproxyapi', comment: 'CLIProxyAPI on the homelab hub', ports: ['tcp:443'] },
   {
-    name: 'cliproxyapi-api',
-    comment: 'CLIProxyAPI with Console API keys only',
-    ports: ['tcp:443']
+    name: 'cliproxyapi',
+    comment: 'CLIProxyAPI on the homelab hub',
+    ports: ['tcp:443'],
+    src: ['*']
   },
-  { name: 'beszel', comment: 'Beszel monitoring hub', ports: ['tcp:443'] },
-  { name: 'artex', comment: 'ARTEX on the homelab hub', ports: ['tcp:443'] },
+  { name: 'beszel', comment: 'Beszel monitoring hub', ports: ['tcp:443'], src: ['*'] },
+  { name: 'artex', comment: 'ARTEX on the homelab hub', ports: ['tcp:443'], src: ['*'] },
+  {
+    name: 'mcphub',
+    comment: 'MCPHub on the homelab hub',
+    ports: ['tcp:443'],
+    src: ['autogroup:member', 'tag:ssh']
+  },
   {
     name: 'protonmail-bridge',
     comment: 'Proton Mail Bridge IMAP and SMTP on the homelab hub',
-    ports: ['tcp:1143', 'tcp:1025']
+    ports: ['tcp:1143', 'tcp:1025'],
+    src: ['*']
   }
 ];
 
@@ -43,8 +49,8 @@ if (isProduction) {
         },
         grants: [
           { src: ['*'], dst: ['*'], ip: ['*'] },
-          ...hubTailscaleServices.map(({ name, ports }) => ({
-            src: ['*'],
+          ...hubTailscaleServices.map(({ name, ports, src }) => ({
+            src,
             dst: [`svc:${name}`],
             ip: ports
           })),
@@ -55,6 +61,17 @@ if (isProduction) {
               'tailscale.com/cap/kubernetes': [
                 {
                   impersonate: { groups: ['argocd-deployer'] }
+                }
+              ]
+            }
+          },
+          {
+            src: ['tag:ci-production'],
+            dst: ['tag:k8s-operator'],
+            app: {
+              'tailscale.com/cap/kubernetes': [
+                {
+                  impersonate: { groups: ['external-secrets-aws-writer'] }
                 }
               ]
             }
@@ -98,6 +115,7 @@ if (isProduction) {
           'tag:dev': ['pandoks@github', 'tag:k8s-operator'],
           'tag:prod': ['pandoks@github', 'tag:k8s-operator'],
           'tag:ci': ['pandoks@github'],
+          'tag:ci-production': ['pandoks@github'],
           'tag:hub': ['pandoks@github'],
           'tag:ssh': ['pandoks@github']
         }
@@ -121,10 +139,3 @@ export const kubernetesOperatorOauthClient = isCoreStack
       { dependsOn: tailscaleAcl }
     )
   : undefined;
-
-export const outputs: Record<string, pulumi.Output<string>> = kubernetesOperatorOauthClient
-  ? {
-      KubernetesTailscaleOauthClientId: kubernetesOperatorOauthClient.id,
-      KubernetesTailscaleOauthClientSecret: kubernetesOperatorOauthClient.key
-    }
-  : {};
