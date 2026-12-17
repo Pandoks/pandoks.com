@@ -6,3 +6,5 @@ metadata:
 spec:
   set:
     backup.bucket: dev-backups
+    s3.region: auto
+    s3.endpoint: https://3c8d5c4cf3f877d2b7e81dd40485bdc5.r2.cloudflarestorage.com
