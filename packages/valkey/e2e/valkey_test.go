@@ -719,7 +719,7 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 		})
 	})
 
-	Context("upgrade from chart 0.1.5", Ordered, func() {
+	Context("upgrade from the baseline chart", Ordered, func() {
 		var namespace string
 
 		BeforeAll(func() {
