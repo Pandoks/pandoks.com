@@ -157,8 +157,7 @@ spec:
           emptyDir: {}
 
 ---
-# NOTE: weight 1 runs after init and scale-up, so every node is in the cluster, and before scale-down, so the scale
-# hooks log in with an admin password the nodes accept
+# NOTE: weight 1 lets scale-down use the new password and includes new nodes after scale-up.
 apiVersion: batch/v1
 kind: Job
 metadata:

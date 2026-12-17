@@ -80,8 +80,7 @@ func ApplyConfig(env utils.Env, config utils.ConfigEnv) error {
 		fmt.Printf("✓ Updated %s\n", appliedSecretName)
 	}
 
-	// NOTE: primaryauth on every node before any node drops the old password, and on every run, since a pod restarted
-	// mid-rotation starts with the last-applied password
+	// A restart during rotation can leave primaryauth using the old password.
 	fmt.Println("Applying primaryauth...")
 	err = forEachNode(timeoutCtx, hostnames, newAdminClient, func(nodeClient *valkey.ValkeyClient) error {
 		return valkey.SetPrimaryAuth(timeoutCtx, nodeClient, env.AdminPassword)

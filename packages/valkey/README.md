@@ -28,6 +28,9 @@ spec:
 same manifest pulls from `local-registry:5000` locally and `ghcr.io/pandoks` in the cloud. See
 [apps/example/kube/valkey.yaml](/apps/example/kube/valkey.yaml) for a full example.
 
+For chart 0.1.6, set both `image` and `cluster.reconcilerImage` as shown below. The default images
+predate `apply-config`.
+
 The default values are in [values.yaml](./chart/values.yaml). The common values to set are:
 
 ```yaml
