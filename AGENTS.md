@@ -158,17 +158,18 @@ Before calling infra, cluster, or tooling work done, check:
 
 ## Root README style
 
-- Center only the header. Use the project icon, name, one-line description, linked badges and short
-  navigation links in page order. Keep the rest left-aligned.
-- Give each setup task a sentence-case heading, one line of context and a copyable shell block. Keep
-  comments outside commands and separate setup, teardown and recovery.
-- Explain how the apps, packages, infrastructure and deployments fit together. Keep developer,
-  device and admin workflows complete in the root README. Use same-page links for navigation.
-- Keep steps visible without dropdowns. Use bullets for prerequisites, numbers for ordered actions,
-  two-column tables for choices and GitHub alerts for consequences. Skip decorative labels, emoji,
-  diagrams and extra dividers.
-- Check the rendered page at phone and desktop widths. Verify links and examples, and keep
-  navigation and tables within the page.
+- Center only the hero header and footer. Hero uses the project icon, name, concise description,
+  linked badges, and short `<samp>` navigation links in page order. Keep the body left-aligned.
+- Keep the root README self-contained for developer, device, and admin workflows (use same-page
+  links instead of sending readers across files). Keep everyday commands visible at top level; tuck
+  infrequent admin, optional, and recovery procedures into a small set of `<details>` dropdowns.
+- Keep both visible sections and open dropdowns light and scannable: one line of context, copyable
+  `sh`/`zsh`-safe command blocks (no inline comments or shell-redirection placeholders; separate
+  setup, teardown, and recovery), bullets for prerequisites, numbered steps for ordered actions,
+  two-column tables for choices/references, and GitHub alerts for consequences. No dense paragraphs,
+  emoji, diagrams, or decorative clutter.
+- Check the rendered page at phone and desktop widths (collapsed and expanded). Verify links and
+  shell blocks, and keep navigation and tables within the viewport.
 
 ## Code style
 

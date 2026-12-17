@@ -1,12 +1,14 @@
 <div align="center">
   <a href="https://pandoks.com">
-    <img src="./apps/web/static/favicon/favicon.svg" alt="Pandoks" width="80" height="80">
+    <img src="./apps/web/static/favicon/favicon.svg" alt="Pandoks" width="96" height="96">
   </a>
 
   <h1>Pandoks</h1>
 
   <p>
-    SvelteKit, AWS Lambda and K3s for <a href="https://pandoks.com">pandoks.com</a>
+    <strong>Everything Pandoks, in one monorepo.</strong><br>
+    SvelteKit, AWS Lambda, Pulumi, and K3s for
+    <a href="https://pandoks.com"><strong>pandoks.com</strong></a>.
   </p>
 
   <p>
@@ -21,99 +23,133 @@
   </p>
 
   <p>
-    <a href="#getting-started">Setup</a> ·
-    <a href="#repository-layout">Repo</a> ·
-    <a href="#local-kubernetes">K3s</a> ·
-    <a href="#infrastructure">Stacks</a> ·
-    <a href="#device-login">Hosts</a> ·
-    <a href="#new-org-setup">Admin</a>
+    <samp>
+      <a href="#getting-started"><strong>Start</strong></a> ·
+      <a href="#repository-layout">Layout</a> ·
+      <a href="#local-kubernetes">Local&nbsp;K3s</a><br>
+      <a href="#infrastructure">Infra</a> ·
+      <a href="#device-login">Devices</a> ·
+      <a href="#new-org-setup">New&nbsp;org</a>
+    </samp>
   </p>
 </div>
 
-## Getting started
+---
+
+## Getting Started
 
 Install [Git](https://git-scm.com/downloads) and activate
-[mise](https://mise.jdx.dev/installing-mise.html) in your shell. Skip cloning if you already have
-the repo.
+[mise](https://mise.jdx.dev/installing-mise.html). Run from the repo root (both scripts accept
+`--help`).
 
-```sh
-git clone https://github.com/Pandoks/pandoks.com.git
-cd pandoks.com
-```
-
-Run from the repo root. Both scripts accept `--help`.
-
-| Start here                           | Command                       |
-| :----------------------------------- | :---------------------------- |
-| [Developer laptop](#developer-setup) | `./scripts/setup.sh`          |
-| [Always-on host](#device-login)      | `./scripts/setup.sh --device` |
-| [New AWS org](#new-org-setup)        | `./scripts/bootstrap.sh`      |
+| Workflow                                | Command                       |
+| :-------------------------------------- | :---------------------------- |
+| **Developer laptop**                    | `./scripts/setup.sh`          |
+| [**Always-on dev host**](#device-login) | `./scripts/setup.sh --device` |
+| [**New AWS org**](#new-org-setup)       | `./scripts/bootstrap.sh`      |
 
 ### Developer setup
 
-Ask an admin for [repo access and `pandoks-dev` SSO](#add-a-developer).
+Ask an admin for repo access and `pandoks-dev` AWS SSO, then run setup.
 
 ```sh
 ./scripts/setup.sh
 ```
 
-Setup installs tools and dependencies. Approve AWS sign-in in your browser. **Setup complete**
-confirms Pulumi access.
+> [!NOTE]
+> **`Setup complete` confirms Pulumi access and you're ready for local work.**
+>
+> No personal stack or production, Cloudflare, or Hetzner credentials required.
 
-| Next task                   | Command                       |
-| :-------------------------- | :---------------------------- |
-| Refresh expired SSO         | `pnpm sso`                    |
-| Verify AWS identity         | `aws sts get-caller-identity` |
-| Check the web proxy         | `pnpm exec portless doctor`   |
-| Start site if doctor passes | `pnpm --filter web dev`       |
-| Type-check the workspace    | `pnpm check`                  |
-| Run web unit tests          | `pnpm --filter web test:unit` |
+| Common task                   | Command                       |
+| :---------------------------- | :---------------------------- |
+| Refresh expired AWS SSO       | `pnpm sso`                    |
+| Verify AWS identity           | `aws sts get-caller-identity` |
+| Check local web proxy         | `pnpm exec portless doctor`   |
+| Start site (if doctor passes) | `pnpm --filter web dev`       |
+| Type-check workspace          | `pnpm check`                  |
+| Run web unit tests            | `pnpm --filter web test:unit` |
 
-## Repository layout
+<details>
+<summary><strong>Add a developer</strong> &nbsp; <sup><samp>ADMIN</samp></sup></summary>
 
-| Directory        | Role                                                           |
-| :--------------- | :------------------------------------------------------------- |
-| `apps/web`       | SvelteKit site and blog on Cloudflare Pages                    |
-| `apps/functions` | Lambda for Notion webhooks and scheduled SMS                   |
-| `apps/example`   | Example app in local, dev and prod K3s                         |
-| `packages/`      | Svelte UI, Pulumi helpers, Helm charts, images and tests       |
-| `infra/`         | Pulumi for AWS, Cloudflare, GitHub, Tailscale, Hetzner and OVH |
-| `k3s/`           | Kustomize overlays for local, dev and prod                     |
-| `scripts/`       | Setup, cluster deployment, lint and formatting                 |
-| `templates/`     | Desktop and mobile starters, never deployed                    |
+1. **IAM Identity Center (`us-west-1`)** — Open **Users → Add user** and grant `AdministratorAccess`
+   on `pandoks-dev` (leave production unassigned, or `ReadOnlyAccess` for logs; admins get both).
+2. **Access** — Invite them to the GitHub repo (and [Tailscale](https://tailscale.com/download) for
+   cloud clusters).
+3. **Onboarding** — Have them run `./scripts/setup.sh`.
 
-- **On push** · GitHub Actions checks affected packages and publishes images and charts to GHCR.
-- **On `main`** · Pages builds site changes, CI applies Pulumi changes and Argo CD syncs production
-  K3s.
+</details>
+
+## Repository Layout
+
+| Directory                             | Contents                                                                                        |
+| :------------------------------------ | :---------------------------------------------------------------------------------------------- |
+| [`apps/web`](./apps/web/)             | SvelteKit site and blog on Cloudflare Pages                                                     |
+| [`apps/functions`](./apps/functions/) | AWS Lambda for Notion webhooks and scheduled SMS                                                |
+| [`apps/example`](./apps/example/)     | Example app deployed to local, dev, and prod K3s                                                |
+| [`packages/`](./packages/)            | Svelte UI, Pulumi helpers, Helm charts, images, and tests                                       |
+| [`infra/`](./infra/)                  | [Pulumi](https://www.pulumi.com/docs/) for AWS, Cloudflare, GitHub, Tailscale, Hetzner, and OVH |
+| [`k3s/`](./k3s/)                      | [Kustomize overlays and Argo CD](./k3s/README.md) for local, dev, and prod                      |
+| [`scripts/`](./scripts/)              | Setup, bootstrap, [cluster CLI](./scripts/cluster/README.md), lint, and formatting              |
+| [`templates/`](./templates/)          | Desktop and mobile starters, never deployed                                                     |
+
+- **On push** — GitHub Actions checks affected packages and publishes branch images and charts to
+  GHCR.
+- **On `main`** — Pages deploys site edits, CI applies `production` Pulumi changes, and Argo CD
+  syncs production K3s.
 
 ## Local Kubernetes
 
-Run k3d in [Docker](https://docs.docker.com/get-docker/) with shared `dev` outputs. No personal
-stack needed.
+Run a local K3s mirror in [Docker](https://docs.docker.com/get-docker/) with [k3d](https://k3d.io/)
+using shared `dev` stack outputs.
 
 ```sh
 pnpm local:init
 ```
 
-[Individual steps](#local-cluster) · `pnpm local:destroy` removes the cluster, dependencies and
-Docker volumes.
+**Teardown** · `pnpm local:destroy` deletes the cluster, local dependencies, and Docker volumes.
+
+<details>
+<summary><strong>Run local cluster steps individually</strong></summary>
+
+Bootstrap Helm charts and CRDs once on a fresh cluster before applying the `local` overlay.
+
+```sh
+pnpm cluster k3d deps up
+pnpm cluster k3d up
+pnpm local:build && pnpm local:push
+pnpm cluster deploy local --bootstrap --kubeconfig "$(k3d kubeconfig write local-cluster)"
+pnpm cluster deploy local --kubeconfig "$(k3d kubeconfig write local-cluster)"
+```
+
+Related guides: [Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README.md) ·
+[Chart tests](./packages/e2e/README.md)
+
+</details>
 
 ## Infrastructure
 
-| Stack              | Deployment              |
-| :----------------- | :---------------------- |
-| `<personal-stack>` | Developer · own API     |
-| `dev`              | Admin · shared services |
-| `production`       | CI on `main` only       |
+| Stack              | Deployment                                                               |
+| :----------------- | :----------------------------------------------------------------------- |
+| `<personal-stack>` | Developer · isolated app API (`api.<personal-stack>.pandoks.com`)        |
+| `dev`              | Admin · shared K3s, runners, backups, device login, k3d outputs          |
+| `production`       | CI on `main` only · `api.pandoks.com`, Tailscale ACL, Pages, GitHub, OVH |
 
-- **AWS** · Personal and dev use `pandoks-dev`. Production uses `pandoks-production`.
-- **State** · Cloudflare R2, with KMS-encrypted secrets. Submit shared config by PR.
-- **Scope** · Shared stacks manage K3s, EC2 runners, backups, S3 and GitHub environments.
-- **APIs** · `api.dev.pandoks.com` in dev and `api.pandoks.com` in production.
+- **AWS accounts** — Personal and `dev` use `pandoks-dev`; `production` uses `pandoks-production`.
+- **State & secrets** — Cloudflare R2 (`Pulumi.yaml`) with AWS KMS encryption; shared configs ship
+  by PR.
 
-### Personal stack
+> [!IMPORTANT]
+> **Never deploy the `production` Pulumi stack locally.**
+>
+> For a first deploy, merge the setup PR to `main` and wait for
+> [deploy-infra.yaml](./.github/workflows/deploy-infra.yaml) before deploying `dev`.
 
-Replace `alice` with your stack name. This copies `dev` config for `api.alice.pandoks.com`.
+<details>
+<summary><strong>Create a personal stack</strong> &nbsp; <sup><samp>OPTIONAL</samp></sup></summary>
+
+Replace `alice` with your stack name to copy `dev` config and deploy `api.alice.pandoks.com`.
 
 ```sh
 stack=alice
@@ -123,121 +159,182 @@ pulumi stack init "$stack" --no-select \
 pulumi up --stack "$stack"
 ```
 
-| Task           | Command                               |
-| :------------- | :------------------------------------ |
-| Fresh checkout | `pulumi config refresh --stack alice` |
-| Preview        | `pulumi preview --stack alice`        |
-| Deploy         | `pulumi up --stack alice`             |
+| Task                        | Command                               |
+| :-------------------------- | :------------------------------------ |
+| Restore in a fresh checkout | `pulumi config refresh --stack alice` |
+| Preview changes             | `pulumi preview --stack alice`        |
+| Deploy changes              | `pulumi up --stack alice`             |
 
-### Use the production AWS profile
+</details>
 
-Prefix each command with `AWS_PROFILE=pandoks-production`. **Never export it or deploy the
-production stack locally.**
+<details>
+<summary><strong>Use the production AWS profile</strong></summary>
+
+Prefix each production command with `AWS_PROFILE=pandoks-production`. **Never export it** — an
+export can leave later AWS commands targeting production.
 
 ```sh
 pnpm sso --profile pandoks-production
 AWS_PROFILE=pandoks-production aws sts get-caller-identity
 ```
 
-Outside CI, `mise exec` and shims reset the production profile to dev or the saved device profile.
+Outside CI, `mise exec` and shims reset `pandoks-production` to `pandoks-dev` or the saved device
+profile ([mise.toml](./mise.toml)). Override `AWS_CONFIG_FILE` in gitignored `mise.local.toml` if
+you need custom profiles.
 
-## Device login
+</details>
 
-**Always-on hosts** · A 365-day certificate grants one-hour IAM Roles Anywhere sessions in
-`pandoks-dev` only.
+## Device Login
 
-- **Admin** · Deploy `dev` first. Use SSO on both AWS accounts.
-- **Host** · OpenSSL 3.5+ for ML-DSA-65. On macOS, put Homebrew OpenSSL before `/usr/bin`.
-- **mise** · Installs `aws_signing_helper` on macOS and Linux and loads `~/.pandoks/device-login/`
-  across worktrees.
+Always-on hosts use a client certificate (default `365` days, configurable `1–3650` within the
+10-year root CA) to request one-hour IAM Roles Anywhere sessions in **`pandoks-dev` only**.
+
+- **Admin** — Deploy `dev` first and sign in with SSO on both AWS accounts.
+- **Host** — OpenSSL 3.5+ for `ML-DSA-65` (on macOS, put Homebrew OpenSSL before `/usr/bin` on
+  `PATH`).
+- **mise** — Automatically installs `aws_signing_helper` on macOS/Linux and loads
+  `~/.pandoks/device-login/` across worktrees.
 
 > [!IMPORTANT]
-> If setup uses SSO, it clears all cached AWS SSO sessions on this host.
+> Whenever setup uses SSO, it runs `aws sso logout` afterward — **clearing all cached AWS SSO
+> sessions on this host**.
 
 ```sh
 ./scripts/setup.sh --device
 ```
 
-1. Choose a unique name at the prompt or pass it as `--device <device-name>`.
-2. Review the targeted `pulumi up --stack dev` if the name is new.
-3. Submit `Pulumi.dev.yaml` changes by PR to keep access.
+1. Enter a unique device name at the prompt (or pass `--device my-host`).
+2. Confirm the targeted `pulumi up --stack dev` if the host is new.
+3. Open a PR for `Pulumi.dev.yaml` so later deploys keep the host allowlisted.
 
-**Verify in a fresh shell** · Look for `assumed-role/device-login/` in the ARN.
+Verify in a fresh shell (look for `assumed-role/device-login/`):
 
 ```sh
 aws sts get-caller-identity --query Arn --output text
 ```
 
-### Certificate renewal
+| Rerun behavior             | Result                                        |
+| :------------------------- | :-------------------------------------------- |
+| `30+` days left            | Reuses the valid certificate                  |
+| Under `30` days or expired | Renews automatically for `365` days           |
+| `--days N` (`1–3650`)      | Forces immediate reissue with custom lifetime |
 
-Rerun `./scripts/setup.sh --device`. Press Enter to keep the saved name.
-
-| On rerun                 | Result                      |
-| :----------------------- | :-------------------------- |
-| 30+ days left            | Reuse the valid certificate |
-| Under 30 days or expired | Renew for 365 days          |
-| `--days` set (1–3650)    | Reissue immediately         |
-
-**Two-year example** · The 10-year CA must remain valid.
+Custom lifetime or forced early renewal example:
 
 ```sh
 ./scripts/setup.sh --device --days 730
 ```
 
-[Revoke a host](#revoke-a-host) · [Disable device login](#disable-device-login) ·
-[Rotate a leaked CA](#rotate-a-leaked-ca)
+<details>
+<summary><strong>Revoke, emergency disable, and CA rotation</strong> &nbsp; <sup><samp>RECOVERY</samp></sup></summary>
 
-## New-org setup
+Set `DeviceLoginPolicyArns` in `Pulumi.dev.yaml` to narrow the default `AdministratorAccess` in dev.
 
-**Admins only** · Bootstrap creates empty `production` and `dev` stacks. Deploy them separately.
+#### Revoke a host
 
-### 1. Prepare the accounts
+Renewal leaves older unexpired certificates valid. Revoking the device name blocks new sessions for
+every cert with that name (live 1-hour sessions last until expiry unless
+[revoked in IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html)).
 
-1. **AWS Organizations** · From the management account, create `pandoks-production` and
-   `pandoks-dev` with separate root emails.
-2. **IAM Identity Center** · Enable in `us-west-1`. Create and assign `AdministratorAccess` to
-   yourself on both accounts.
-3. **Providers** · Get GitHub repo admin, Cloudflare R2 and the `pandoks.com` zone.
-   [Check existing resources](#existing-resources) before reuse.
+1. Move the name from `DeviceLoginDeviceNames` to `DeviceLoginRevokedDeviceNames` in
+   `Pulumi.dev.yaml`.
+2. Merge the PR and run `pulumi up --stack dev`. Re-enroll under a new name.
 
-| Config | Set                                                                  |
-| :----- | :------------------------------------------------------------------- |
-| AWS    | `sso_start_url` and both IDs in `.aws/config`                        |
-| Pulumi | New R2 bucket and Cloudflare ID in `Pulumi.yaml` under `backend.url` |
-| Stacks | `aws:allowedAccountIds` per account                                  |
+#### Emergency disable
 
-**Clear old settings**
+Sign in with admin SSO so commands keep working while device login is disabled.
 
-- `Pulumi.production.yaml` and `Pulumi.dev.yaml` · `secretsprovider`, `encryptedkey` and all
-  `secure:` entries
-- Dev only · `DeviceLoginCaCertificate`
-- GitHub · Stale `AWS_ROLE_ARN` repo variable
+```sh
+pnpm sso --profile pandoks-dev
+profile_arn=$(AWS_PROFILE=pandoks-dev pulumi stack output --stack dev DeviceLoginProfileArn)
+anchor_arn=$(AWS_PROFILE=pandoks-dev pulumi stack output --stack dev DeviceLoginTrustAnchorArn)
+aws rolesanywhere disable-profile --profile pandoks-dev --profile-id "${profile_arn##*/}"
+aws rolesanywhere disable-trust-anchor --profile pandoks-dev --trust-anchor-id "${anchor_arn##*/}"
+```
 
-### 2. Bootstrap both accounts
+#### Rotate a leaked CA
 
-Use OpenSSL 3.5+. Expect AWS SSO, GitHub, Cloudflare and three R2 token prompts.
+Keep device login disabled until rotation finishes.
+
+1. Remove the CA cert config and signing key:
+
+   ```sh
+   AWS_PROFILE=pandoks-dev pulumi config rm --stack dev DeviceLoginCaCertificate
+   aws ssm delete-parameter --profile pandoks-production --region us-west-1 --name /device-login/ca-key
+   ```
+
+2. If hosts had `AdministratorAccess`, revoke the
+   [dev R2 token](https://developers.cloudflare.com/r2/api/tokens/) in Cloudflare and delete its SSM
+   copy:
+
+   ```sh
+   aws ssm delete-parameter --profile pandoks-dev --region us-west-1 --name /pulumi/r2-state-credentials
+   ```
+
+3. Wait at least 30 seconds, then run `./scripts/bootstrap.sh` to create the new CA (and replacement
+   R2 token if deleted).
+4. Rotate exposed dev secrets at their source and merge the updated `Pulumi.dev.yaml`.
+5. Restore access and re-enroll every host:
+
+   ```sh
+   AWS_PROFILE=pandoks-dev pulumi up --refresh --stack dev
+   ```
+
+   Then rerun `./scripts/setup.sh --device` on each host.
+
+</details>
+
+## New-Org Setup
+
+One-time admin bootstrap provisions AWS, Cloudflare, and GitHub prerequisites, the device CA, and
+**empty** `production` and `dev` stacks.
 
 ```sh
 ./scripts/bootstrap.sh
 ```
 
-| Target        | What bootstrap creates                                               |
-| :------------ | :------------------------------------------------------------------- |
-| Cloudflare    | R2 state bucket from `backend.url`                                   |
-| Both accounts | KMS keys, SSM tokens and missing stacks                              |
-| Production    | GitHub OIDC role and CA signing key in SSM                           |
-| Repo          | `AWS_ROLE_ARN`, `AWS_REGION` and CA certificate in `Pulumi.dev.yaml` |
+| Target               | Provisioned                                                                                                     |
+| :------------------- | :-------------------------------------------------------------------------------------------------------------- |
+| Cloudflare           | R2 state bucket from `backend.url` (`pandoks-pulumi-state`)                                                     |
+| `pandoks-production` | KMS `alias/pulumi-production`, SSM R2 tokens &amp; `/device-login/ca-key`, GitHub OIDC role, `production` stack |
+| `pandoks-dev`        | KMS `alias/pulumi-nonproduction`, SSM R2 token, `dev` stack                                                     |
+| GitHub &amp; repo    | Vars `AWS_ROLE_ARN` &amp; `AWS_REGION`, `DeviceLoginCaCertificate` in `Pulumi.dev.yaml`                         |
 
-**Bootstrap complete** means the prerequisites are ready. Existing stacks are skipped.
-[Resource names](#bootstrap-resource-names)
+<details>
+<summary><strong>Full new-org walkthrough</strong> &nbsp; <sup><samp>6 STEPS · ADMIN</samp></sup></summary>
 
-### 3. Request GPU quota
+#### 1. Prepare accounts and repo config
+
+1. **AWS Organizations** — Create `pandoks-production` and `pandoks-dev` with unique root emails.
+2. **IAM Identity Center (`us-west-1`)** — Enable SSO and assign your user `AdministratorAccess` on
+   both accounts.
+3. **Providers** — Ensure GitHub repo admin, Cloudflare R2 + `pandoks.com` zone, and OpenSSL 3.5+.
+
+| File                           | Update                                                                                                                        |
+| :----------------------------- | :---------------------------------------------------------------------------------------------------------------------------- |
+| [`.aws/config`](./.aws/config) | `sso_start_url` and both AWS account IDs                                                                                      |
+| [`Pulumi.yaml`](./Pulumi.yaml) | Fresh R2 bucket and Cloudflare account ID under `backend.url`                                                                 |
+| `Pulumi.{production,dev}.yaml` | `aws:allowedAccountIds`; clear `secretsprovider`, `encryptedkey`, all `secure:` entries, and dev's `DeviceLoginCaCertificate` |
+
+Delete any stale GitHub repo variable `AWS_ROLE_ARN` before bootstrapping.
+
+#### 2. Run bootstrap
+
+Expect AWS SSO, GitHub, Cloudflare, and three R2 API token prompts. Existing stacks are skipped.
+
+```sh
+./scripts/bootstrap.sh
+```
+
+#### 3. Request EC2 GPU quotas
 
 > [!NOTE]
-> Both stacks build GPU runner images in `us-west-2`. New accounts start with **0 On-Demand G and VT
-> vCPUs**.
+> Both stacks bake GPU runner AMIs (`g6.xlarge` and `g5g.2xlarge`) in `us-west-2`
+> ([infra/runner/ami.ts](./infra/runner/ami.ts)). New AWS accounts start with **0 On-Demand G and VT
+> vCPUs** (`L-DB2E81BA`), so the first deploy fails with `VcpuLimitExceeded` until approved.
 
-Include only accounts that need an increase.
+Include only accounts that need an increase, then wait for approval before deploying (new accounts
+can also hit `PendingVerification`):
 
 ```sh
 for profile in pandoks-production pandoks-dev; do
@@ -246,19 +343,16 @@ for profile in pandoks-production pandoks-dev; do
 done
 ```
 
-Wait for approval before deploying or retrying `PendingVerification` or `VcpuLimitExceeded`
-failures.
+#### 4. Set required secrets on both stacks
 
-### 4. Set secrets
-
-List the required key names without exposing values.
+List every required secret name without printing values:
 
 ```sh
 sed -n "s/.*requireSecret('\([^']*\)').*/\1/p" infra/secrets.ts
 ```
 
-Sign in once, then repeat both `config set` commands for each key. Missing secrets block previews
-and deploys.
+Sign in once, then set each key on both stacks (append `--raw < file` for multiline values; pair a
+new `HetznerOriginTlsKey` with `infra/vps/vps.origin.<stage>.csr`):
 
 ```sh
 pnpm sso --profile pandoks-production
@@ -269,12 +363,7 @@ pulumi config set --secret --stack dev NotionApiKey
 AWS_PROFILE=pandoks-production pulumi config set --secret --stack production NotionApiKey
 ```
 
-- **Multiline** · Append `--raw < <file>`.
-- **New `HetznerOriginTlsKey`** · Pair with `infra/vps/vps.origin.<stage>.csr`.
-
-### 5. Deploy production
-
-Review tracked changes before staging. Keep private keys out of Git.
+#### 5. Deploy `production` via PR to `main`
 
 ```sh
 git switch -c infra/new-org
@@ -284,149 +373,78 @@ git push -u origin HEAD && gh pr create
 ```
 
 > [!IMPORTANT]
-> Merge to `main` and wait for `deploy-infra.yaml`. Production defines the Tailscale ACL tags
-> required by dev.
+> Merge to `main` and wait for [deploy-infra.yaml](./.github/workflows/deploy-infra.yaml) to finish.
+> Production owns the Tailscale ACL tags required by `dev`.
 
-### 6. Deploy dev
+#### 6. Deploy `dev` locally
 
 ```sh
 git switch main && git pull
 pulumi up --stack dev
 ```
 
-You can now [enroll hosts](#device-login) or [start cloud clusters](#cloud-clusters).
+Once live, [enroll hosts](#device-login) or bring up cloud clusters below.
 
-### Add a developer
+</details>
 
-1. **IAM Identity Center** · In `us-west-1`, choose **Users → Add user**.
-2. **AWS** · Grant `AdministratorAccess` on `pandoks-dev`. Production logs only need
-   `ReadOnlyAccess`.
-3. **GitHub** · Invite them to the repo. Add Tailscale for cloud clusters.
-4. **Laptop** · Run `./scripts/setup.sh`. No production, Cloudflare or Hetzner credentials required.
+<details>
+<summary><strong>Cloud clusters, resource names, and existing orgs</strong> &nbsp; <sup><samp>REFERENCE</samp></sup></summary>
 
-## Cluster commands
+#### Cloud clusters
 
-### Local cluster
-
-To run `pnpm local:init` step by step, bootstrap Helm charts and CRDs once before applying the
-overlay.
-
-```sh
-pnpm cluster k3d deps up
-pnpm cluster k3d up
-pnpm local:build && pnpm local:push
-pnpm cluster deploy local --bootstrap --kubeconfig "$(k3d kubeconfig write local-cluster)"
-pnpm cluster deploy local --kubeconfig "$(k3d kubeconfig write local-cluster)"
-```
-
-### Cloud clusters
-
-1. Raise `CONTROL_PLANE_NODE_COUNT` in `infra/vps/vps.ts`. Merge to deploy production.
-2. On updated `main`, run `pulumi up --stack dev`.
-3. Wait for Tailscale’s `<dev|prod>-cluster` proxy and `<stage>-hetzner-<type>-server-<i>` nodes.
+1. Raise `CONTROL_PLANE_NODE_COUNT` in [`infra/vps/vps.ts`](./infra/vps/vps.ts), merge to deploy
+   `production`, then run `pulumi up --stack dev` from updated `main`.
+2. Wait for Tailscale proxy `<dev|prod>-cluster` (`<stage>-hetzner-<type>-server-<i>`), then deploy:
 
 ```sh
 tailscale configure kubeconfig dev-cluster
 pnpm cluster deploy dev --bootstrap && pnpm cluster deploy dev
 ```
 
-[Production K3s recovery](./scripts/cluster/README.md#cloud-cluster-hetzner-via-tailscale) · Reserve
-manual `workflow_dispatch` for recovery.
+For one-time `prod` cluster bring-up, see
+[Cluster CLI](./scripts/cluster/README.md#cloud-cluster-hetzner-via-tailscale) (reserve manual
+`workflow_dispatch` for recovery).
 
-## Device recovery
+#### Resource names
 
-Set `DeviceLoginPolicyArns` to narrow the default `AdministratorAccess` in dev.
+| Resource              | Name                                                                 |
+| :-------------------- | :------------------------------------------------------------------- |
+| R2 state bucket       | `pandoks-pulumi-state`                                               |
+| KMS aliases           | `alias/pulumi-nonproduction` (dev), `alias/pulumi-production` (prod) |
+| GitHub OIDC role      | `PandoksGithubActions`                                               |
+| SSM (both accounts)   | `/pulumi/r2-state-credentials`                                       |
+| SSM (production only) | `/pulumi/r2-state-read-credentials`, `/device-login/ca-key`          |
 
-### Revoke a host
-
-Renewal leaves older certificates valid. Revoke the name to block new sessions for all of them.
-
-1. In `Pulumi.dev.yaml`, move the name from `DeviceLoginDeviceNames` to
-   `DeviceLoginRevokedDeviceNames`.
-2. Merge and run `pulumi up --stack dev`. Re-enroll under a new name.
-
-Existing sessions last up to an hour unless
-[revoked separately in IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html).
-
-### Disable device login
-
-Use admin SSO to retain access.
-
-```sh
-pnpm sso --profile pandoks-dev
-profile_arn=$(AWS_PROFILE=pandoks-dev pulumi stack output --stack dev \
-  DeviceLoginProfileArn)
-anchor_arn=$(AWS_PROFILE=pandoks-dev pulumi stack output --stack dev \
-  DeviceLoginTrustAnchorArn)
-aws rolesanywhere disable-profile --profile pandoks-dev \
-  --profile-id "${profile_arn##*/}"
-aws rolesanywhere disable-trust-anchor --profile pandoks-dev \
-  --trust-anchor-id "${anchor_arn##*/}"
-```
-
-### Rotate a leaked CA
-
-Keep device login disabled until rotation is complete.
-
-1. Remove the old certificate and signing key.
-
-   ```sh
-   AWS_PROFILE=pandoks-dev pulumi config rm --stack dev DeviceLoginCaCertificate
-   aws ssm delete-parameter --profile pandoks-production \
-     --region us-west-1 --name /device-login/ca-key
-   ```
-
-2. If hosts had `AdministratorAccess`, revoke the
-   [dev R2 token](https://developers.cloudflare.com/r2/api/tokens/) in Cloudflare, then delete its
-   SSM copy.
-
-   ```sh
-   aws ssm delete-parameter --profile pandoks-dev \
-     --region us-west-1 --name /pulumi/r2-state-credentials
-   ```
-
-3. Wait at least 30 seconds. Run `./scripts/bootstrap.sh` to replace the CA and any missing token.
-4. Rotate exposed dev secrets at their source. Merge the new secrets and CA in `Pulumi.dev.yaml`.
-
-**Restore access** · After fixing the issue, run
-`AWS_PROFILE=pandoks-dev pulumi up --refresh --stack dev`. If the CA changed, rerun
-`./scripts/setup.sh --device` on every host.
-
-## Infrastructure reference
-
-| Shared stack | Additional resources                                                     |
-| :----------- | :----------------------------------------------------------------------- |
-| Dev          | Device login and local k3d outputs                                       |
-| Production   | Tailscale ACL, Pages, GitHub rules and secrets, Argo CD user and OVH VPS |
-
-### Bootstrap resource names
-
-- **R2** · `pandoks-pulumi-state` in this repo
-- **KMS** · `alias/pulumi-nonproduction` (dev) and `alias/pulumi-production`
-- **GitHub OIDC** · `PandoksGithubActions`
-- **SSM** · `/pulumi/r2-state-credentials` in both accounts
-- **Production SSM** · `/pulumi/r2-state-read-credentials` and `/device-login/ca-key`
-- **Dev CA** · `DeviceLoginCaCertificate` in `Pulumi.dev.yaml`
-
-Override `AWS_CONFIG_FILE` in gitignored `mise.local.toml`. Personal `Pulumi.<personal-stack>.yaml`
-files are also gitignored.
-
-### Existing resources
+#### Reusing a tailnet or switching provider accounts
 
 > [!WARNING]
 > Production replaces the tailnet ACL. With zero nodes (default), deploys delete devices matching
-> the stage prefix (`prod` or `dev`), `tag:k8s` and the stage tag.
+> the stage prefix (`prod` or `dev`), `tag:k8s`, and the stage tag.
 
-Release or rename conflicting S3 buckets, API domains, Cloudflare and Hetzner resources.
+Release or rename conflicting S3 buckets, API domains, and Cloudflare/Hetzner resources first.
 
-| Provider   | Check before switching accounts            |
-| :--------- | :----------------------------------------- |
-| Cloudflare | Domain and Pages project                   |
-| GitHub     | Organization, repo and GHCR registry       |
-| Tailscale  | Owner, domain, hostnames and cluster admin |
-| OVH        | Application key and VPS                    |
+| Provider   | Update before switching accounts            |
+| :--------- | :------------------------------------------ |
+| Cloudflare | Domain and Pages project                    |
+| GitHub     | Organization, repo, and GHCR registry       |
+| Tailscale  | Owner, domain, hostnames, and cluster admin |
+| OVH        | Application key and VPS                     |
 
-Check `infra/`, `k3s/`, `apps/example/kube/`, `scripts/cluster/deploy.sh`, `.github/workflows/` and
-`renovate.json`.
+Also check `infra/`, `k3s/`, `apps/example/kube/`, `scripts/cluster/deploy.sh`,
+`.github/workflows/`, and `renovate.json`.
 
-[Back to top](#pandoks)
+</details>
+
+---
+
+<p align="center">
+  <a href="#pandoks">
+    <img src="./apps/web/static/favicon/favicon.svg" width="32" height="32" alt="Pandoks">
+  </a>
+  <br>
+  <samp>
+    <a href="https://pandoks.com">pandoks.com</a> &nbsp;·&nbsp;
+    <a href="#getting-started">Get&nbsp;started</a> &nbsp;·&nbsp;
+    <a href="#pandoks">Back&nbsp;to&nbsp;top</a>
+  </samp>
+</p>
