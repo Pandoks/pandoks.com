@@ -226,13 +226,13 @@ Add the file to `apps/myapp/kube/kustomization.yaml` and `apps/myapp/kube` to
 [apps/example/kube/postgres.yaml](/apps/example/kube/postgres.yaml) for a full example.
 
 To pin Patroni to the dedicated database nodes (label and taint `role=db`), patch the HelmChart in
-the cloud overlay, since local k3d has no such nodes. Put the patch in the app's
-`cluster-patch.yaml` and add it to the `patches` in
-[k3s/overlays/cluster/kustomization.yaml](/k3s/overlays/cluster/kustomization.yaml), which `dev` and
+the shared overlay, since local k3d has no such nodes. Put the patch in the app's
+`shared-patch.yaml` and add it to the `patches` in
+[k3s/overlays/shared/kustomization.yaml](/k3s/overlays/shared/kustomization.yaml), which `dev` and
 `prod` share:
 
 ```yaml
-# apps/myapp/kube/cluster-patch.yaml
+# apps/myapp/kube/shared-patch.yaml
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:

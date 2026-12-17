@@ -44,7 +44,8 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    that process runs from this checkout; otherwise tell me. `pulumi preview` changes nothing, but
    `pulumi up` on `dev` with zero nodes deletes Tailscale devices tagged for `dev`. Run `pulumi up`,
    `refresh`, `destroy`, or `stack init` only when I ask. If AWS credentials are missing or expired,
-   ask me to run `pnpm sso`.
+   ask me to run `pnpm sso` (on device-login hosts: `./scripts/setup.sh --device [<device-name>]` to
+   renew the cert, or `pnpm sso --profile pandoks-production` for prod).
 3. **Editing my checkout from an experiment.** Use absolute paths in experiment copies;
    `mise exec -C <dir>` runs inside `<dir>`, so never point it at my checkout. Leave my staged and
    unstaged changes alone.
@@ -52,19 +53,20 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    `pnpm cluster k3d up` does, so save `kubectl config current-context` first and switch back.
    Target k3d with `kubectl --context k3d-local-cluster` and
    `printf 'y\n' | mise exec -- pnpm cluster deploy local --kubeconfig "$(mise exec -- k3d kubeconfig write local-cluster)"`.
-5. **Leaking secrets.** `--show-secrets` output, `pulumi config get` of a secret, SSM `/pulumi/` and
-   `/kubernetes/` values, and cluster `Secret`s are real credentials: never print, commit, or paste
-   them, and inspect manifests with `kustomize build`. New secrets go in `infra/secrets.ts`; a
-   missing value fails every preview and deploy of its stack, so set yours with
-   `pulumi config set --secret --raw --stack <stack> <Name> < <file>` and ask me for production's.
+5. **Leaking secrets.** `--show-secrets` output, `pulumi config get` of a secret, SSM `/pulumi/`,
+   `/kubernetes/`, and `/device-login/` values, and cluster `Secret`s are real credentials: never
+   print, commit, or paste them, and inspect manifests with `kustomize build`. New secrets go in
+   `infra/secrets.ts`; a missing value fails every preview and deploy of its stack, so set yours
+   with `pulumi config set --secret --raw --stack <stack> <Name> < <file>` and ask me for
+   production's.
 
 ## How changes ship
 
 - Every branch push runs `pipeline.yaml`: `changes.yaml` picks what runs from the changed paths,
   then `checks.yaml`, `security.yaml`, `tests.yaml`, `build.yaml`, `e2e.yaml`, and `publish.yaml`
-  (branch-tagged GHCR images and charts, only once everything else passes). `claude-review.yaml`
-  reviews each PR, `security-audit.yaml` rescans daily, and Cloudflare Pages previews `apps/web`.
-  Required checks are the `*-pass` aggregates, and a PR must be up to date with `main` to merge.
+  (branch-tagged GHCR images and charts, only once everything else passes). `ai-review.yaml` reviews
+  each PR, `security-audit.yaml` rescans daily, and Cloudflare Pages previews `apps/web`. Required
+  checks are the `*-pass` aggregates, and a PR must be up to date with `main` to merge.
 - GHCR keeps every `main` image and chart version, since chart defaults pin their digests. Only a
   deleted branch's versions and untagged orphans are deleted.
 - Merging to `main` runs `deploy-infra.yaml`: `pulumi up --refresh --run-program --stack production`
@@ -90,9 +92,12 @@ system-wide. Agent shells usually don't activate mise, so `pnpm` is missing and 
 are unpinned globals; run repo commands, `kubectl` included, as `mise exec -- <cmd>` from inside the
 checkout.
 
-- `./scripts/setup.sh` installs tools/deps, signs into `pandoks-dev` SSO, and adds the Pulumi state
-  profile; `pnpm bootstrap` (mine to run) creates both accounts' KMS keys, SSM R2 tokens, R2 state
-  buckets, and the prod CI role.
+- `./scripts/setup.sh` sets up tools (including `aws_signing_helper` via mise), deps and AWS login.
+  `--device [<name>] [--days <1-3650>]` enrolls/renews a dev host in `~/.pandoks/device-login/`,
+  renewing on rerun when `<30` days remain or forcing reissue when `--days` is passed, updates
+  `Pulumi.dev.yaml` and runs a targeted `pulumi up --stack dev` when needed, and logs out of SSO if
+  used. `./scripts/bootstrap.sh` (mine to run) creates KMS keys, SSM R2 tokens, R2 buckets, prod CI
+  role, missing `production`/`dev` stacks, and the device-login CA.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
@@ -116,7 +121,7 @@ checkout.
 - Prove changes through their real entry point:
   - Cluster behavior (`k3s/`, `apps/*/kube`, charts, cluster images): render, deploy to local k3d,
     and exercise it, including the failure paths you touched. k3d has no ArgoCD and skips
-    `k3s/overlays/cluster` (AWS secret store, Tailscale operator, upgrade controller); for those,
+    `k3s/overlays/shared` (AWS secret store, Tailscale operator, upgrade controller); for those,
     render the `dev` and `prod` overlays and build the image instead of forcing them onto k3d. Run a
     changed chart's e2e suite if it has one.
   - `scripts/`: run the real CLI for each result and failure path you touched, argument errors
@@ -150,6 +155,21 @@ Before calling infra, cluster, or tooling work done, check:
   versions (`pnpm add -E`). Pin each copy of a shared version and let Renovate sync them; never read
   or symlink one from another. Gate risky bumps behind Dependency Dashboard approval instead of
   disabling or capping them.
+
+## Root README style
+
+- Center only the hero header and footer. Hero uses the project icon, name, concise description,
+  linked badges, and short `<samp>` navigation links in page order. Keep the body left-aligned.
+- Keep the root README self-contained for developer, device, and admin workflows (use same-page
+  links instead of sending readers across files). Keep everyday commands visible at top level; tuck
+  infrequent admin, optional, and recovery procedures into a small set of `<details>` dropdowns.
+- Keep both visible sections and open dropdowns light and scannable: one line of context, copyable
+  `sh`/`zsh`-safe command blocks (no inline comments or shell-redirection placeholders; separate
+  setup, teardown, and recovery), bullets for prerequisites, numbered steps for ordered actions,
+  two-column tables for choices/references, and GitHub alerts for consequences. No dense paragraphs,
+  emoji, diagrams, or decorative clutter.
+- Check the rendered page at phone and desktop widths (collapsed and expanded). Verify links and
+  shell blocks, and keep navigation and tables within the viewport.
 
 ## Code style
 
@@ -218,7 +238,7 @@ that can't happen, or for compatibility code for old data or deploy order during
 
 - A new way to change production outside the `main` deploy, such as production commands added to
   scripts or workflows, weakened `protect` or `retain`, or stage checks that confuse production with
-  other stages. The existing `deploy-infra.yaml` dispatch, `pnpm bootstrap`, and
+  other stages. The existing `deploy-infra.yaml` dispatch, `./scripts/bootstrap.sh`, and
   `pnpm cluster deploy prod` recovery paths are intended; new callers of them aren't, except local
   `--dry-run` previews, tests that stub Pulumi and `kubectl`, and Argo Applications in the `prod`
   overlay that render `main`. Safe path: `isProduction` in `infra/` and the `prod` overlay in

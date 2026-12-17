@@ -32,5 +32,6 @@ metadata:
   name: kube-prometheus-stack-grafana
   namespace: monitoring
   annotations:
+    tailscale.com/expose: 'true'
     tailscale.com/hostname: prod-grafana
     tailscale.com/tags: tag:k8s,tag:prod

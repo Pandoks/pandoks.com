@@ -109,7 +109,6 @@ if (isProduction && githubEnvironment) {
     },
     { dependsOn: tailscaleAcl }
   );
-  // NOTE: deploy-infra.yaml joins with it after `pulumi up`, so a new client works in the same run.
   outputs.TailscaleProductionOauthSecret = githubProductionOauthClient.key;
 
   // NOTE: Renovate handles the security-PRs, and reads dependabot alerts.

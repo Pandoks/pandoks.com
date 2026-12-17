@@ -76,6 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     env:
+      AWS_PROFILE: pandoks-production
       # NOTE: Pulumi.yaml points at the non-production state bucket
       PULUMI_BACKEND_URL: s3://pandoks-pulumi-state?endpoint=3c8d5c4cf3f877d2b7e81dd40485bdc5.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true&awssdk=v2&profile=pandoks-pulumi-state
     steps:
@@ -102,9 +103,11 @@ jobs:
             'aws ssm get-parameter --region us-west-1 --name /pulumi/r2-state-credentials --with-decryption --query Parameter.Value --output text'
 
       - name: Deploy Pulumi
+        # NOTE: OVH plugin downloads use GitHub's API, which rate-limits anonymous runner IPs.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: pulumi up --yes --refresh --run-program --stack production
 
-      # NOTE: after `pulumi up`, which manages this OAuth client, so a new one works in the same run.
       - name: Read the Tailscale OAuth secret
         id: tailscale-oauth
         run: |
@@ -112,14 +115,12 @@ jobs:
           echo "::add-mask::${oauth_secret}"
           echo "secret=${oauth_secret}" >> "${GITHUB_OUTPUT}"
 
-      # NOTE: with an OAuth client, the action reads only the secret, not the client ID.
       - name: Setup Tailscale
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           oauth-secret: ${{ steps.tailscale-oauth.outputs.secret }}
           tags: tag:ci-production
 
-      # NOTE: production servers ignore user-data changes, so a replaced key reaches the cluster here.
       - name: Sync the External Secrets access key
         run: |
           PEERS=$(sudo tailscale status --peers) || { echo "tailscale status failed"; exit 1; }

@@ -77,5 +77,4 @@ export const secrets = {
   }
 };
 
-// NOTE: sync-notion.yaml reads it from production's stack outputs.
 export const outputs = { NotionApiKey: secrets.notion.ApiKey };

@@ -28,6 +28,14 @@
   "customManagers": [
     {
       "customType": "regex",
+      "managerFilePatterns": ["/^mise\\.toml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+version = \"(?<currentValue>[\\d.]+)\""
+      ],
+      "extractVersionTemplate": "^v?(?<version>[\\d.]+)$"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": ["/(^|/)go\\.work$/"],
       "matchStrings": ["(^|\\n)go (?<currentValue>[\\d.]+)\\s*(\\n|$)"],
       "depNameTemplate": "go",
@@ -79,7 +87,7 @@
       "customType": "regex",
       "managerFilePatterns": [
         "/^infra/vps/cloud-config\\.yaml$/",
-        "/^k3s/overlays/cluster/cluster-upgrade-plan\\.yaml$/",
+        "/^k3s/overlays/shared/cluster-upgrade-plan\\.yaml$/",
         "/^scripts/cluster/k3d\\.sh$/"
       ],
       "matchStrings": ["(?<currentValue>v\\d+\\.\\d+\\.\\d+\\+k3s\\d+)"],
