@@ -1,11 +1,10 @@
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
-  name: main-valkey-main-cluster
+  name: main-clickhouse-main-cluster
   namespace: kube-system
 spec:
   set:
-    hooks.restartPolicy: Never
-    hooks.backoffLimit: 0
-    hooks.ttlSecondsAfterFinished: 86400 # 24 hours
-    hooks.hookDeletePolicy: before-hook-creation
+    backup.bucket: dev-backups
+    s3.region: auto
+    s3.endpoint: https://3c8d5c4cf3f877d2b7e81dd40485bdc5.r2.cloudflarestorage.com
