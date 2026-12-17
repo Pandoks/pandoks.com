@@ -173,8 +173,10 @@ pulumi stack init "$stack" --no-select \
 <details>
 <summary><strong>Use the production AWS profile</strong></summary>
 
-Prefix each production command with `AWS_PROFILE=pandoks-production`. **Never export it** — an
-export can leave later AWS commands targeting production.
+Prefix each production command with `AWS_PROFILE=pandoks-production` (and `PULUMI_BACKEND_URL`
+pointing to `pandoks-pulumi-state` for `pulumi` commands — see
+[Set required secrets](#4-set-required-secrets-on-both-stacks)). **Never export it** — an export can
+leave later AWS commands targeting production.
 
 ```sh
 pnpm sso --profile pandoks-production
