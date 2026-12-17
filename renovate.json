@@ -28,6 +28,14 @@
   "customManagers": [
     {
       "customType": "regex",
+      "managerFilePatterns": ["/^mise\\.toml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+version = \"(?<currentValue>[\\d.]+)\""
+      ],
+      "extractVersionTemplate": "^v?(?<version>[\\d.]+)$"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": ["/(^|/)go\\.work$/"],
       "matchStrings": ["(^|\\n)go (?<currentValue>[\\d.]+)\\s*(\\n|$)"],
       "depNameTemplate": "go",
