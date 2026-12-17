@@ -99,7 +99,7 @@ fi
         peer_hostname="${peer_address#*,}"
         peer_ip=$(getent hosts "${peer_hostname}" | awk '{ print $1; exit }')
         if [ -z "${peer_ip}" ] || [ "${peer_ip}" = "${peer_address%:*}" ] \
-          || [ "$(valkey-cli --user admin -h "${peer_ip}" cluster myid 2> /dev/null)" != "${peer_id}" ]; then
+          || [ "$(timeout 2 valkey-cli --user admin -h "${peer_ip}" cluster myid 2> /dev/null)" != "${peer_id}" ]; then
           continue
         fi
         echo "Meeting ${peer_hostname} at its new IP ${peer_ip}"

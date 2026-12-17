@@ -581,6 +581,8 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 
 		upgradeValkey(namespace, map[string]string{"cluster.replicasPerMaster": "0"})
 		expectScaledCluster(namespace, 1, 0)
+		Eventually(podNames).WithArguments(namespace).Should(ConsistOf("valkey-vk-0"))
+
 		upgradeValkey(namespace, map[string]string{"cluster.replicasPerMaster": "1"})
 		expectScaledCluster(namespace, 1, 1)
 	})
