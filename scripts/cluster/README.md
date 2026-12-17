@@ -27,14 +27,14 @@ detailed options. Package scripts in `package.json` are wired directly to
 ./scripts/cluster/main.sh k3d <subcommand>
 ```
 
-| Subcommand | Description                                           |
-| ---------- | ----------------------------------------------------- |
-| `up`       | Create `local-cluster` on pandoks-net.                |
-| `down`     | Delete the cluster if it exists.                      |
-| `start`    | Start an existing cluster.                            |
-| `stop`     | Stop the running cluster.                             |
-| `restart`  | Stop and start the cluster sequentially.              |
-| `deps`     | Manage Docker Compose dependencies (up/down/restart). |
+| Subcommand | Description                                                                   |
+| ---------- | ----------------------------------------------------------------------------- |
+| `up`       | Create `local-cluster` on pandoks-net (`agent-2` is the gVisor sandbox node). |
+| `down`     | Delete the cluster if it exists.                                              |
+| `start`    | Start an existing cluster.                                                    |
+| `stop`     | Stop the running cluster.                                                     |
+| `restart`  | Stop and start the cluster sequentially.                                      |
+| `deps`     | Manage Docker Compose dependencies (up/down/restart).                         |
 
 ## deploy
 
@@ -99,6 +99,9 @@ pnpm local:build && pnpm local:push
 ./scripts/cluster/main.sh k3d down
 ./scripts/cluster/main.sh k3d deps destroy
 ```
+
+`k3d up` caches gVisor in `~/.pandoks/gvisor` and bind-mounts it into `agent-2`. If that directory
+is deleted, recreate the cluster with `k3d down` and `k3d up`.
 
 ### Cloud Cluster (Hetzner via Tailscale)
 

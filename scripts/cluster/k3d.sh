@@ -1,5 +1,48 @@
 # shellcheck shell=sh
 
+readonly GVISOR_VERSION='release-20261207.4'
+readonly GVISOR_SHA256_X86_64='f157f9b3e4d3697e66fa94fec803355471de95640a7588a4657b300a8bd89556'
+readonly GVISOR_SHA256_AARCH64='e1cde8fd4574ab0b12bd1610a2af6b6951f0d520668e601dfa1424ffdb54d1c2'
+readonly GVISOR_CACHE_ROOT="${HOME}/.pandoks/gvisor"
+readonly GVISOR_CONFIG_FILE="${GVISOR_CACHE_ROOT}/runsc.toml"
+
+ensure_gvisor() {
+  ensure_gvisor_arch=$(docker info --format '{{.Architecture}}')
+  case "${ensure_gvisor_arch}" in
+    x86_64) ensure_gvisor_sha256="${GVISOR_SHA256_X86_64}" ;;
+    aarch64) ensure_gvisor_sha256="${GVISOR_SHA256_AARCH64}" ;;
+    *) die "Unsupported Docker architecture for gVisor: ${ensure_gvisor_arch}" ;;
+  esac
+
+  ensure_gvisor_version_dir="${GVISOR_CACHE_ROOT}/${GVISOR_VERSION}/${ensure_gvisor_arch}"
+  GVISOR_BIN_DIR="${ensure_gvisor_version_dir}/bin"
+
+  if [ ! -x "${GVISOR_BIN_DIR}/runsc" ]; then
+    ensure_gvisor_url="https://github.com/gvisor/gvisor/releases/download/${GVISOR_VERSION}/gvisor-${ensure_gvisor_arch}.tar.bz2"
+    ensure_gvisor_staging_dir="${ensure_gvisor_version_dir}/staging"
+    ensure_gvisor_tarball="${ensure_gvisor_version_dir}/gvisor.tar.bz2"
+
+    rm -rf "${ensure_gvisor_staging_dir}" "${ensure_gvisor_tarball}"
+    mkdir -p "${ensure_gvisor_staging_dir}"
+
+    echo "Downloading gVisor ${GVISOR_VERSION} (${ensure_gvisor_arch})..."
+    curl -fsSL -o "${ensure_gvisor_tarball}" "${ensure_gvisor_url}"
+    printf '%s  %s\n' "${ensure_gvisor_sha256}" "${ensure_gvisor_tarball}" | sha256sum -c --strict --quiet -
+
+    tar -xjf "${ensure_gvisor_tarball}" -C "${ensure_gvisor_staging_dir}"
+    rm -f "${ensure_gvisor_tarball}"
+
+    rm -rf "${GVISOR_BIN_DIR}" "${GVISOR_CONFIG_FILE}"
+    mv "${ensure_gvisor_staging_dir}" "${GVISOR_BIN_DIR}"
+    log_ok "gVisor ${GVISOR_VERSION} (${ensure_gvisor_arch}) cached"
+  fi
+
+  cat > "${GVISOR_CONFIG_FILE}" << 'EOF'
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
+  runtime_type = "io.containerd.runsc.v1"
+EOF
+}
+
 cmd_deps() {
   [ $# -ge 1 ] || usage_deps 1
   cmd_deps_subcmd="$1"
@@ -52,6 +95,8 @@ cmd_k3d_up() {
     return 1
   fi
 
+  ensure_gvisor
+
   cmd_k3d_up_k3s_image="rancher/k3s:$(echo 'v1.36.5+k3s1' | tr '+' '-')"
   echo "Using k3s image: ${cmd_k3d_up_k3s_image}"
 
@@ -65,6 +110,10 @@ cmd_k3d_up() {
     --k3s-arg "--disable=traefik@server:*" \
     --k3s-arg "--disable=servicelb@server:*" \
     --k3s-arg "--etcd-expose-metrics@server:*" \
+    --k3s-node-label "role=sandbox@agent:2" \
+    --k3s-arg "--node-taint=role=sandbox:NoSchedule@agent:2" \
+    --volume "${GVISOR_BIN_DIR}:/usr/local/bin:ro@agent:2" \
+    --volume "${GVISOR_CONFIG_FILE}:/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/runsc.toml:ro@agent:2" \
     -p "8080:30080@loadbalancer" \
     --network pandoks-net
   log_ok "k3d cluster created"
