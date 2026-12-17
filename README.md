@@ -259,7 +259,7 @@ aws rolesanywhere disable-trust-anchor --profile pandoks-dev --trust-anchor-id "
 ```
 
 Re-enable after fixing (rotate the CA below first if leaked):
-`AWS_PROFILE=pandoks-dev pulumi up --refresh --stack dev`.
+`AWS_PROFILE=pandoks-dev pulumi up --refresh --run-program --stack dev`.
 
 #### Rotate a leaked CA
 
@@ -268,9 +268,9 @@ Keep device login disabled until rotation finishes.
 1. Remove the CA cert config and signing key:
 
    ```sh
-   AWS_PROFILE=pandoks-dev pulumi config rm --stack dev DeviceLoginCaCertificate
-   aws ssm delete-parameter --profile pandoks-production --region us-west-1 \
-     --name /device-login/ca-key
+   AWS_PROFILE=pandoks-dev pulumi config rm --stack dev DeviceLoginCaCertificate \
+     && aws ssm delete-parameter --profile pandoks-production --region us-west-1 \
+       --name /device-login/ca-key
    ```
 
 2. If hosts had `AdministratorAccess`, revoke the
@@ -288,7 +288,7 @@ Keep device login disabled until rotation finishes.
 5. Restore access and re-enroll every host:
 
    ```sh
-   AWS_PROFILE=pandoks-dev pulumi up --refresh --stack dev
+   AWS_PROFILE=pandoks-dev pulumi up --refresh --run-program --stack dev
    ```
 
    Then rerun `./scripts/setup.sh --device` on each host.
@@ -329,6 +329,9 @@ Clear old entries before bootstrapping:
   `secure:` entries.
 - Dev stack — `DeviceLoginCaCertificate`.
 - GitHub — any stale `AWS_ROLE_ARN` repo variable.
+
+Reusing an existing org or switching non-AWS provider accounts? Check **Switching provider
+accounts** under **Manage cloud clusters and reference** below before continuing.
 
 #### 2. Run bootstrap
 
@@ -378,7 +381,7 @@ AWS_PROFILE=pandoks-production pulumi config set --secret --stack production Not
 
 For a new `HetznerOriginTlsKey`, generate each stage's key and CSR (`vps.origin.dev.csr` /
 `vps.origin.prod.csr`) with [`infra/vps/vps.openssl.conf`](./infra/vps/vps.openssl.conf), set the
-private key as `HetznerOriginTlsKey`, and commit only the `.csr` files:
+private key as `HetznerOriginTlsKey`, delete `/tmp/origin.key`, and commit only the `.csr` files:
 
 ```sh
 openssl req -new -newkey rsa:2048 -nodes -config infra/vps/vps.openssl.conf \
@@ -391,19 +394,21 @@ openssl req -new -newkey rsa:2048 -nodes -config infra/vps/vps.openssl.conf \
 > Production replaces the tailnet ACL. With zero nodes (default), deploys delete devices matching
 > the stage prefix (`prod` or `dev`), `tag:k8s`, and the stage tag.
 
-Stage only the updated config files (and any new `.csr` files), never private keys:
+Stage tracked changes only (`git add -u` picks up updated `.csr` files and provider-account edits
+while excluding untracked private keys):
 
 ```sh
 git switch -c infra/new-org \
-  && git add .aws/config Pulumi.yaml Pulumi.production.yaml Pulumi.dev.yaml \
+  && git add -u \
   && git commit -m "update(infra): configure new org stacks" \
   && git push -u origin HEAD \
   && gh pr create
 ```
 
 > [!IMPORTANT]
-> Merge to `main` and wait for [deploy-infra.yaml](./.github/workflows/deploy-infra.yaml) to finish.
-> Production owns the Tailscale ACL tags required by `dev`.
+> Merge to `main` and wait for [deploy-infra.yaml](./.github/workflows/deploy-infra.yaml) to finish
+> (reserve manual `workflow_dispatch` for recovery). Production owns the Tailscale ACL tags required
+> by `dev`.
 
 #### 6. Deploy `dev` locally
 
@@ -432,8 +437,8 @@ Once live, [enroll hosts](#device-login) or bring up cloud clusters below.
      && pnpm cluster deploy dev
    ```
 
-4. For one-time `prod` cluster bring-up (separate from the `production` Pulumi stack; reserve manual
-   `workflow_dispatch` for recovery):
+4. For one-time `prod` cluster bring-up (separate from the `production` Pulumi stack; Argo CD syncs
+   `main` afterward):
 
    ```sh
    tailscale configure kubeconfig prod-cluster \
