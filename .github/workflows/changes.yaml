@@ -75,6 +75,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          predicate-quantifier: some-with-excludes
           base: ${{ steps.released.outputs.source }}
           ref: ${{ steps.released.outputs.source && github.sha || '' }}
           filters: |
@@ -126,6 +127,7 @@ jobs:
               - *needs-mise-setup
             shell:
               - '**/*.sh'
+              - '.editorconfig'
               - '.shellcheckrc'
               - *needs-mise-setup
             helm:
@@ -153,6 +155,8 @@ jobs:
             pulumi:
               - 'Pulumi.yaml'
               - 'Pulumi.production.yaml'
+              - '.github/workflows/deploy-infra.yaml'
+              - '.github/actions/setup-node-pnpm/**'
               - '.github/actions/setup-mise/**'
               - 'mise.toml'
               - 'package.json'
@@ -161,7 +165,8 @@ jobs:
               - 'tsconfig.json'
               - 'infra/**'
               - 'packages/infra/**'
-              - 'apps/!(example)/**'
+              - 'apps/**'
+              - '!apps/example/**'
               - 'packages/svelte/**'
 
       - id: security-changes
@@ -210,6 +215,9 @@ jobs:
               - *needs-node-setup
             release:
               - 'scripts/ci/**'
+              - 'scripts/lib/**'
+              - 'apps/example/kube/**'
+              - 'packages/*/chart/Chart.yaml'
               - 'k3s/components/images/**'
               - '.github/workflows/changes.yaml'
               - '.github/workflows/pipeline.yaml'

@@ -32,6 +32,9 @@ class PublishTests(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
         (self.repo / "application.txt").write_text("full source snapshot\n")
+        (self.repo / "apps/second.yaml").write_text(
+            'kind: HelmChart\nspec:\n  chart: "oci://ghcr.io/pandoks/charts/valkey"\n  version: 0.1.0\n'
+        )
         self.git("add", ".")
         self.git("commit", "-m", "source")
         self.source = self.git("rev-parse", "HEAD")
@@ -88,6 +91,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual((self.work / "output").read_text(), f"revision={release}\n")
         self.assertEqual(self.git("show", f"{release}:SOURCE_REVISION"), self.source)
         self.assertEqual(self.git("show", f"{release}:application.txt"), "full source snapshot")
+        self.assertIn("0.0.0-ci.123.1", self.git("show", f"{release}:apps/second.yaml"))
         pins = self.git("show", f"{release}:{PINS}")
         self.assertEqual(pins.count("sha256:" + "a" * 64), len(self.images))
         for chart in CHARTS:
@@ -122,6 +126,7 @@ class PublishTests(unittest.TestCase):
         self.git("push", "origin", "main")
         self.assertIn("newer main", self.publish(previous=first).stdout)
         self.assertEqual(first, self.release())
+        self.assertEqual((self.work / "output").read_text(), f"revision={first}\n")
 
     def test_release_changed_since_detection_is_never_overwritten(self):
         self.publish()

@@ -48,7 +48,7 @@ for chart in postgres valkey clickhouse; do
 
   export CHART_REF="oci://ghcr.io/pandoks/charts/${chart}" VERSION="${version}"
   yq -i '.version = strenv(VERSION)' "${metadata}"
-  git grep -l -F "chart: ${CHART_REF}" -- 'apps/*.yaml' 'k3s/*.yaml' | while IFS= read -r manifest; do
+  git grep -l -F "${CHART_REF}" -- 'apps/*.yaml' 'k3s/*.yaml' | while IFS= read -r manifest; do
     yq -i '(select(.kind == "HelmChart" and .spec.chart == strenv(CHART_REF)) | .spec.version) = strenv(VERSION)' "${manifest}"
   done
 done

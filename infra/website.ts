@@ -18,6 +18,9 @@ if (isProduction) {
         repoName: githubRepositoryName,
         productionBranch: 'main',
         prCommentsEnabled: true,
+        previewDeploymentSetting: 'custom',
+        previewBranchIncludes: ['*'],
+        previewBranchExcludes: ['deploy/production'],
         pathIncludes: [
           'apps/web/*',
           'package.json',

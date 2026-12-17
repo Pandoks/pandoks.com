@@ -72,16 +72,15 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
 - GHCR keeps every `main` image and chart version (semver and `0.0.0-ci.<run>.<attempt>`), since
   chart defaults and `deploy/production` pin them. Only a deleted branch's versions and untagged
   orphans are deleted.
-- On `main` pushes, `pipeline.yaml` calls reusable `deploy-infra.yaml` (Pulumi `production` + prod's
-  External Secrets access key sync; manual dispatch for recovery) when `changes.yaml`'s `pulumi`
-  filter matches, before `release` publishes a snapshot to `deploy/production` (deploy-key ruleset
-  in `infra/github.ts`; sole writable SSH key `PRODUCTION_DEPLOY_KEY` and `RENOVATE_TOKEN` live in
-  the `main`-only `production` env, and protected repo `GH_TOKEN` is overwritten with `disabled`).
+- After checks, scans, builds and tests pass on `main`, `pipeline.yaml` calls `deploy-infra.yaml`
+  when the `pulumi` filter matches. It deploys Pulumi and syncs the External Secrets access key
+  before release. Only the `production` environment on `main` holds `PRODUCTION_DEPLOY_KEY` and
+  `RENOVATE_TOKEN`. Keep this the only writable deploy key since the ruleset allows all deploy keys.
   `release` writes `SOURCE_REVISION`, first-party image digests in
   `k3s/components/images/kustomization.yaml`, and `0.0.0-ci.<run>.<attempt>` chart versions (reusing
   prior pins for unchanged inputs), then `wait-for-argocd` hard-refreshes `prod-cluster` and waits
   up to 10 minutes for Synced and Healthy. Pages builds `apps/web` on `pathIncludes` in
-  `infra/website.ts`. Argo auto-syncs `k3s/overlays/prod` from `deploy/production` using stock
+  `infra/website.ts` except on `deploy/production`. Argo auto-syncs `k3s/overlays/prod` using stock
   Kustomize (`--load-restrictor LoadRestrictionsNone`) and never prunes: deleted resources stay
   until pruned.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.

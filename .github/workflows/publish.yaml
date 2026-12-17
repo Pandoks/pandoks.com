@@ -5,6 +5,10 @@ permissions:
 
 on:
   workflow_call:
+    outputs:
+      attempt:
+        description: Run attempt that published the release artifacts.
+        value: ${{ github.run_attempt }}
     inputs:
       images:
         description: JSON list of the tested images, as changes.yaml's images output.

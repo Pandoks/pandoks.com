@@ -171,16 +171,17 @@ secret. Once the first `deploy prod` creates it, ArgoCD syncs `k3s/overlays/prod
 
 On `main` pushes, `pipeline.yaml` diffs against the last released `SOURCE_REVISION` on
 `deploy/production` (or selects all inputs on the first release). When `changes.yaml`'s `pulumi`
-filter matches, `pipeline.yaml` calls reusable `deploy-infra.yaml` (also manually dispatchable for
-recovery) to apply Pulumi `production` and sync prod's External Secrets access key before releasing.
-Once all checks, scans, tests, builds, e2e, GHCR publishes, and any `deploy-infra` job pass
-(including manifest-only commits), `release` pushes a snapshot commit to `deploy/production`
-(protected by a deploy-key ruleset from `infra/github.ts`, using `PRODUCTION_DEPLOY_KEY` in the
-`main`-only `production` environment). It writes `SOURCE_REVISION`, replaces first-party image
-digests in [k3s/components/images/kustomization.yaml](components/images/kustomization.yaml), and
-sets first-party charts to `0.0.0-ci.<run>.<attempt>`, reusing previous release pins for unchanged
-inputs. `wait-for-argocd` then triggers a hard refresh on `prod-cluster` and fails unless prod
-becomes Synced and Healthy at that release within 10 minutes.
+filter matches, `pipeline.yaml` waits for checks, scans, builds and tests before calling
+`deploy-infra.yaml` to apply Pulumi `production` and sync prod's External Secrets access key. Once
+all checks, scans, tests, builds, e2e, GHCR publishes, and any `deploy-infra` job pass (including
+manifest-only commits), `release` pushes a snapshot commit to `deploy/production` (protected by a
+deploy-key ruleset from `infra/github.ts`, using `PRODUCTION_DEPLOY_KEY` in the `main`-only
+`production` environment). It writes `SOURCE_REVISION`, replaces first-party image digests in
+[k3s/components/images/kustomization.yaml](components/images/kustomization.yaml), and sets
+first-party charts to `0.0.0-ci.<run>.<attempt>`, reusing previous release pins for unchanged
+inputs. A release retry reads artifacts from the attempt that published them. `wait-for-argocd` then
+triggers a hard refresh on `prod-cluster` and fails unless prod becomes Synced and Healthy at that
+release within 10 minutes.
 
 ## k9s
 
