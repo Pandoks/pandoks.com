@@ -179,9 +179,9 @@ deploy-key ruleset from `infra/github.ts`, using `PRODUCTION_DEPLOY_KEY` in the 
 `production` environment). It writes `SOURCE_REVISION`, replaces first-party image digests in
 [k3s/components/images/kustomization.yaml](components/images/kustomization.yaml), and sets
 first-party charts to `0.0.0-ci.<run>.<attempt>`, reusing previous release pins for unchanged
-inputs. A release retry reads artifacts from the attempt that published them. `wait-for-argocd` then
-triggers a hard refresh on `prod-cluster` and fails unless prod becomes Synced and Healthy at that
-release within 10 minutes.
+inputs. A retry uses the latest successful upload for each image and chart in that run.
+`wait-for-argocd` then triggers a hard refresh on `prod-cluster` and fails unless prod becomes
+Synced and Healthy at that release within 10 minutes.
 
 ## k9s
 

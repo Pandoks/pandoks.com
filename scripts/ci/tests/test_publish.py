@@ -58,7 +58,8 @@ class PublishTests(unittest.TestCase):
         self.env = dict(
             os.environ,
             SOURCE_REVISION=self.source,
-            CHART_VERSION="0.0.0-ci.123.1",
+            GITHUB_RUN_ID="123",
+            GITHUB_RUN_ATTEMPT="1",
             GITHUB_OUTPUT=str(self.work / "output"),
             GITHUB_STEP_SUMMARY=str(self.work / "summary"),
         )
@@ -100,6 +101,17 @@ class PublishTests(unittest.TestCase):
             )
         self.assertEqual(self.git("rev-parse", "HEAD"), self.source)
 
+    def test_partial_rerun_pins_each_published_chart_attempt(self):
+        self.env["GITHUB_RUN_ATTEMPT"] = "2"
+        (self.artifacts / "valkey.version").write_text("0.0.0-ci.123.2\n")
+        self.publish()
+        release = self.release()
+        for chart in CHARTS:
+            version = "0.0.0-ci.123.2" if chart == "valkey" else "0.0.0-ci.123.1"
+            self.assertIn(
+                f"version: {version}", self.git("show", f"{release}:apps/example/kube/{chart}.yaml")
+            )
+
     def test_manifest_only_release_keeps_pins_and_extends_history(self):
         self.publish()
         first = self.release()
@@ -110,7 +122,7 @@ class PublishTests(unittest.TestCase):
         self.git("commit", "-m", "manifest only")
         self.git("push", "origin", "main")
         self.env["SOURCE_REVISION"] = self.git("rev-parse", "HEAD")
-        self.env["CHART_VERSION"] = "0.0.0-ci.124.1"
+        self.env["GITHUB_RUN_ID"] = "124"
         self.publish(previous=first, images="", charts="")
         release = self.release()
         self.assertEqual(self.git("rev-parse", f"{release}^"), first)
@@ -155,6 +167,9 @@ class PublishTests(unittest.TestCase):
             ("patroni.txt", "ghcr.io/pandoks/patroni@sha256:bad\n"),
             ("patroni.txt", f"ghcr.io/pandoks/valkey@sha256:{'b' * 64}\n"),
             ("postgres.version", None),
+            ("postgres.version", "0.0.0-ci.122.1\n"),
+            ("postgres.version", "0.0.0-ci.123.0\n"),
+            ("postgres.version", "0.0.0-ci.123.invalid\n"),
             ("postgres.version", "0.0.0-ci.123.2\n"),
         ]
         for name, value in cases:
@@ -178,7 +193,7 @@ class PublishTests(unittest.TestCase):
             artifact.unlink()
         (self.artifacts / "valkey.txt").write_text(f"ghcr.io/pandoks/valkey@sha256:{'b' * 64}\n")
         (self.artifacts / "valkey.version").write_text("0.0.0-ci.124.1\n")
-        self.env["CHART_VERSION"] = "0.0.0-ci.124.1"
+        self.env["GITHUB_RUN_ID"] = "124"
         self.publish(previous=first, images="valkey", charts="valkey")
         release = self.release()
         pins = self.git("show", f"{release}:{PINS}")

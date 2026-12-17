@@ -39,7 +39,9 @@ for chart in postgres valkey clickhouse; do
   metadata="packages/${chart}/chart/Chart.yaml"
   if [[ ${built_charts} == *" ${chart} "* ]]; then
     version=$(cat "${artifacts}/${chart}.version")
-    [[ ${version} == "${CHART_VERSION}" ]] || die "Chart ${chart} version mismatch. Rerun all jobs."
+    attempt=${version##*.}
+    [[ ${version%.*} == "0.0.0-ci.${GITHUB_RUN_ID}" && ${attempt} =~ ^[1-9][0-9]*$ && ${attempt} -le ${GITHUB_RUN_ATTEMPT} ]] \
+      || die "Chart ${chart} version mismatch. Rerun all jobs."
   elif [[ -n ${previous} ]]; then
     version=$(git show "${previous}:${metadata}" | yq -e .version)
   else

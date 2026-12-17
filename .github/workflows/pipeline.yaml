@@ -187,7 +187,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.publish.result == 'success'
         with:
-          pattern: release-*-${{ needs.publish.outputs.attempt }}
+          pattern: release-*
           merge-multiple: true
           path: ${{ runner.temp }}/release-inputs
 
@@ -195,7 +195,6 @@ jobs:
         id: release
         env:
           SOURCE_REVISION: ${{ github.sha }}
-          CHART_VERSION: 0.0.0-ci.${{ github.run_id }}.${{ needs.publish.outputs.attempt }}
           BUILT_IMAGES: ${{ join(fromJSON(needs.changes.outputs.images).*.name, ' ') }}
           BUILT_CHARTS: ${{ join(fromJSON(needs.changes.outputs.charts).*.name, ' ') }}
           PREVIOUS_RELEASE: ${{ needs.changes.outputs.previous-release }}
