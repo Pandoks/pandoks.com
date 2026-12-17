@@ -26,13 +26,14 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
 
 ## Ways to hurt yourself
 
-1. **Changing production by hand.** Production (the Pulumi `production` stack and the prod cluster)
-   changes when `main` does. Read it to diagnose, but change it no other way: no `pulumi` command
-   against it, not even `pulumi preview`, no `pnpm cluster deploy prod`, not even `--dry-run`, no
-   `gh workflow run deploy-infra.yaml` (it deploys `production`, and its Kubernetes job
-   hard-refreshes prod), and no `kubectl` write to prod, Argo refreshes, syncs, and restarts
-   included. If production needs a manual fix, even when I say ship now, propose the exact command,
-   target, and effect, then wait.
+1. **Changing production by hand.** Production (the Pulumi `production` stack, `deploy/production`,
+   and the prod cluster) changes when `main` does. Read it to diagnose, but change it no other way:
+   no `pulumi` command against it, not even `pulumi preview`, no direct pushes to
+   `deploy/production`, no `pnpm cluster deploy prod`, not even `--dry-run`, no
+   `gh workflow run deploy-infra.yaml` (it deploys `production` and syncs prod's External Secrets
+   access key), and no `kubectl` write to prod, Argo refreshes, syncs, and restarts included. If
+   production needs a manual fix, even when I say ship now, propose the exact command, target, and
+   effect, then wait.
 2. **Deploying a stack by accident.** Pass `--stack <stack>` to every `pulumi` command; mine is
    `pandoks`. `mise.toml` defaults `AWS_PROFILE=pandoks-dev` and `Pulumi.{production,dev}.yaml` pin
    `aws:allowedAccountIds` to their AWS member accounts. For the site, run
@@ -61,25 +62,26 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
 
 ## How changes ship
 
-- Every branch push runs `pipeline.yaml`: `changes.yaml` picks what runs from the changed paths,
-  then `checks.yaml`, `security.yaml`, `tests.yaml`, `build.yaml`, `e2e.yaml`, and `publish.yaml`
-  (branch-tagged GHCR images and charts, only once everything else passes). `ai-review.yaml` reviews
-  each PR, `security-audit.yaml` rescans daily, and Cloudflare Pages previews `apps/web`. Required
-  checks are the `*-pass` aggregates, and a PR must be up to date with `main` to merge.
-- GHCR keeps every `main` image and chart version, since chart defaults pin their digests. Only a
-  deleted branch's versions and untagged orphans are deleted.
-- Merging to `main` runs `deploy-infra.yaml`: `pulumi up --refresh --run-program --stack production`
-  for `Pulumi.yaml`, `Pulumi.production.yaml`, `.github/actions/setup-mise/`, `mise.toml`, root
-  `package.json`/`pnpm-lock.yaml`/`pnpm-workspace.yaml`/`tsconfig.json`, `infra/`,
-  `packages/infra/`, `apps/` (except `example`), and `packages/svelte/`, which then writes the
-  External Secrets access key into prod, plus an Argo hard refresh and wait for Synced and Healthy
-  when `k3s/`, `apps/*/kube/`, or `scripts/cluster/` change. Pages builds `apps/web` when a change
-  matches `pathIncludes` in `infra/website.ts`. Argo auto-syncs everything `k3s/overlays/prod`
-  renders but never prunes: deleted resources stay until pruned.
+- Every branch push (except `deploy/production`) runs `pipeline.yaml`: `changes.yaml` picks what
+  runs from the changed paths (on `main`, against `deploy/production`'s `SOURCE_REVISION`, or all
+  inputs on the first release), then `checks.yaml`, `security.yaml`, `tests.yaml`, `build.yaml`,
+  `e2e.yaml`, and `publish.yaml` (GHCR images and charts, plus `0.0.0-ci.<run>.<attempt>` charts on
+  `main`, once checks pass). `ai-review.yaml` reviews each PR, `security-audit.yaml` scans the
+  production release daily, and Cloudflare Pages previews `apps/web`. Required checks are the
+  `*-pass` aggregates, and a PR must be up to date with `main` to merge.
+- GHCR keeps every `main` image and chart version (semver and `0.0.0-ci.<run>.<attempt>`), since
+  chart defaults and `deploy/production` pin them. Only a deleted branch's versions and untagged
+  orphans are deleted.
+- After checks, scans, builds and tests pass on `main`, the pipeline runs `deploy-infra.yaml` for
+  Pulumi changes before [publishing the release](k3s/README.md#argocd-prod). Only the `production`
+  environment on `main` holds `PRODUCTION_DEPLOY_KEY` and `RENOVATE_TOKEN`. Keep this the only
+  writable deploy key since the ruleset allows all deploy keys. Argo syncs `deploy/production`
+  without pruning. Pages builds `apps/web` on `pathIncludes` in `infra/website.ts` except on that
+  ref.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.
   `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
   get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
-- Labeled PR previews are planned (#115), not built. Keep two cloud clusters, prod and dev: no
+- Labeled PR previews are deferred (#242), not built. Keep two cloud clusters, prod and dev: no
   staging tier, promotion step, or per-PR cluster.
 - PRs get no infra diff: `pulumi preview` decrypts every secret, so never run it with production
   credentials off `main`.
@@ -102,6 +104,7 @@ checkout.
 - `pnpm check` type-checks every package and `infra/`.
 - Tests: `pnpm --filter "...<package>" test:unit` for `web`, `svelte`, `desktop`, and `mobile`;
   `pnpm --filter <package> test` for `prettier` and `valkey`;
+  `python3 -B -m unittest discover -s scripts/ci/tests -v` for CI release tests;
   `go tool ginkgo -p ./packages/<pkg>/e2e` for a package's e2e suite on local k3d
   (`packages/e2e/README.md`).
 - Scoped: `pnpm exec prettier --check <files>`, `pnpm exec eslint [--fix] <files>`, `shellcheck`,
@@ -199,11 +202,11 @@ Before calling infra, cluster, or tooling work done, check:
 - **Containers and manifests:** pin Dockerfile bases, third-party images, and chart defaults as
   `image:tag@sha256:…` in files a Renovate manager matches; no image lock files. Images in raw
   manifests in `k3s/` aren't matched yet, so add a `kubernetes` `managerFilePatterns` entry to
-  `renovate.json` before pinning an image there. First-party images in `apps/*/kube` stay
-  `${ImageRegistry}/<img>:${ImageTag}`. Prefer copying official binaries from official images. Use
-  `.yaml`, with anchors only for values that must stay equal. Default unset or off-by-default
-  `values.yaml` options to `~` (no `enabled` switch) under an `# options:` comment listing the
-  choices.
+  `renovate.json` before pinning an image there. Use bare `ghcr.io/pandoks/<img>` names in app
+  `HelmChart` manifests ([image pins](k3s/README.md#directory-structure)). Prefer copying official
+  binaries from official images. Use `.yaml`, with anchors only for values that must stay equal.
+  Default unset or off-by-default `values.yaml` options to `~` (no `enabled` switch) under an
+  `# options:` comment listing the choices.
 
 ## Git and pull requests
 
@@ -237,26 +240,27 @@ that can't happen, or for compatibility code for old data or deploy order during
 
 - A new way to change production outside the `main` deploy, such as production commands added to
   scripts or workflows, weakened `protect` or `retain`, or stage checks that confuse production with
-  other stages. The existing `deploy-infra.yaml` dispatch, `./scripts/bootstrap.sh`, and
-  `pnpm cluster deploy prod` recovery paths are intended; new callers of them aren't, except local
-  `--dry-run` previews, tests that stub Pulumi and `kubectl`, and Argo Applications in the `prod`
-  overlay that render `main`. Safe path: `isProduction` in `infra/` and the `prod` overlay in
-  `k3s/`.
+  other stages. The existing `pipeline.yaml` `main` call and manual dispatch of `deploy-infra.yaml`,
+  `./scripts/bootstrap.sh`, and `pnpm cluster deploy prod` recovery paths are intended; new callers
+  of them aren't, except local `--dry-run` previews, tests that stub Pulumi and `kubectl`, and Argo
+  Applications in the `prod` overlay that track `deploy/production`. Safe path: `isProduction` in
+  `infra/` and the `prod` overlay in `k3s/`.
 - A new pin (a version or digest added where none was, not a bump) that Renovate can't update, or a
   new third-party download or image with no version (`releases/latest`, `:latest`). Exceptions: a
   chart's own `version:` in `Chart.yaml` and an `appVersion` that sets no image tag or download,
-  server OS images like `ubuntu-24.04`, and vendor install scripts or generators like
-  `tailscale.com/install.sh` and `shadcn-svelte@latest`. Also a version bump missing one of its
-  synced copies, like a `Chart.yaml` bump without the `apps/*/kube` manifests using it. Safe path: a
-  native Renovate manager (`helm-values` updates image strings under any `values.yaml` key ending in
-  `image`, `kubernetes` those in `apps/*/kube` and chart templates; none matches raw manifests in
-  `k3s/`) or a `# renovate:` comment a `renovate.json` custom manager matches; checksums Renovate
-  can't compute are bumped by hand with their version.
+  `local-registry:5000/*:latest` in `k3s/overlays/local`, server OS images like `ubuntu-24.04`, and
+  vendor install scripts or generators like `tailscale.com/install.sh` and `shadcn-svelte@latest`.
+  Also a version bump missing one of its synced copies, like a `Chart.yaml` bump without the
+  `apps/*/kube` manifests using it. Safe path: a native Renovate manager (`helm-values` updates
+  image strings under any `values.yaml` key ending in `image`, `kustomize` those in
+  `kustomization.yaml`, `kubernetes` those in `apps/*/kube` and chart templates; none matches raw
+  manifests in `k3s/`) or a `# renovate:` comment a `renovate.json` custom manager matches;
+  checksums Renovate can't compute are bumped by hand with their version.
 - An attacker-controlled `${{ }}` value, like a branch name or PR title, in `run:` instead of
   `env:`.
 - A real secret value in code, manifests, values, logs, or workflow output. References like
-  `infra/secrets.ts` names, ExternalSecret keys, `${...}` placeholders, `${{ secrets.* }}`, and the
-  local fake store's placeholders are fine.
+  `infra/secrets.ts` names, ExternalSecret keys, `${{ secrets.* }}`, and the local fake store's
+  placeholders are fine.
 - A swallowed failure in CI checks, scans, builds, or deploys, such as `|| true`, ignored exit
   codes, Trivy `exit-code: '0'`, or `continue-on-error`. Safe path: let the step fail. Intended
   exception: a known upstream bug with a `TODO:` linking the issue. Lint suppressions like
@@ -265,9 +269,9 @@ that can't happen, or for compatibility code for old data or deploy order during
   skipped path-filtered job still passes its required check:
   - a new `infra/` module outside `infra/index.ts`'s import graph;
   - a new app `kube/` directory missing from `k3s/base/apps`;
-  - a new `${...}` manifest placeholder with no computed variable in `scripts/cluster/deploy.sh`,
-    which `pnpm cluster deploy` and Argo apply as literal text (fine for shell variables in embedded
-    scripts);
+  - a new first-party image missing from `k3s/components/images/kustomization.yaml`,
+    `k3s/overlays/local/kustomization.yaml`, or (for a new `HelmChart` field)
+    `k3s/base/image-fields.yaml`, or a new first-party chart missing from `scripts/ci/publish.sh`;
   - a new ExternalSecret `remoteRef.key` with no `createClusterSecret` in `infra/`, or, if the
     `local` overlay renders it, no entry in the local fake store
     `k3s/overlays/local/cluster-secrets.yaml`, so it never syncs;
@@ -277,5 +281,5 @@ that can't happen, or for compatibility code for old data or deploy order during
   - a new tested package missing its filter in `changes.yaml` and its job in `tests.yaml`, a new CI
     job missing from its `*-pass` aggregate's `needs` (scheduled-only jobs excepted), or a new
     aggregate missing from `requiredStatusChecks` in `infra/github.ts`;
-  - a new Pulumi or Pages build input missing from the `deploy-infra.yaml` filters or `pathIncludes`
-    in `infra/website.ts`.
+  - a new Pulumi or Pages build input missing from `changes.yaml`'s `pulumi` filter or
+    `pathIncludes` in `infra/website.ts`.

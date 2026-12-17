@@ -2,60 +2,6 @@
 
 QUIET=false
 
-deploy_compute_vars() {
-  deploy_compute_vars_env="$1"
-
-  case "${deploy_compute_vars_env}" in
-    local)
-      deploy_compute_vars_is_local="true"
-      deploy_compute_vars_image_registry="local-registry:5000"
-      deploy_compute_vars_image_tag="latest"
-      ;;
-    prod | dev)
-      deploy_compute_vars_is_local="false"
-      deploy_compute_vars_image_registry="ghcr.io/pandoks"
-      case "${deploy_compute_vars_env}" in
-        dev)
-          deploy_compute_vars_branch=$(git rev-parse --abbrev-ref HEAD 2> /dev/null || echo "main")
-          case "${deploy_compute_vars_branch}" in
-            main | master) deploy_compute_vars_image_tag="latest" ;;
-            *) deploy_compute_vars_image_tag="${deploy_compute_vars_branch}" ;;
-          esac
-          ;;
-        prod) deploy_compute_vars_image_tag="latest" ;;
-      esac
-      ;;
-  esac
-
-  jq -n \
-    --arg IsLocal "${deploy_compute_vars_is_local}" \
-    --arg ImageRegistry "${deploy_compute_vars_image_registry}" \
-    --arg ImageTag "${deploy_compute_vars_image_tag}" \
-    '{
-      IsLocal: $IsLocal,
-      ImageRegistry: $ImageRegistry,
-      ImageTag: $ImageTag
-    }'
-}
-
-deploy_render_templated_yaml() {
-  deploy_render_templated_yaml_kustomize_path="$1"
-  deploy_render_templated_yaml_template_vars="$2"
-  deploy_render_templated_yaml_is_bootstrap="$3" # true|false
-
-  if [ "${deploy_render_templated_yaml_is_bootstrap}" = "true" ]; then
-    log_info --quiet="${QUIET}" "Running kustomize on bootstrap..."
-  else
-    log_info --quiet="${QUIET}" "Running kustomize on overlay..."
-  fi
-
-  deploy_render_templated_yaml_kustomize=$(kustomize build \
-    "${deploy_render_templated_yaml_kustomize_path}" --load-restrictor LoadRestrictionsNone)
-
-  log_info --quiet="${QUIET}" "Substituting template variables..."
-  template_substitute "${deploy_render_templated_yaml_kustomize}" "${deploy_render_templated_yaml_template_vars}"
-}
-
 deploy_wait_for_crds() {
   deploy_wait_for_crds_env="${1:-}" # local|dev|prod
 
@@ -187,9 +133,7 @@ cmd_deploy() {
     fi
   fi
 
-  cmd_deploy_template_vars=$(deploy_compute_vars "${cmd_deploy_env}")
-
-  cmd_deploy_rendered=$(deploy_render_templated_yaml "${cmd_deploy_kustomize_path}" "${cmd_deploy_template_vars}" "${cmd_deploy_is_bootstrap}")
+  cmd_deploy_rendered=$(kustomize build "${cmd_deploy_kustomize_path}" --load-restrictor LoadRestrictionsNone)
 
   if [ "${cmd_deploy_dry_run}" = "true" ]; then
     if [ "${QUIET}" = "false" ]; then

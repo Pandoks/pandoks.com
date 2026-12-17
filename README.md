@@ -95,8 +95,8 @@ Ask an admin for repo access and `pandoks-dev` AWS SSO, then run setup.
 
 - **On push** — GitHub Actions checks affected packages and publishes branch images and charts to
   GHCR.
-- **On `main`** — Pages deploys site edits, CI applies `production` Pulumi changes, and Argo CD
-  syncs production K3s.
+- **On `main`** — Pages deploys site edits, CI applies `production` Pulumi changes and publishes a
+  pinned `deploy/production` release, and Argo CD syncs production K3s from it.
 
 ## Local Kubernetes
 
@@ -146,7 +146,7 @@ Related guides: [Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README
 > **Never deploy the `production` Pulumi stack locally.**
 >
 > For a first deploy, merge the setup PR to `main` and wait for
-> [deploy-infra.yaml](./.github/workflows/deploy-infra.yaml) before deploying `dev`.
+> [pipeline.yaml](./.github/workflows/pipeline.yaml) (`deploy-infra`) before deploying `dev`.
 
 <details>
 <summary><strong>Create a personal stack</strong></summary>
@@ -408,9 +408,9 @@ git switch -c infra/new-org \
 ```
 
 > [!IMPORTANT]
-> Merge to `main` and wait for [deploy-infra.yaml](./.github/workflows/deploy-infra.yaml) to finish
-> (reserve manual `workflow_dispatch` for recovery). Production owns the Tailscale ACL tags required
-> by `dev`.
+> Merge to `main` and wait for [pipeline.yaml](./.github/workflows/pipeline.yaml) (which runs
+> [deploy-infra.yaml](./.github/workflows/deploy-infra.yaml); reserve manual `workflow_dispatch` for
+> recovery) to finish. Production owns the Tailscale ACL tags required by `dev`.
 
 #### 6. Deploy `dev` locally
 
@@ -439,11 +439,13 @@ Once live, [enroll hosts](#device-login) or bring up cloud clusters below.
      && pnpm cluster deploy dev
    ```
 
-4. For one-time `prod` cluster bring-up (separate from the `production` Pulumi stack; Argo CD syncs
-   `main` afterward):
+4. For one-time `prod` cluster bring-up, check out `deploy/production` before bootstrapping
+   (separate from the `production` Pulumi stack; Argo CD syncs `deploy/production` afterward):
 
    ```sh
-   tailscale configure kubeconfig prod-cluster \
+   git fetch origin deploy/production \
+     && git switch --detach origin/deploy/production \
+     && tailscale configure kubeconfig prod-cluster \
      && pnpm cluster deploy prod --bootstrap \
      && pnpm cluster deploy prod
    ```
@@ -470,8 +472,8 @@ Release or rename conflicting S3 buckets, API domains, and Cloudflare/Hetzner re
 | Tailscale  | Owner, domain, hostnames, and cluster admin |
 | OVH        | Application key and VPS                     |
 
-Also check `infra/`, `k3s/`, `apps/example/kube/`, `scripts/cluster/deploy.sh`,
-`.github/workflows/`, and `renovate.json`.
+Also check `infra/`, `k3s/`, `apps/example/kube/`, `scripts/ci/publish.sh`, `.github/workflows/`,
+and `renovate.json`.
 
 </details>
 

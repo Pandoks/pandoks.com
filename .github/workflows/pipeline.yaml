@@ -22,10 +22,6 @@ on:
         description: 'Image · valkey-reconciler'
         type: boolean
         default: false
-      argocd-pulumi-plugin:
-        description: 'Image · argocd-pulumi-plugin'
-        type: boolean
-        default: false
       clickhouse:
         description: 'Image · clickhouse'
         type: boolean
@@ -53,6 +49,7 @@ on:
   push:
     branches:
       - '**'
+      - '!deploy/production'
 
 concurrency:
   group: pipeline-${{ github.event_name }}-${{ github.ref_name }}
@@ -142,6 +139,132 @@ jobs:
       images: ${{ needs.changes.outputs.images }}
       charts: ${{ needs.changes.outputs.charts }}
 
+  deploy-infra:
+    needs:
+      - changes
+      - checks-pass
+      - security-pass
+      - tests-pass
+      - build
+      - e2e
+    if: >-
+      !failure() && !cancelled() && !contains(needs.*.result, 'cancelled') &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.pulumi == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy-infra.yaml
+
+  release:
+    needs:
+      - changes
+      - checks-pass
+      - security-pass
+      - tests-pass
+      - build
+      - e2e
+      - publish
+      - deploy-infra
+    if: >-
+      !failure() && !cancelled() && !contains(needs.*.result, 'cancelled') &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      (needs.deploy-infra.result == 'success' || needs.changes.outputs.pulumi == 'false') &&
+      (needs.publish.result == 'success' || (needs.changes.outputs.images == '[]' && needs.changes.outputs.charts == '[]'))
+    runs-on: ubuntu-latest
+    environment: production
+    outputs:
+      revision: ${{ steps.release.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ssh-key: ${{ secrets.PRODUCTION_DEPLOY_KEY }}
+
+      - uses: ./.github/actions/setup-mise
+        with:
+          tools: kustomize yq
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.publish.result == 'success'
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-inputs
+
+      - name: Publish source and artifact pins for Argo CD
+        id: release
+        env:
+          BUILT_IMAGES: ${{ join(fromJSON(needs.changes.outputs.images).*.name, ' ') }}
+          BUILT_CHARTS: ${{ join(fromJSON(needs.changes.outputs.charts).*.name, ' ') }}
+          PREVIOUS_RELEASE: ${{ needs.changes.outputs.previous-release }}
+        run: scripts/ci/publish.sh "${RUNNER_TEMP}/release-inputs" "${BUILT_IMAGES}" "${BUILT_CHARTS}" "${PREVIOUS_RELEASE}"
+
+  wait-for-argocd:
+    needs: release
+    if: >-
+      !cancelled() && needs.release.result == 'success' && needs.release.outputs.revision != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Tailscale
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Configure kubeconfig
+        run: |
+          PEERS=$(sudo tailscale status --peers) || { echo "tailscale status failed"; exit 1; }
+          if ! echo "$PEERS" | grep -q prod-cluster; then
+            echo "No cluster found — skipping the wait"
+            echo "SKIP_WAIT=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          sudo tailscale configure kubeconfig prod-cluster
+
+      - name: Trigger ArgoCD Sync
+        if: env.SKIP_WAIT != 'true'
+        run: |
+          sudo kubectl annotate application prod-cluster \
+            argocd.argoproj.io/refresh=hard \
+            --overwrite \
+            --namespace argocd
+
+      - name: Wait for ArgoCD Sync
+        if: env.SKIP_WAIT != 'true'
+        env:
+          RELEASE_REVISION: ${{ needs.release.outputs.revision }}
+        run: |
+          while [ "${SECONDS}" -lt 600 ]; do
+            argocd_app=$(sudo kubectl get application prod-cluster -n argocd -o json)
+            argocd_revision=$(jq -r .status.sync.revision <<<"${argocd_app}")
+            deploy_state=$(jq -r --arg revision "${RELEASE_REVISION}" '
+              if .metadata.annotations["argocd.argoproj.io/refresh"] then "refreshing"
+              elif any(.status.conditions[]?; .type == "ComparisonError")
+                or (.status.operationState.operation.sync.revision == $revision
+                  and (.status.operationState.phase | IN("Failed", "Error"))) then "failed"
+              elif .status.sync.revision == $revision and .status.sync.status == "Synced"
+                and .status.health.status == "Healthy" then "healthy"
+              else "waiting" end' <<<"${argocd_app}")
+
+            case "${deploy_state}" in
+              failed)
+                echo "Sync failed for ${RELEASE_REVISION}:"
+                jq -r '.status.conditions[]?.message, .status.operationState.message // empty' <<<"${argocd_app}"
+                exit 1
+                ;;
+              healthy)
+                echo "Synced and healthy at ${argocd_revision}"
+                exit 0
+                ;;
+            esac
+            sleep 5
+          done
+          echo "Timed out waiting for release ${RELEASE_REVISION} to sync healthy: ${deploy_state} at ${argocd_revision}"
+          jq -r '"Health: \(.status.health.status)",
+            (.status.resources[]? | select(.health.status == "Degraded") | "\(.kind) \(.name): \(.health.message // "")"),
+            .status.conditions[]?.message, .status.operationState.message // empty' <<<"${argocd_app}"
+          exit 1
+
   checks-pass:
     needs:
       - changes
@@ -178,6 +301,9 @@ jobs:
       - build
       - e2e
       - publish
+      - deploy-infra
+      - release
+      - wait-for-argocd
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:

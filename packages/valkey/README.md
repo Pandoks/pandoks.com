@@ -13,20 +13,19 @@ metadata:
   name: <namespace>-valkey-<name>-cluster
   namespace: kube-system # the helm chart controller that k3s uses needs to be in the kube-system namespace
 spec:
-  chart: oci://${ImageRegistry}/charts/valkey
+  chart: oci://ghcr.io/pandoks/charts/valkey
   version: 0.1.5
   targetNamespace: &namespace <namespace>
   createNamespace: true
   failurePolicy: abort
-  plainHTTP: ${IsLocal}
+  plainHTTP: false
   set:
     namespace: *namespace
     field: string value
 ```
 
-`${ImageRegistry}`, `${ImageTag}`, and `${IsLocal}` are substituted by `pnpm cluster deploy`, so the
-same manifest pulls from `local-registry:5000` locally and `ghcr.io/pandoks` in the cloud. See
-[apps/example/kube/valkey.yaml](/apps/example/kube/valkey.yaml) for a full example.
+See the [Kustomize image and chart setup](/k3s/README.md#directory-structure) and
+[example manifest](/apps/example/kube/valkey.yaml).
 
 The default values are in [values.yaml](./chart/values.yaml). The common values to set are:
 
@@ -35,8 +34,8 @@ spec:
   set:
     name: <name>
     namespace: <namespace>
-    image: ${ImageRegistry}/valkey:${ImageTag}
-    cluster.reconcilerImage: ${ImageRegistry}/valkey-reconciler:${ImageTag}
+    image: ghcr.io/pandoks/valkey
+    cluster.reconcilerImage: ghcr.io/pandoks/valkey-reconciler
     persistence: ~ # No persistence by default (options: rdb,aof | rdb | aof | ~)
     cluster.masters: <number of masters>
     cluster.replicasPerMaster: <number of replicas per master>
@@ -85,9 +84,10 @@ ones.
 
 ### Local Development
 
-The registry and tag are templated, so local patches only need to make the hook jobs fail fast and
-stick around for debugging. Put them in the app's `local-patch.yaml`. If you have multiple valkey
-clusters, you put all of the patches in the same file:
+`k3s/overlays/local` rewrites the images to `local-registry:5000/<image>:latest`, so local patches
+switch the chart to `local-registry:5000` with `plainHTTP: true` and make the hook jobs fail fast
+and stick around for debugging. Put them in the app's `local-patch.yaml`. If you have multiple
+valkey clusters, you put all of the patches in the same file:
 
 ```yaml
 # apps/<app>/kube/local-patch.yaml
@@ -97,6 +97,8 @@ metadata:
   name: <namespace>-valkey-<name>-cluster
   namespace: kube-system
 spec:
+  chart: oci://local-registry:5000/charts/valkey
+  plainHTTP: true
   set:
     hooks.restartPolicy: Never
     hooks.backoffLimit: 0
