@@ -107,8 +107,7 @@ spec:
     hooks.hookDeletePolicy: before-hook-creation
 ```
 
-These don't apply to the `apply-config` Job, which never retries; Helm prints its logs when it
-fails.
+Only `hooks.hookDeletePolicy` applies to the `apply-config` Job, which never retries.
 
 _If you haven't already, remember to add all `local-patch.yaml` files to the `patches` in the
 [/k3s/overlays/local/kustomization.yaml](/k3s/overlays/local/kustomization.yaml) file._
@@ -212,9 +211,8 @@ settings Valkey can't change at runtime, like `cluster-enabled` or `aclfile`, an
 sets itself; those belong in `valkey.conf`. It also fails for secrets like `requirepass`, which
 would show in the ConfigMap and the Job's logs, and for a setting and its alias together, like
 `slave-read-only` next to the default `replica-read-only`. A key removed from `parameters` keeps its
-value until its pod restarts. Helm prints a failed Job's logs before deleting it; for a HelmChart,
-they're in the `helm-install-<HelmChart name>` Job's logs in `kube-system`, with `--previous` once
-it has retried.
+value until its pod restarts. Helm prints a failed Job's logs. By default, the Job stays until the
+next run so you can read them with `kubectl logs -n <namespace> job/valkey-<name>-apply-config`.
 
 Before an upgrade, `apply-config` sets the new chart's `parameters` on the old pods, so a setting
 only a newer `image` knows needs two upgrades: the image first, then the setting. A rejected value
@@ -225,8 +223,9 @@ value, then roll back to the last good revision so the next `helm-install` run u
 helm rollback -n <namespace> <namespace>-valkey-<name>-cluster
 ```
 
-Pods restart only when their template changes: `valkey.conf`, `image`, `persistence`, `resources`,
-`nodeSelector` or `tolerations`.
+Pods restart when their template changes, including changes to `valkey.conf`, `image`,
+`persistence`, `resources`, `nodeSelector`, `tolerations` or the Secret name or keys in
+`credentials`.
 
 ### users.acl
 

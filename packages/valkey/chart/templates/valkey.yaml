@@ -10,12 +10,13 @@
 {{- /* NOTE: Valkey 9.1's aliases (src/config.c), so a key and its alias can't both be set */}}
 {{- $aliasKeys := dict "aof_rewrite_cpulist" "aof-rewrite-cpulist" "bgsave_cpulist" "bgsave-cpulist" "bio_cpulist" "bio-cpulist" "lua-time-limit" "busy-reply-threshold" "cluster-slave-no-failover" "cluster-replica-no-failover" "cluster-slave-validity-factor" "cluster-replica-validity-factor" "slowlog-log-slower-than" "commandlog-execution-slower-than" "slowlog-max-len" "commandlog-slow-execution-max-len" "hash-max-ziplist-entries" "hash-max-listpack-entries" "hash-max-ziplist-value" "hash-max-listpack-value" "list-max-ziplist-size" "list-max-listpack-size" "lua-enable-deprecated-api" "lua-enable-insecure-api" "min-slaves-max-lag" "min-replicas-max-lag" "min-slaves-to-write" "min-replicas-to-write" "masterauth" "primaryauth" "masteruser" "primaryuser" "repl-ping-slave-period" "repl-ping-replica-period" "slave-announce-ip" "replica-announce-ip" "slave-announce-port" "replica-announce-port" "slave-ignore-maxmemory" "replica-ignore-maxmemory" "slave-lazy-flush" "replica-lazy-flush" "slave-priority" "replica-priority" "slave-read-only" "replica-read-only" "slave-serve-stale-data" "replica-serve-stale-data" "slaveof" "replicaof" "server_cpulist" "server-cpulist" "zset-max-ziplist-entries" "zset-max-listpack-entries" "zset-max-ziplist-value" "zset-max-listpack-value" }}
 {{- /* NOTE: Valkey 9.1's IMMUTABLE_CONFIG and PROTECTED_CONFIG settings (src/config.c) */}}
-{{- $runtimeLockedKeys := list "rdbchecksum" "daemonize" "always-show-logo" "set-proc-title" "repl-mptcp" "syslog-enabled" "cluster-enabled" "disable-thp" "enable-debug-assert" "lua-enable-insecure-api" "aclfile" "unixsocket" "unixsocketgroup" "pidfile" "cluster-config-file" "syslog-ident" "dbfilename" "appendfilename" "appenddirname" "server-cpulist" "bio-cpulist" "aof-rewrite-cpulist" "bgsave-cpulist" "logfile" "req-res-logfile" "hash-seed" "supervised" "syslog-facility" "enable-protected-configs" "enable-debug-command" "enable-module-command" "databases" "cluster-databases" "tcp-backlog" "mptcp" "cluster-port" "rdma-rx-size" "rdma-completion-vector" "unixsocketperm" "socket-mark-id" "client-default-resp" "dir" "replicaof" }}
+{{- $runtimeLockedKeys := list "include" "loadmodule" "rename-command" "user" "sentinel" "rdbchecksum" "daemonize" "always-show-logo" "set-proc-title" "repl-mptcp" "syslog-enabled" "cluster-enabled" "disable-thp" "enable-debug-assert" "lua-enable-insecure-api" "aclfile" "unixsocket" "unixsocketgroup" "pidfile" "cluster-config-file" "syslog-ident" "dbfilename" "appendfilename" "appenddirname" "server-cpulist" "bio-cpulist" "aof-rewrite-cpulist" "bgsave-cpulist" "logfile" "req-res-logfile" "hash-seed" "supervised" "syslog-facility" "enable-protected-configs" "enable-debug-command" "enable-module-command" "databases" "cluster-databases" "tcp-backlog" "mptcp" "cluster-port" "rdma-rx-size" "rdma-completion-vector" "unixsocketperm" "socket-mark-id" "client-default-resp" "dir" "replicaof" }}
 {{- /* NOTE: Valkey 9.1's SENSITIVE_CONFIG settings, besides the chart's primaryuser and primaryauth */}}
 {{- $sensitiveKeys := list "requirepass" "tls-key-file-pass" "tls-client-key-file-pass" }}
 {{- $parameters := dict }}
 {{- $keysByCanonicalKey := dict }}
 {{- range $name, $value := .Values.parameters }}
+{{- if eq $value nil }}{{- continue }}{{- end }}
 {{- $canonicalKey := get $aliasKeys (lower $name) | default (lower $name) }}
 {{- if hasKey $keysByCanonicalKey $canonicalKey }}
 {{- fail (printf "parameters.%s: parameters.%s sets the same setting" $name (get $keysByCanonicalKey $canonicalKey)) }}
@@ -58,7 +59,7 @@ data:
 
 {{- if not (lookup "v1" "Secret" .Values.namespace (printf "valkey-%s-metrics" .Values.name)) }}
 ---
-# NOTE: a hook for the same reason as the applied Role; no pre-rollback, which would overwrite a rotated password
+# NOTE: pre-upgrade needs the password before release resources exist. Rollback must keep it.
 apiVersion: v1
 kind: Secret
 metadata:
