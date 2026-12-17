@@ -1410,6 +1410,10 @@ var _ = Describe("Postgres", Label("postgres"), func() {
 			insertRows(namespace, 0, 1001, 2000)
 			expectRowsOnEveryPod(namespace, 0, defaultPodCount, 1, 2000)
 			runBackupJob(namespace, 0, "full", "upgraded-full")
+			backupLog := e2e.MustRun("", "kubectl", "-n", namespace, "logs", "job/upgraded-full")
+			for podIndex := range defaultPodCount {
+				Expect(backupLog).To(ContainSubstring("-host=%s.%s.%s.svc.cluster.local", podName(0, podIndex), statefulSetName(0), namespace))
+			}
 			Expect(backupTypes(readStanzaInfo(Default, namespace, 0))).To(Equal([]string{"full", "full"}))
 			expectValidBackups(Default, namespace, 0)
 		})
@@ -1422,6 +1426,7 @@ var _ = Describe("Postgres", Label("postgres"), func() {
 			e2e.UpgradeChart(namespace, "postgres", postgresChartDirectory, map[string]string{"patroni.resources.postgresExporter.requests.memory": changedMemoryRequest})
 			e2e.MustRun("", "kubectl", "-n", namespace, "rollout", "status", "statefulset/"+statefulSetName(0), "--timeout=10m")
 			Expect(exporterMemoryRequests()).To(Equal(slices.Repeat([]string{changedMemoryRequest}, defaultPodCount)))
+			expectRowsOnEveryPod(namespace, 0, defaultPodCount, 1, 2000)
 			changedPodUIDs := podUIDs(namespace, 0)
 
 			// NOTE: helm-controller applies a git revert via helm upgrade, not helm rollback

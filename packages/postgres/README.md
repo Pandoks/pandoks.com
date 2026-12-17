@@ -48,8 +48,9 @@ flowchart TB
   read/write splitting, `least_active_connections` balancing, and hash sharding via
   `pgdog.shardedTables`.
 - **pgBackRest** — Per-shard stanzas (`<db>-shard-<N>`) with scheduled `full`/`diff`/`incr` mTLS
-  backups preferring replicas, `aes-256-cbc` + `zstd` S3-compatible storage, continuous WAL
-  archiving, and restore-on-bootstrap when a stanza already has a full backup (applying the chart's
+  backups, `aes-256-cbc` + `zstd` S3-compatible storage, and continuous WAL archiving. Each job
+  connects directly to the pods so pgBackRest can select one standby for all parallel reads from
+  replicas. When a stanza already has a full backup, bootstrap restores it (applying the chart's
   settings, surviving transient repo errors and container restarts, taking a fresh full backup
   before replicas clone, and failing bootstrap rather than starting empty if the repo is
   unreadable).
@@ -551,7 +552,9 @@ full backup in S3, the new primary restores it during bootstrap.
 Check that both per-shard certificates are `Ready`: `patroni-myapp-shard-<N>` and
 `myapp-shard-<N>-pgbackrest-backup`. They are issued by `internal-ca-issuer` with the shard's
 primary (`myapp-shard-<N>`) and replicas (`patroni-myapp-replicas-shard-<N>`) service hostnames as
-`dnsNames`.
+`dnsNames`. The Patroni certificate must also cover
+`*.patroni-myapp-shard-<N>.myapp.svc.cluster.local` so the backup job can connect to individual
+pods.
 
 ```sh
 kubectl -n myapp get certificate
