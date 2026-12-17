@@ -70,15 +70,16 @@ prerequisites, all pre-installed by [k3s](../../k3s/README.md):
 
 ### 1. Create Secrets
 
-In `apps/myapp/kube/`, declare the `myapp` Namespace in `namespaces.yaml` so Kustomize creates it
-before applying `credentials.yaml` (`HelmChart`'s `createNamespace: true` runs asynchronously in
-helm-controller), and list both files in `kustomization.yaml`. Populate `${...}` placeholders from
-[infra/secrets.ts](../../infra/secrets.ts) (full example:
-[apps/example/kube/credentials.yaml](../../apps/example/kube/credentials.yaml)):
+In `apps/myapp/kube/`, declare the `myapp` Namespace in `namespaces.yaml` and define the following
+ExternalSecrets in [credentials.yaml](../../apps/example/kube/credentials.yaml). List both files in
+`kustomization.yaml` so the namespace exists before Kustomize applies the ExternalSecrets. For each
+new `remoteRef.key`, call `createClusterSecret` in [infra/kubernetes.ts](../../infra/kubernetes.ts)
+and add a placeholder to the [local store](../../k3s/overlays/local/cluster-secrets.yaml).
 
 - **`postgres-myapp-creds`** (`credentials.secret`) — `SUPERUSER_PASSWORD`, `ADMIN_PASSWORD`,
-  `CLIENT_PASSWORD`, `REPLICATION_PASSWORD`, `PATRONI_PASSWORD`, plus the `users.toml` key below
-  (mounted directly by PgDog)
+  `CLIENT_PASSWORD`, `REPLICATION_PASSWORD`, `PATRONI_PASSWORD`. Set
+  `spec.target.template.mergePolicy` to `Merge` so the Secret keeps those keys alongside PgDog's
+  `users.toml` template below.
 - **`backup-bucket-creds`** (`backup.credentials.secret`, required when `backup.enabled: true`) —
   `S3_ACCESS_KEY`, `S3_SECRET_KEY`
 
@@ -86,12 +87,12 @@ helm-controller), and list both files in `kustomization.yaml`. Populate `${...}`
 [[users]]
 name = "admin"
 database = "myapp"
-password = "<ADMIN_PASSWORD>"
+password = "{{ .ADMIN_PASSWORD }}"
 
 [[users]]
 name = "client"
 database = "myapp"
-password = "<CLIENT_PASSWORD>"
+password = "{{ .CLIENT_PASSWORD }}"
 ```
 
 ### 2. Deploy with HelmChart
@@ -124,8 +125,8 @@ Add the manifest to `apps/myapp/kube/kustomization.yaml` and `apps/myapp/kube` t
 [apps/example/kube/postgres.yaml](../../apps/example/kube/postgres.yaml)). Deploy `local` or `dev`
 with `pnpm cluster deploy` (see [scripts/cluster/README.md](../../scripts/cluster/README.md#deploy)
 for commands and [Template Variables](../../scripts/cluster/README.md#template-variables) for
-`${ImageRegistry}`, `${ImageTag}`, `${IsLocal}`, and Pulumi outputs), or merge to `main` for ArgoCD
-to sync `prod` ([k3s/README.md](../../k3s/README.md#argocd-prod)).
+`${ImageRegistry}`, `${ImageTag}`, and `${IsLocal}`), or merge to `main` for ArgoCD to sync `prod`
+([k3s/README.md](../../k3s/README.md#argocd-prod)).
 
 > [!WARNING]
 >
@@ -134,11 +135,11 @@ to sync `prod` ([k3s/README.md](../../k3s/README.md#argocd-prod)).
 >   override `backup.bucket`, `backup.encryptionKey`, and `s3.*` (see [Values](#values)).
 
 To pin Patroni to dedicated `role=db` nodes in `dev` and `prod` (local k3d has no `role=db` nodes),
-add `apps/myapp/kube/cluster-patch.yaml` and list it under `patches` in
-[k3s/overlays/cluster/kustomization.yaml](../../k3s/overlays/cluster/kustomization.yaml):
+add `apps/myapp/kube/shared-patch.yaml` and list it under `patches` in
+[k3s/overlays/shared/kustomization.yaml](../../k3s/overlays/shared/kustomization.yaml):
 
 ```yaml
-# apps/myapp/kube/cluster-patch.yaml
+# apps/myapp/kube/shared-patch.yaml
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -631,7 +632,7 @@ non-obvious behavior:
 | ------------------------------ | ---------------------------------- | -------------------------------------------------------------------------------- |
 | `credentials.secret`           | `postgres-example-creds`           | Must hold the 5 password keys and PgDog's `users.toml`                           |
 | `backup.enabled`               | `true`                             | Set before first deploy; Patroni ignores later `archive_mode` changes            |
-| `backup.bucket`                | `backups`                          | Override in cloud clusters (for example, `${BackupBucket}`)                      |
+| `backup.bucket`                | `backups`                          | Set the bucket name in each cloud overlay                                        |
 | `backup.path`                  | `/kubernetes/examples/postgres`    | Must be unique per cluster within the bucket                                     |
 | `backup.encryptionKey`         | `openssl-rand-hex-32`              | Placeholder — override in cloud clusters                                         |
 | `backup.schedules.*`           | `full` / `diff` / `incr` crons     | Set a schedule to `""` to disable that CronJob                                   |
