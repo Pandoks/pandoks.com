@@ -1,6 +1,7 @@
 package valkey_test
 
 import (
+	"context"
 	"e2e"
 	"encoding/base64"
 	"encoding/json"
@@ -20,9 +21,9 @@ import (
 
 const (
 	valkeyChartDirectory = "../chart"
-	adminPassword        = "admin-test-password"
+	adminPassword        = `admin-"test'\$password`
 	clientPassword       = "client-test-password"
-	newAdminPassword     = "admin-test-password-2"
+	newAdminPassword     = `rotated-"test'\$password`
 	keyCount             = 1000
 	clusterNodeTimeout   = 5 * time.Second
 )
@@ -295,7 +296,7 @@ func expectScaledCluster(namespace string, masterCount, replicasPerMaster int) {
 	Eventually(expectReplicasSynced).WithArguments(namespace).Should(Succeed())
 }
 
-func writeUntilStopped(namespace, clientPodName, key string, stop <-chan struct{}, acknowledged chan<- []time.Time) {
+func writeUntilStopped(namespace, clientPodName, key string, stop <-chan struct{}, started chan<- struct{}, acknowledged chan<- []time.Time) {
 	defer GinkgoRecover()
 	var acknowledgedAt []time.Time
 	for writeIndex := 0; ; writeIndex++ {
@@ -310,6 +311,9 @@ func writeUntilStopped(namespace, clientPodName, key string, stop <-chan struct{
 			"timeout", "2", "valkey-cli", "--user", "admin", "-a", adminPassword, "--no-auth-warning", "-c", "set", key, strconv.Itoa(writeIndex))
 		if strings.HasSuffix(output, "OK\n") {
 			acknowledgedAt = append(acknowledgedAt, time.Now())
+			if len(acknowledgedAt) == 1 {
+				close(started)
+			}
 		}
 	}
 }
@@ -331,12 +335,14 @@ func measureWriteOutage(namespace string, masterCount, replicasPerMaster int, ke
 			clientPodName = podName
 		}
 	}
-	stop, acknowledged := make(chan struct{}), make(chan []time.Time)
-	go writeUntilStopped(namespace, clientPodName, key, stop, acknowledged)
-	time.Sleep(3 * time.Second)
+	ctx, cancel := context.WithCancel(GinkgoT().Context())
+	defer cancel()
+	started, acknowledged := make(chan struct{}), make(chan []time.Time, 1)
+	go writeUntilStopped(namespace, clientPodName, key, ctx.Done(), started, acknowledged)
+	Eventually(started).Should(BeClosed())
 	disrupt(masterPodName, replicaPodName)
 	waitForHealthyCluster(namespace, masterCount, replicasPerMaster)
-	close(stop)
+	cancel()
 	acknowledgedAt := <-acknowledged
 	Expect(len(acknowledgedAt)).To(BeNumerically(">", 2), "no write was acknowledged")
 	writeOutage := longestGap(acknowledgedAt)
@@ -400,11 +406,17 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 			Expect(err).To(MatchError(ContainSubstring(message)))
 		},
 		Entry("a setting Valkey can't change at runtime", "parameters.cluster-enabled=no", "Valkey can't change it on running nodes"),
+		Entry("a config file directive", "parameters.include=/missing", "Valkey can't change it on running nodes"),
 		Entry("a secret", "parameters.requirepass=leak", "keep secrets out of parameters"),
 		Entry("a setting the chart sets", "parameters.primaryauth=leak", "the chart sets it"),
 		Entry("an alias of a default", "parameters.slave-read-only=no", "parameters.replica-read-only sets the same setting"),
 		Entry("two casings of one key", "parameters.MAXMEMORY=1mb,parameters.maxmemory=1mb", "sets the same setting"),
 	)
+
+	It("omits unset parameters from the startup configuration and the live update", func() {
+		manifest := e2e.MustRun("", "helm", "template", valkeyChartDirectory, "--set", "parameters.maxmemory=null")
+		Expect(manifest).NotTo(ContainSubstring("maxmemory"))
+	})
 
 	Context("a 3 × 1 cluster's topology, access and metrics", Ordered, func() {
 		var namespace string
@@ -840,6 +852,8 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 				"--reset-then-reuse-values", "--timeout=5m", "--set", "parameters.maxmemory=lots")
 			Expect(err).To(HaveOccurred())
 			Expect(upgradeOutput + err.Error()).To(ContainSubstring("argument must be a memory value"))
+			Expect(e2e.MustRun("", "kubectl", "-n", namespace, "logs", "job/valkey-vk-apply-config")).
+				To(ContainSubstring("argument must be a memory value"))
 
 			for _, podName := range podNames(namespace) {
 				Expect(valkeyCliUnauthenticated(namespace, podName, "auth", "admin", adminPassword)).To(HavePrefix("WRONGPASS"), podName)
