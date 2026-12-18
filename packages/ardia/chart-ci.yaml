@@ -1,0 +1,6 @@
+image: local-registry:5000/ardia:check
+workers: 2
+tailnet: dev
+exitNode:
+  address: 100.64.0.1
+  authSecret: tailscale

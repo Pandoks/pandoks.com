@@ -17,7 +17,7 @@ on:
         type: string
         default: '[]'
       charts:
-        description: JSON list of the charts to scan, each {"name","path"}.
+        description: JSON list of the charts to scan, each {"name","path","values"}.
         type: string
         default: '[]'
       go-dependencies:
@@ -93,6 +93,8 @@ jobs:
 
       - name: Scan Helm chart with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_HELM_VALUES: ${{ matrix.chart.values }}
         with:
           scan-type: config
           scan-ref: ${{ matrix.chart.path }}

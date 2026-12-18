@@ -34,9 +34,26 @@ mise exec -- go tool ginkgo -p ./packages/valkey/e2e -- \
   --valkey-reconciler-image=local-registry:5000/valkey-reconciler:latest
 ```
 
-The chart is read from the checkout on every run. An image flag left out uses the chart's default,
-main's image on GHCR, which is `linux/amd64` only, so on Apple Silicon pass every image; rebuild and
-push one after changing it.
+The chart is read from the checkout on every run. Valkey uses the chart's pinned `linux/amd64`
+images from GHCR for omitted flags. On Apple Silicon pass both local images.
+
+Ardia uses a local `linux/amd64` image, including on Apple Silicon where Docker needs AMD64
+emulation. The suite checks PID and network namespaces on both architectures, and Chromium's
+Seccomp-BPF sandbox on native AMD64. On Ubuntu hosts restricting unprivileged user namespaces, check
+that
+[AppArmor permits Chromium to create them](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md).
+The [e2e workflow](../../.github/workflows/e2e.yaml) grants `userns` to `/usr/lib/ardia/ardia` on
+disposable runners. To check chart settings without a cluster, run
+`mise exec -- go tool ginkgo --label-filter=offline ./packages/ardia/e2e`.
+
+With k3d running, install the seccomp profile on its nodes and run the suite.
+
+```sh
+mise exec -- pnpm --filter @pandoks.com/ardia docker:build
+mise exec -- pnpm --filter @pandoks.com/ardia docker:push
+mise exec -- ./packages/ardia/e2e/k3d-seccomp.sh
+mise exec -- go tool ginkgo -p ./packages/ardia/e2e -- --ardia-image=local-registry:5000/ardia:latest
+```
 
 Run some specs with `--label-filter`, list them with `--dry-run -v`, and tear the cluster down with
 `pnpm local:destroy`.
@@ -53,7 +70,7 @@ Run some specs with `--label-filter`, list them with `--dry-run -v`, and tear th
    in an `Ordered` container with the install in `BeforeAll`, so a failed step skips the rest and
    the namespace is deleted once at the end. Mark specs that disrupt the whole cluster, like pausing
    a k3d node, `Serial`. Give `Eventually` waits longer than a minute `.WithTimeout(...)`.
-4. Give the suite a `--<image>-image` flag per first-party image, named after the image, set only
-   when given, so it otherwise tests the chart's default.
+4. Give the suite a `--<image>-image` flag per first-party image, named after the image. If the
+   chart requires an explicit image, make sure CI builds it whenever the suite runs.
 5. In `changes.yaml`, add a `<package>` filter (its paths plus `*needs-e2e-setup`) to `e2e-changes`
    and the package to `suites` in `set-e2e-matrix`.

@@ -1,0 +1,7 @@
+apiVersion: v2
+name: ardia
+description: Private Ardia MCP workers with disposable sessions or a saved browser profile
+type: application
+version: 0.1.0
+maintainers:
+  - name: pandoks

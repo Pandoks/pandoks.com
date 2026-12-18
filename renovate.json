@@ -183,6 +183,15 @@
       ]
     },
     {
+      "matchFileNames": ["packages/ardia/chart/**"],
+      "bumpVersions": [
+        {
+          "filePatterns": ["packages/ardia/chart/Chart.yaml"],
+          "matchStrings": ["\\nversion: (?<version>\\S+)"]
+        }
+      ]
+    },
+    {
       "matchFileNames": ["packages/postgres/chart/**"],
       "bumpVersions": [
         {

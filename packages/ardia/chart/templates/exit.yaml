@@ -1,0 +1,92 @@
+{{- with .Values.exitNode }}
+{{- if not (regexMatch "^[A-Za-z0-9.:-]+$" (required "set exitNode.address" .address)) }}
+  {{- fail "exitNode.address must be a Tailscale IP or node name" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Release.Name }}-exit
+spec:
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: &labels
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: exit
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      automountServiceAccountToken: false
+      # Resolve public names before sending cluster search suffixes to the exit node.
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tailscale
+          image: {{ $.Values.tailscaleImage }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: TS_USERSPACE
+              value: "true"
+            - name: TS_KUBE_SECRET
+              value: ""
+            - name: TS_AUTHKEY
+              value: file:/run/auth/key
+            - name: TS_EXTRA_ARGS
+              value: "--shields-up --exit-node={{ .address }}"
+            - name: TS_SOCKS5_SERVER
+              value: ":1055"
+            - name: TS_ENABLE_HEALTH_CHECK
+              value: "true"
+            - name: HOME
+              value: /tmp
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 9002
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: auth
+              mountPath: /run/auth
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: auth
+          secret:
+            secretName: {{ required "set exitNode.authSecret" .authSecret }}
+            items:
+              - key: authkey
+                path: key
+        - name: tmp
+          emptyDir:
+            medium: Memory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Release.Name }}-exit
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/component: exit
+  ports:
+    - port: 1055
+{{- end }}

@@ -50,6 +50,10 @@ on:
         description: 'Chart · valkey'
         type: boolean
         default: false
+      ardia-chart:
+        description: 'Chart · ardia'
+        type: boolean
+        default: false
       clickhouse-chart:
         description: 'Chart · clickhouse'
         type: boolean
@@ -82,7 +86,7 @@ jobs:
       !cancelled() && needs.changes.result == 'success' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.changes.outputs.kubernetes-config == 'true' || needs.changes.outputs.go-dependencies == 'true' ||
-      needs.changes.outputs.images != '[]' || needs.changes.outputs.charts != '[]')
+      needs.changes.outputs.images != '[]' || needs.changes.outputs.scan-charts != '[]')
     permissions:
       contents: read
       security-events: write
@@ -91,7 +95,7 @@ jobs:
     with:
       kubernetes-config: ${{ needs.changes.outputs.kubernetes-config == 'true' }}
       images: ${{ needs.changes.outputs.images }}
-      charts: ${{ needs.changes.outputs.charts }}
+      charts: ${{ needs.changes.outputs.scan-charts }}
       go-dependencies: ${{ needs.changes.outputs.go-dependencies == 'true' }}
 
   tests:
@@ -135,7 +139,7 @@ jobs:
       (needs.tests.result == 'success' || needs.tests.result == 'skipped') &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.e2e.result == 'success' || needs.e2e.result == 'skipped') &&
-      (needs.changes.outputs.images != '[]' || needs.changes.outputs.charts != '[]')
+      (needs.changes.outputs.publish-images != '[]' || needs.changes.outputs.charts != '[]')
     permissions:
       contents: read
       packages: write
@@ -143,7 +147,7 @@ jobs:
       attestations: write
     uses: ./.github/workflows/publish.yaml
     with:
-      images: ${{ needs.changes.outputs.images }}
+      images: ${{ needs.changes.outputs.publish-images }}
       charts: ${{ needs.changes.outputs.charts }}
 
   checks-pass:
