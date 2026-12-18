@@ -159,9 +159,6 @@ func (s *service) discover(ctx context.Context) (*mcp.Server, error) {
 	server := mcp.NewServer(info.ServerInfo, &mcp.ServerOptions{
 		Instructions: info.Instructions,
 		Capabilities: info.Capabilities,
-		InitializedHandler: func(_ context.Context, request *mcp.InitializedRequest) {
-			s.register(ctx, request.Session)
-		},
 	})
 	for tool, err := range discovery.Tools(ctx, nil) {
 		if err != nil {
@@ -172,7 +169,18 @@ func (s *service) discover(ctx context.Context) (*mcp.Server, error) {
 	return server, nil
 }
 
-func (s *service) handler(server *mcp.Server, token string, idle time.Duration) http.Handler {
+func (s *service) handler(ctx context.Context, server *mcp.Server, token string, idle time.Duration) http.Handler {
+	// Register before the client receives a session ID and can send DELETE.
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(callCtx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+			result, err := next(callCtx, method, request)
+			if method == "initialize" && err == nil {
+				s.register(ctx, request.GetSession().(*mcp.ServerSession))
+			}
+			return result, err
+		}
+	})
+
 	api := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{SessionTimeout: idle, JSONResponse: true})
 	mux := http.NewServeMux()
@@ -260,7 +268,7 @@ func run(ctx context.Context) error {
 			if !service.busy.CompareAndSwap(false, true) {
 				return nil, nil, errBusy
 			}
-			client, closeBrowser, err := startBrowser(ctx, startup, *profile, *proxy)
+			client, closeBrowser, err := startBrowser(startup, *profile, *proxy)
 			if err != nil {
 				service.busy.Store(false)
 				return nil, nil, err
@@ -278,7 +286,7 @@ func run(ctx context.Context) error {
 	}
 	httpServer := &http.Server{
 		Addr:              ":8080",
-		Handler:           service.handler(server, token, *idle),
+		Handler:           service.handler(ctx, server, token, *idle),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 	}

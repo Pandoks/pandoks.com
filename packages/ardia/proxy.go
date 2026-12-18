@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -56,6 +57,10 @@ func authenticatedProxy(ctx context.Context, proxyURL, credentials string) (stri
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodConnect:
+				if !validAddress(r.Host) {
+					http.Error(w, "invalid CONNECT target", http.StatusBadRequest)
+					return
+				}
 				remote, err := dial(r.Context(), "tcp", upstream.Host)
 				if err != nil {
 					http.Error(w, "proxy unavailable", http.StatusBadGateway)
@@ -111,13 +116,18 @@ func connectProxy(w http.ResponseWriter, r *http.Request, remote net.Conn, autho
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
-	go func() {
-		_, err := io.Copy(remote, buffer)
-		if writer, ok := remote.(interface{ CloseWrite() error }); ok && err == nil {
-			_ = writer.CloseWrite()
-		} else {
-			_ = remote.Close()
+
+	relay := func(destination net.Conn, source io.Reader) {
+		_, err := io.Copy(destination, source)
+		if writer, ok := destination.(interface{ CloseWrite() error }); ok && err == nil && writer.CloseWrite() == nil {
+			return
 		}
-	}()
-	_, _ = io.Copy(client, reader)
+		_ = client.Close()
+		_ = remote.Close()
+	}
+
+	var sending sync.WaitGroup
+	sending.Go(func() { relay(remote, buffer) })
+	relay(client, reader)
+	sending.Wait()
 }

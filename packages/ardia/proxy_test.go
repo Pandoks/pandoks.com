@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -71,6 +72,7 @@ func TestProxyAuthorization(t *testing.T) {
 		}
 	}
 	check("GET "+target+" HTTP/1.1\r\nHost: example.invalid\r\n\r\n", http.StatusNoContent)
+	check(strings.ReplaceAll(connectRequest, ":443", ""), http.StatusBadRequest)
 	check(connectRequest, http.StatusBadGateway)
 	check("GET / HTTP/1.1\r\nHost: example.invalid\r\n\r\n", http.StatusBadRequest)
 	upstream.Close()
@@ -78,8 +80,13 @@ func TestProxyAuthorization(t *testing.T) {
 }
 
 func TestProxyTunnel(t *testing.T) {
+	var handlers sync.WaitGroup
+	t.Cleanup(handlers.Wait)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != "example.invalid:443" {
+		handlers.Add(1)
+		defer handlers.Done()
+		upstreamFirst := r.Host == "first.invalid:443"
+		if r.Method != http.MethodConnect || (!upstreamFirst && r.Host != "example.invalid:443") {
 			t.Error("incorrect upstream CONNECT target")
 		}
 		connection, buffer, err := http.NewResponseController(w).Hijack()
@@ -92,12 +99,24 @@ func TestProxyTunnel(t *testing.T) {
 			t.Error(err)
 			return
 		}
+		if upstreamFirst {
+			if err := connection.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Error(err)
+				return
+			}
+		}
 		message, err := io.ReadAll(buffer)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		_, _ = connection.Write(message)
+		if upstreamFirst {
+			if string(message) != "late" {
+				t.Error("relay dropped client bytes after the upstream half-close")
+			}
+		} else {
+			_, _ = connection.Write(message)
+		}
 	}))
 	defer upstream.Close()
 
@@ -116,6 +135,18 @@ func TestProxyTunnel(t *testing.T) {
 	message, err := io.ReadAll(response.Body)
 	if err != nil || string(message) != "payload" {
 		t.Fatalf("expected the tunneled payload after half-close, got %d bytes (read error: %v)", len(message), err)
+	}
+
+	client, reply := sendProxyRequest(t, upstream.URL, strings.ReplaceAll(connectRequest, "example.", "first."))
+	defer func() { _ = reply.Body.Close() }()
+	if greeting, err := io.ReadAll(reply.Body); err != nil || string(greeting) != "ready" {
+		t.Fatalf("upstream did not half-close: %v", err)
+	}
+	if _, err := io.WriteString(client, "late"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.CloseWrite(); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -39,8 +39,11 @@ images from GHCR for omitted flags. On Apple Silicon pass both local images.
 
 Ardia uses a local `linux/amd64` image, including on Apple Silicon where Docker needs AMD64
 emulation. The suite checks PID and network namespaces on both architectures, and Chromium's
-Seccomp-BPF sandbox on native AMD64. With k3d running, install the browser seccomp profile on its
-nodes and run the suite.
+Seccomp-BPF sandbox on native AMD64. On Ubuntu hosts restricting unprivileged user namespaces, check
+that
+[AppArmor permits Chromium to create them](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md).
+The [e2e workflow](../../.github/workflows/e2e.yaml) grants `userns` to `/usr/lib/ardia/ardia` on
+disposable runners. With k3d running, install the seccomp profile on its nodes and run the suite.
 
 ```sh
 mise exec -- pnpm --filter @pandoks.com/ardia docker:build

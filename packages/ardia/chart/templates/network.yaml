@@ -1,46 +1,47 @@
 {{- $pool := gt (int .Values.workers) 1 -}}
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ .Release.Name }}
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/instance: {{ .Release.Name }}
-      app.kubernetes.io/component: {{ ternary "gateway" "worker" $pool }}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        {{- if .Values.tailnet }}
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: tailscale
-        {{- else }}
-        - podSelector: {}
-        {{- end }}
-      ports:
-        - port: 8080
+{{- $roles := list "worker" -}}
+{{- if $pool -}}
+  {{- $roles = append $roles "gateway" -}}
+{{- end -}}
+{{- if .Values.exitNode -}}
+  {{- $roles = append $roles "exit" -}}
+{{- end -}}
+{{- range $role := $roles }}
+{{- $gateway := eq $role "gateway" }}
+{{- $worker := eq $role "worker" }}
+{{- $exit := eq $role "exit" }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ .Release.Name }}-workers
+  name: {{ $.Release.Name }}-{{ $role }}
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/instance: {{ .Release.Name }}
-      app.kubernetes.io/component: worker
-  policyTypes: [Egress{{ if $pool }}, Ingress{{ end }}]
-  {{- if $pool }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: {{ $role }}
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
+        {{- if or $exit (and $worker $pool) }}
         - podSelector:
             matchLabels:
-              app.kubernetes.io/instance: {{ .Release.Name }}
-              app.kubernetes.io/component: gateway
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+              app.kubernetes.io/component: {{ ternary "worker" "gateway" $exit }}
+        {{- else if $.Values.tailnet }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+          podSelector:
+            matchLabels:
+              tailscale.com/parent-resource-type: ingress
+              tailscale.com/parent-resource: {{ $.Release.Name }}
+              tailscale.com/parent-resource-ns: {{ $.Release.Namespace }}
+        {{- else }}
+        - podSelector: {}
+        {{- end }}
       ports:
-        - port: 8080
-  {{- end }}
+        - port: {{ ternary 1055 8080 $exit }}
   egress:
     - to:
         - namespaceSelector:
@@ -54,14 +55,14 @@ spec:
           protocol: UDP
         - port: 53
           protocol: TCP
-    {{- if .Values.exitNode }}
+    {{- if or $gateway (and $worker $.Values.exitNode) }}
     - to:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/instance: {{ .Release.Name }}
-              app.kubernetes.io/component: exit
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+              app.kubernetes.io/component: {{ ternary "worker" "exit" $gateway }}
       ports:
-        - port: 1055
+        - port: {{ ternary 8080 1055 $gateway }}
     {{- else }}
     - to:
         - ipBlock:
@@ -75,8 +76,21 @@ spec:
               - 172.16.0.0/12
               - 192.168.0.0/16
               - 224.0.0.0/4
-      {{- with .Values.proxy }}
+      {{- if $exit }}
       ports:
-        - port: {{ last (splitList ":" .url) | atoi }}
+        - port: 443
+        - protocol: UDP
+      {{- end }}
+      {{- with $.Values.proxy }}
+        {{- $port := last (splitList ":" (required "set proxy.url" .url)) | atoi }}
+        {{- if or (not (regexMatch "^(https?|socks5)://[a-zA-Z0-9.-]+:[0-9]+$" .url)) (lt $port 1) (gt $port 65535) }}
+          {{- fail "set proxy.url to a DNS name or IPv4 address with an explicit port and no credentials (1-65535)" }}
+        {{- end }}
+        {{- if and .credentialsSecret (hasPrefix "socks5://" .url) }}
+          {{- fail "proxy.credentialsSecret requires HTTP or HTTPS" }}
+        {{- end }}
+      ports:
+        - port: {{ $port }}
       {{- end }}
     {{- end }}
+{{- end }}

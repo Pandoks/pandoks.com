@@ -6,6 +6,7 @@ import (
 	"e2e"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os/exec"
 	"time"
@@ -36,7 +37,7 @@ func installArdia(values map[string]string) string {
 	return e2e.InstallChart("ardia", "../chart", map[string]string{"token": testToken}, values)
 }
 
-func endpoint(namespace string) string {
+func endpoint(ctx context.Context, namespace string) string {
 	GinkgoHelper()
 	e2e.MustRun("", "kubectl", "-n", namespace, "rollout", "status", "statefulset/ardia", "--timeout=3m")
 	forward := exec.Command("kubectl", "--context", e2e.KubeContext, "-n", namespace,
@@ -49,8 +50,16 @@ func endpoint(namespace string) string {
 		_ = forward.Process.Kill()
 		_ = forward.Wait()
 	})
-	line, err := bufio.NewReader(output).ReadString('\n')
+
+	// Ginkgo cancels the spec before cleanup sends DELETE through this tunnel.
+	stop := context.AfterFunc(ctx, func() { _ = output.Close() })
+	defer stop()
+
+	reader := bufio.NewReader(output)
+	line, err := reader.ReadString('\n')
 	Expect(err).NotTo(HaveOccurred())
+	go func() { _, _ = io.Copy(GinkgoWriter, reader) }()
+
 	var port int
 	_, err = fmt.Sscanf(line, "Forwarding from 127.0.0.1:%d -> 8080", &port)
 	Expect(err).NotTo(HaveOccurred())
@@ -93,21 +102,22 @@ func browse(ctx context.Context, session *mcp.ClientSession, code string) (strin
 
 var _ = Describe("Ardia", Label("ardia"), func() {
 	It("rejects unusable proxy settings before deployment", func() {
-		for proxy, reason := range map[string]string{
-			"http://bad host:80": "set proxy.url",
-			"https://proxy:0":    "set proxy.url",
-			"http://proxy:65536": "set proxy.url",
-			"socks5://proxy:1080,proxy.credentialsSecret=auth": "proxy.credentialsSecret requires HTTP or HTTPS",
+		for settings, reason := range map[string]string{
+			"proxy.credentialsSecret=auth":                               "set proxy.url",
+			"proxy.url=http://bad host:80":                               "set proxy.url",
+			"proxy.url=https://proxy:0":                                  "set proxy.url",
+			"proxy.url=http://proxy:65536":                               "set proxy.url",
+			"proxy.url=socks5://proxy:1080,proxy.credentialsSecret=auth": "proxy.credentialsSecret requires HTTP or HTTPS",
 		} {
-			_, err := e2e.Run("", "helm", "template", "ardia", "../chart", "--set", "image="+*ardiaImage, "--set", "proxy.url="+proxy)
-			Expect(err).To(MatchError(ContainSubstring(reason)), proxy)
+			_, err := e2e.Run("", "helm", "template", "ardia", "../chart", "--set", "image="+*ardiaImage, "--set", settings)
+			Expect(err).To(MatchError(ContainSubstring(reason)), settings)
 		}
 	})
 
 	It("pins each agent to a browser and clears it before handing it back", func(ctx SpecContext) {
 		namespace := installArdia(map[string]string{"workers": "2"})
 		e2e.MustRun("", "kubectl", "-n", namespace, "rollout", "status", "deployment/ardia-gateway", "--timeout=3m")
-		url := endpoint(namespace)
+		url := endpoint(ctx, namespace)
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
 		Expect(err).NotTo(HaveOccurred())
 		response, err := http.DefaultClient.Do(request)
@@ -117,6 +127,8 @@ var _ = Describe("Ardia", Label("ardia"), func() {
 
 		first, second, waiting := connect(ctx, url), connect(ctx, url), connect(ctx, url)
 		Expect(browserCookie(ctx, first, fmt.Sprintf(setCookie, "first"))).To(ContainSubstring("owner=first"))
+		_, err = browse(ctx, first, `return await withTab("http://ardia:8080/healthz", p => p.url())`)
+		Expect(err).To(MatchError(ContainSubstring("ERR_CONNECTION_REFUSED")))
 		Expect(browserCookie(ctx, second, readCookie)).To(ContainSubstring("clean"))
 		Expect(browserCookie(ctx, second, fmt.Sprintf(setCookie, "second"))).To(ContainSubstring("owner=second"))
 		_, err = browserCookie(ctx, waiting, readCookie)
@@ -133,7 +145,7 @@ var _ = Describe("Ardia", Label("ardia"), func() {
 		podUID := func() string {
 			return e2e.MustRun("", "kubectl", "-n", namespace, "get", "pod/ardia-0", "-o", "jsonpath={.metadata.uid}")
 		}
-		first := connect(ctx, endpoint(namespace))
+		first := connect(ctx, endpoint(ctx, namespace))
 		Expect(browserCookie(ctx, first, fmt.Sprintf(setCookie, "saved"))).To(ContainSubstring("owner=saved"))
 		e2e.MustRun("", "kubectl", "-n", namespace, "exec", "ardia-0", "--", "test", "!", "-r", "/proc/1/environ")
 		sandbox, err := browse(ctx, first, `return await withTab("chrome://sandbox", p => p.evaluate(() => document.body.innerText))`)
@@ -149,7 +161,7 @@ var _ = Describe("Ardia", Label("ardia"), func() {
 
 		previous := podUID()
 		e2e.MustRun("", "kubectl", "-n", namespace, "rollout", "restart", "statefulset/ardia")
-		second := connect(ctx, endpoint(namespace))
+		second := connect(ctx, endpoint(ctx, namespace))
 		Expect(podUID()).NotTo(Equal(previous))
 		Expect(browserCookie(ctx, second, readCookie)).To(ContainSubstring("owner=saved"))
 	}, SpecTimeout(8*time.Minute))

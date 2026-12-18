@@ -1,0 +1,5 @@
+image: local-registry:5000/ardia:check
+persistence: 2Gi
+proxy:
+  url: https://proxy.example:8443
+  credentialsSecret: provider

@@ -24,8 +24,11 @@ on:
         description: JSON list of the unit test jobs to run.
         value: ${{ jobs.detect.outputs.unit-tests }}
       images:
-        description: JSON list of the images to build, test and publish, each {"name","package","path"}.
+        description: JSON list of the images to build, scan and test, each {"name","package","path"}.
         value: ${{ jobs.detect.outputs.images }}
+      publish-images:
+        description: JSON list of the images selected for publication, excluding test-only builds.
+        value: ${{ jobs.detect.outputs.publish-images }}
       charts:
         description: JSON list of the charts to publish, each {"name","path"}.
         value: ${{ jobs.detect.outputs.charts }}
@@ -42,6 +45,7 @@ jobs:
       go-dependencies: ${{ steps.checks-changes.outputs.go == 'true' }}
       unit-tests: ${{ steps.set-unit-test-matrix.outputs.unit-tests }}
       images: ${{ steps.set-image-matrix.outputs.images }}
+      publish-images: ${{ steps.set-image-matrix.outputs.publish-images }}
       charts: ${{ steps.set-chart-matrix.outputs.charts }}
       e2e: ${{ steps.set-e2e-matrix.outputs.e2e }}
 
@@ -105,6 +109,7 @@ jobs:
               - *needs-mise-setup
             helm:
               - '**/chart/**'
+              - 'packages/*/chart-ci*.yaml'
               - 'scripts/lint/**'
               - *needs-mise-setup
             actions:
@@ -289,10 +294,11 @@ jobs:
           else
             selected='${{ steps.image-changes.outputs.changes || '[]' }}'
           fi
-          if [[ "${ARDIA_E2E}" == "true" ]]; then
-            selected=$(jq -c '. + ["ardia"]' <<<"${selected}")
-          fi
           images=$(jq -c --argjson sel "${selected}" 'map(select(.name as $n | $sel | index($n)))' <<<"${all}")
+          echo "publish-images=${images}" >> "${GITHUB_OUTPUT}"
+          if [[ "${ARDIA_E2E}" == "true" ]]; then
+            images=$(jq -c --argjson publish "${images}" 'map(select(.name == "ardia" or IN($publish[])))' <<<"${all}")
+          fi
           echo "images=${images}" >> "${GITHUB_OUTPUT}"
 
       - id: set-chart-matrix

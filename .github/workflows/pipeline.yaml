@@ -139,7 +139,7 @@ jobs:
       (needs.tests.result == 'success' || needs.tests.result == 'skipped') &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.e2e.result == 'success' || needs.e2e.result == 'skipped') &&
-      (needs.changes.outputs.images != '[]' || needs.changes.outputs.charts != '[]')
+      (needs.changes.outputs.publish-images != '[]' || needs.changes.outputs.charts != '[]')
     permissions:
       contents: read
       packages: write
@@ -147,7 +147,7 @@ jobs:
       attestations: write
     uses: ./.github/workflows/publish.yaml
     with:
-      images: ${{ needs.changes.outputs.images }}
+      images: ${{ needs.changes.outputs.publish-images }}
       charts: ${{ needs.changes.outputs.charts }}
 
   checks-pass:

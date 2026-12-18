@@ -124,12 +124,12 @@ unset ARDIA_TOKEN
 
 The chart schedules on AMD64 by default. Keep this selector outside local tests. For K3s, install
 the output of `mise exec -- ./packages/ardia/seccomp.sh kubernetes` at
-`/var/lib/kubelet/seccomp/ardia.json` on every eligible AMD64 node. Where Ubuntu restricts user
-namespaces, allow
-[`userns` for the Ardia executable](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)
-at `/usr/lib/ardia/ardia` as in the e2e workflow. Use a CNI that enforces network policies. Supply
-the tested `ghcr.io/pandoks/ardia` image by digest through the deployment's Helm values. There is no
-floating image default. Keep production changes in the repo's GitOps flow.
+`/var/lib/kubelet/seccomp/ardia.json` on every eligible AMD64 node. Use a CNI that enforces network
+policies. Verify the container runtime’s
+[AppArmor profile](https://kubernetes.io/docs/tutorials/security/apparmor/) permits Chromium user
+namespaces. Keep the unconfined path rule in the e2e workflow on disposable runners only. Supply the
+tested `ghcr.io/pandoks/ardia` image by digest through the deployment's Helm values. Keep production
+changes in the repo's GitOps flow.
 
 | Value                                                                     | Behavior                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -139,11 +139,15 @@ floating image default. Keep production changes in the repo's GitOps flow.
 | `proxy: {url: 'https://proxy.example:8443', credentialsSecret: provider}` | Set the Secret's `credentials` key to `username:password`. Omit `credentialsSecret` for unauthenticated proxies and SOCKS5.                                                                                               |
 | `exitNode: {address: '100.64.0.1', authSecret: exit-auth}`                | Use an approved exit node through a shared userspace SOCKS5 proxy. The `authkey` key must hold a reusable, ephemeral Tailscale key with exit-node access.                                                                 |
 
-Leave `proxy` and `exitNode` unset for normal cluster egress. Choose at most one. Workers can reach
-cluster DNS and public IPv4 destinations, restricted to the proxy port when set. Use a DNS name or
-IPv4 address for the proxy. Private proxies need an explicit network policy. In exit mode only DNS
-and the exit proxy are allowed. Limit the proxy's tailnet grants to the destinations it needs. The
-repo currently grants broad peer access.
+Leave `proxy` and `exitNode` unset for normal cluster egress. Choose at most one. Direct workers can
+reach cluster DNS and public IPv4 destinations. A fixed proxy limits web egress to its port. Use a
+DNS name or IPv4 address. Private proxies need an explicit network policy.
+
+In exit mode workers can reach only DNS and the exit proxy. The proxy needs DNS, public HTTPS and
+UDP for Tailscale. Before enabling it, tag the auth key and restrict that tag’s grants to
+[`autogroup:internet`](https://tailscale.com/docs/reference/examples/grants). Narrow the wildcard
+grant in [the tailnet policy](../../infra/tailscale.ts) first. Pod network policies cannot filter
+peers inside the tunnel.
 
 ### Sign in to a saved profile
 

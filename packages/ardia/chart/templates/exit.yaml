@@ -89,23 +89,4 @@ spec:
     app.kubernetes.io/component: exit
   ports:
     - port: 1055
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ $.Release.Name }}-exit
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/instance: {{ $.Release.Name }}
-      app.kubernetes.io/component: exit
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: {{ $.Release.Name }}
-              app.kubernetes.io/component: worker
-      ports:
-        - port: 1055
 {{- end }}

@@ -12,6 +12,7 @@ trap 'rm -f "${profile}"' EXIT
 
 target=/var/lib/kubelet/seccomp/ardia.json
 nodes=$(kubectl --context k3d-local-cluster get nodes -o 'jsonpath={.items[*].metadata.name}')
+[ -n "${nodes}" ] || die "No nodes in k3d-local-cluster"
 for node in ${nodes}; do
   case "${node}" in
     k3d-local-cluster-server-[0-9]* | k3d-local-cluster-agent-[0-9]*) ;;
