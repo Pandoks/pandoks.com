@@ -185,6 +185,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          predicate-quantifier: some-with-excludes
           filters: |
             patroni:
               - 'packages/postgres/patroni/**'
@@ -200,6 +201,7 @@ jobs:
             ardia:
               - 'packages/ardia/Dockerfile'
               - 'packages/ardia/*.go'
+              - '!packages/ardia/*_test.go'
               - 'packages/ardia/go.mod'
               - 'packages/ardia/go.sum'
             clickhouse:

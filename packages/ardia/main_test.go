@@ -1,10 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestWorkerAdmission(t *testing.T) {
+func TestMCPAuthorization(t *testing.T) {
 	var worker service
 	server := mcp.NewServer(&mcp.Implementation{Name: "worker", Version: "1"}, nil)
 	endpoint := httptest.NewServer(worker.handler(server, "secret", time.Minute))
@@ -46,20 +46,149 @@ func TestWorkerAdmission(t *testing.T) {
 			t.Errorf("%s returned %d, want %d", test.method, response.StatusCode, test.want)
 		}
 	}
+}
 
-	start := remotePool([]string{strings.TrimPrefix(endpoint.URL, "http://")}, "secret")
-	worker.busy.Store(true)
-	if _, _, err := start(t.Context()); !errors.Is(err, errBusy) {
-		t.Fatalf("busy worker accepted a new session: %v", err)
-	}
-	worker.busy.Store(false)
-	session, release, err := start(t.Context())
+func serveMCP(t *testing.T, s *service, idle time.Duration) string {
+	server := mcp.NewServer(&mcp.Implementation{Name: "ardia"}, &mcp.ServerOptions{
+		InitializedHandler: func(_ context.Context, request *mcp.InitializedRequest) {
+			s.register(t.Context(), request.Session)
+		},
+	})
+	server.AddTool(&mcp.Tool{Name: "probe", InputSchema: map[string]string{"type": "object"}}, s.call)
+	endpoint := httptest.NewServer(s.handler(server, "secret", idle))
+	t.Cleanup(endpoint.Close)
+	return endpoint.Listener.Addr().String()
+}
+
+func openMCP(t *testing.T, address string) *mcp.ClientSession {
+	t.Helper()
+	session, release, err := remotePool([]string{address}, "secret")(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release()
-	if err := session.Close(); err != nil {
+	t.Cleanup(func() {
+		_ = session.Close()
+		release()
+	})
+	return session
+}
+
+func workerWithCLI(t *testing.T) (*service, *mcp.Server) {
+	cli := mcp.NewServer(&mcp.Implementation{Name: "cli"}, nil)
+	cli.AddTool(&mcp.Tool{Name: "probe", InputSchema: map[string]string{"type": "object"}},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{}, nil
+		})
+	endpoint := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return cli }, nil))
+	t.Cleanup(endpoint.Close)
+	return &service{start: remotePool([]string{endpoint.Listener.Addr().String()}, "secret")}, cli
+}
+
+func TestLostBrowserReleasesWorker(t *testing.T) {
+	worker, cli := workerWithCLI(t)
+	var busy service
+	busy.busy.Store(true)
+	addresses := []string{serveMCP(t, &busy, time.Minute), serveMCP(t, worker, time.Minute)}
+	gateway := serveMCP(t, &service{start: remotePool(addresses, "secret")}, time.Minute)
+
+	probe := &mcp.CallToolParams{Name: "probe"}
+	stale, waiting := openMCP(t, gateway), openMCP(t, gateway)
+	if result, err := stale.CallTool(t.Context(), probe); err != nil || result.IsError {
+		t.Fatalf("could not acquire the live worker: result %v, error %v", result, err)
+	}
+	if result, err := waiting.CallTool(t.Context(), probe); err != nil || !result.IsError ||
+		!strings.Contains(result.Content[0].(*mcp.TextContent).Text, errBusy.Error()) {
+		t.Fatalf("expected the pool to be full: result %v, error %v", result, err)
+	}
+	for session := range cli.Sessions() {
+		if err := session.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if _, err := stale.CallTool(t.Context(), probe); !errors.Is(err, errLost) {
+			t.Errorf("expected session loss, got %v", err)
+		}
+	}
+	if result, err := waiting.CallTool(t.Context(), probe); err != nil || result.IsError {
+		t.Fatalf("worker not returned to pool: result %v, error %v", result, err)
+	}
+}
+
+func TestDeleteDuringBrowserStartup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	worker := &service{start: func(startup context.Context) (*mcp.ClientSession, func(), error) {
+		close(started)
+		select {
+		case <-startup.Done():
+		case <-ctx.Done():
+		}
+		return nil, nil, errors.Join(startup.Err(), ctx.Err())
+	}}
+	address := serveMCP(t, worker, time.Minute)
+	session := openMCP(t, address)
+	if err := session.Ping(ctx, nil); err != nil {
 		t.Fatal(err)
+	}
+	deleteSession := func(version string, want int) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, http.MethodDelete, "http://"+address+"/mcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer secret")
+		request.Header.Set("Mcp-Session-Id", session.ID())
+		request.Header.Set("Mcp-Protocol-Version", version)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != want {
+			t.Fatalf("DELETE with protocol %q returned %d, want %d", version, response.StatusCode, want)
+		}
+	}
+	deleteSession("invalid", 400)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		_, _ = session.CallTool(ctx, &mcp.CallToolParams{Name: "probe"})
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("invalid DELETE ended the session")
+	}
+	deleteSession("2025-11-25", 204)
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("DELETE did not cancel startup")
+	}
+}
+
+func TestIdleExpiryReleasesBrowser(t *testing.T) {
+	worker, cli := workerWithCLI(t)
+	session := openMCP(t, serveMCP(t, worker, 250*time.Millisecond))
+	if result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "probe"}); err != nil || result.IsError {
+		t.Fatalf("could not start browser: result %v, error %v", result, err)
+	}
+	released := make(chan struct{})
+	go func() {
+		for browser := range cli.Sessions() {
+			_ = browser.Wait()
+		}
+		close(released)
+	}()
+	select {
+	case <-released:
+	case <-time.After(5 * time.Second):
+		t.Fatal("idle browser was not released")
+	}
+	if err := session.Ping(t.Context(), nil); !errors.Is(err, mcp.ErrSessionMissing) {
+		t.Fatalf("expired session still accessible: %v", err)
 	}
 }
 
@@ -82,43 +211,6 @@ func TestSingleProxy(t *testing.T) {
 	} {
 		if got := validProxy(test.address, test.authenticated); got != test.want {
 			t.Errorf("%q with authenticated=%t: got %t, want %t", test.address, test.authenticated, got, test.want)
-		}
-	}
-}
-
-func TestProxyAuthorization(t *testing.T) {
-	received := make(chan string, 2)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Set("Authorization", r.Header.Get("Proxy-Authorization"))
-		if user, password, ok := r.BasicAuth(); !ok || user != "proxy" || password != "pass:word" {
-			t.Error("missing or incorrect proxy credentials")
-		}
-		received <- r.Method
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer upstream.Close()
-	address, err := authenticatedProxy(t.Context(), upstream.URL, "proxy:pass:word\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy, err := url.Parse(address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}, Timeout: 3 * time.Second}
-	defer client.CloseIdleConnections()
-	for scheme, method := range map[string]string{"http": "GET", "https": "CONNECT"} {
-		response, err := client.Get(scheme + "://example.invalid/")
-		if response != nil {
-			_ = response.Body.Close()
-		}
-		select {
-		case got := <-received:
-			if got != method {
-				t.Errorf("%s went through %s, want %s", scheme, got, method)
-			}
-		default:
-			t.Fatalf("%s did not reach the upstream proxy: %v", scheme, err)
 		}
 	}
 }

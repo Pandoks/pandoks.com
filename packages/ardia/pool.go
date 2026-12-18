@@ -15,7 +15,14 @@ type workerTransport struct {
 }
 
 func (w *workerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	request = request.Clone(request.Context())
+	ctx := request.Context()
+	if request.Method == http.MethodDelete {
+		// The SDK's five-second DELETE deadline is shorter than a worker's shutdown.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+	}
+	request = request.Clone(ctx)
 	request.Header.Set("Authorization", "Bearer "+w.token)
 	request.Header.Set("X-Ardia-Worker", "1")
 	return w.base.RoundTrip(request)

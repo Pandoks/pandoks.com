@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -45,7 +46,7 @@ func startBrowser(ctx, startupCtx context.Context, profileDir, proxy string) (*m
 			_ = profile.Close()
 		}
 		if err := os.RemoveAll(home); err != nil {
-			log.Printf("remove browser workspace: %v", err)
+			log.Fatalf("remove browser workspace: %v", err)
 		}
 	}
 
@@ -77,9 +78,8 @@ func startBrowser(ctx, startupCtx context.Context, profileDir, proxy string) (*m
 		"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222")
 	browser.Args = append(browser.Args, "--user-data-dir="+profileDir)
 	if proxy != "" {
-		browser.Args = append(browser.Args, "--proxy-server="+proxy)
+		browser.Args = append(browser.Args, "--proxy-server="+proxy, "--proxy-bypass-list=<-loopback>")
 	}
-	browser.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	browser.Env = transport.Command.Env
 	browser.Stderr = os.Stderr
 	browser.Cancel = func() error { return browser.Process.Signal(syscall.SIGTERM) }
@@ -108,15 +108,18 @@ func startBrowser(ctx, startupCtx context.Context, profileDir, proxy string) (*m
 		}
 		stop()
 		<-exited
-		// The network process can finish writing cookies after the browser exits.
-		deadline := time.Now().Add(5 * time.Second)
-		for syscall.Kill(-browser.Process.Pid, 0) == nil {
-			if time.Now().After(deadline) {
-				_ = syscall.Kill(-browser.Process.Pid, syscall.SIGKILL)
+		// As PID 1 we inherit detached Ardia daemons too. Never reuse a worker with surviving children.
+		deadline := time.AfterFunc(5*time.Second, func() { log.Fatal("browser processes survived shutdown") })
+		for {
+			_, err := syscall.Wait4(-1, nil, 0, nil)
+			if errors.Is(err, syscall.ECHILD) {
 				break
 			}
-			time.Sleep(20 * time.Millisecond)
+			if err != nil && !errors.Is(err, syscall.EINTR) {
+				log.Fatalf("wait for browser processes: %v", err)
+			}
 		}
+		deadline.Stop()
 		release()
 	}
 

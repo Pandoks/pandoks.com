@@ -22,11 +22,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 var (
 	errBusy  = errors.New("all Ardia workers are busy")
+	errLost  = &jsonrpc.Error{Code: -32091, Message: "browser connection lost, start a new MCP session"}
 	hostname = regexp.MustCompile(`^[a-zA-Z0-9.-]+$`)
 )
 
@@ -85,26 +87,27 @@ type service struct {
 	busy     atomic.Bool
 }
 
-func (s *service) call(lifetime, ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	session := request.Session
-	id := session.ID()
-	lifetime, cancel := context.WithCancel(lifetime)
-	value, loaded := s.sessions.LoadOrStore(id, &lease{session: session, lifetime: lifetime, cancel: cancel, done: make(chan struct{})})
-	browser := value.(*lease)
-	if loaded {
+func (s *service) register(ctx context.Context, session *mcp.ServerSession) {
+	lifetime, cancel := context.WithCancel(ctx)
+	browser := &lease{session: session, lifetime: lifetime, cancel: cancel, done: make(chan struct{})}
+	s.sessions.Store(session.ID(), browser)
+	go func() {
+		_ = session.Wait()
 		cancel()
-	} else {
-		go func() {
-			_ = session.Wait()
-			cancel()
-			browser.mu.Lock()
-			browser.close()
-			browser.mu.Unlock()
-			close(browser.done)
-			s.sessions.Delete(id)
-		}()
-	}
+		browser.mu.Lock()
+		browser.close()
+		browser.mu.Unlock()
+		close(browser.done)
+		s.sessions.Delete(session.ID())
+	}()
+}
 
+func (s *service) call(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	value, ok := s.sessions.Load(request.Session.ID())
+	if !ok {
+		return nil, errors.New("initialize the MCP session before using Ardia")
+	}
+	browser := value.(*lease)
 	browser.mu.Lock()
 	defer browser.mu.Unlock()
 	if err := errors.Join(browser.lifetime.Err(), ctx.Err()); err != nil {
@@ -133,10 +136,10 @@ func (s *service) call(lifetime, ctx context.Context, request *mcp.CallToolReque
 		params.Arguments = request.Params.Arguments
 	}
 	result, err := browser.client.CallTool(ctx, params)
-	if errors.Is(err, mcp.ErrSessionMissing) || errors.Is(err, mcp.ErrConnectionClosed) {
+	if errors.Is(err, mcp.ErrSessionMissing) || errors.Is(err, mcp.ErrConnectionClosed) || errors.Is(err, errLost) {
 		// Retain the closed client so this session can never acquire a different browser.
 		browser.close()
-		return nil, errors.New("browser connection lost, start a new MCP session")
+		return nil, errLost
 	}
 	return result, err
 }
@@ -153,14 +156,18 @@ func (s *service) discover(ctx context.Context) (*mcp.Server, error) {
 	}
 	defer func() { _ = discovery.Close() }()
 	info := discovery.InitializeResult()
-	server := mcp.NewServer(info.ServerInfo, &mcp.ServerOptions{Instructions: info.Instructions, Capabilities: info.Capabilities})
+	server := mcp.NewServer(info.ServerInfo, &mcp.ServerOptions{
+		Instructions: info.Instructions,
+		Capabilities: info.Capabilities,
+		InitializedHandler: func(_ context.Context, request *mcp.InitializedRequest) {
+			s.register(ctx, request.Session)
+		},
+	})
 	for tool, err := range discovery.Tools(ctx, nil) {
 		if err != nil {
 			return nil, err
 		}
-		server.AddTool(tool, func(callCtx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return s.call(ctx, callCtx, request)
-		})
+		server.AddTool(tool, s.call)
 	}
 	return server, nil
 }
@@ -292,6 +299,10 @@ func run(ctx context.Context) error {
 }
 
 func main() {
+	if os.Getpid() != 1 {
+		log.Fatal("run ardia-service as PID 1 in its own container")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx); err != nil {

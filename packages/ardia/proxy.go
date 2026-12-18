@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -38,7 +39,9 @@ func authenticatedProxy(ctx context.Context, proxyURL, credentials string) (stri
 		dial = (&tls.Dialer{NetDialer: dialer, Config: tlsConfig}).DialContext
 	}
 	forward := &httputil.ReverseProxy{
-		Rewrite: func(*httputil.ProxyRequest) {},
+		Rewrite: func(request *httputil.ProxyRequest) {
+			request.Out.URL.RawQuery = request.In.URL.RawQuery
+		},
 		Transport: &http.Transport{
 			Proxy:               http.ProxyURL(upstream),
 			DialContext:         dialer.DialContext,
@@ -72,25 +75,49 @@ func authenticatedProxy(ctx context.Context, proxyURL, credentials string) (stri
 }
 
 func connectProxy(w http.ResponseWriter, r *http.Request, remote net.Conn, authorization string) {
-	defer func() { _ = remote.Close() }()
+	var response *http.Response
+	defer func() {
+		_ = remote.Close()
+		if response != nil {
+			_ = response.Body.Close()
+		}
+	}()
 	request := &http.Request{
 		Method: http.MethodConnect,
 		URL:    &url.URL{Opaque: r.Host},
 		Host:   r.Host,
 		Header: http.Header{"Proxy-Authorization": {authorization}},
 	}
+	_ = remote.SetDeadline(time.Now().Add(10 * time.Second))
 	if err := request.Write(remote); err != nil {
 		http.Error(w, "proxy CONNECT failed", http.StatusBadGateway)
 		return
 	}
+	reader := bufio.NewReader(remote)
+	var err error
+	response, err = http.ReadResponse(reader, request)
+	if err != nil || response.StatusCode/100 != 2 {
+		w.Header().Set("Connection", "close")
+		http.Error(w, "proxy CONNECT refused", http.StatusBadGateway)
+		return
+	}
+	_ = remote.SetDeadline(time.Time{})
+
 	client, buffer, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		return
 	}
 	defer func() { _ = client.Close() }()
+	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
 	go func() {
-		_, _ = io.Copy(remote, buffer)
-		_ = remote.Close()
+		_, err := io.Copy(remote, buffer)
+		if writer, ok := remote.(interface{ CloseWrite() error }); ok && err == nil {
+			_ = writer.CloseWrite()
+		} else {
+			_ = remote.Close()
+		}
 	}()
-	_, _ = io.Copy(client, remote)
+	_, _ = io.Copy(client, reader)
 }
