@@ -15,7 +15,7 @@ import (
 func TestMCPAuthorization(t *testing.T) {
 	var worker service
 	server := mcp.NewServer(&mcp.Implementation{Name: "worker", Version: "1"}, nil)
-	endpoint := httptest.NewServer(worker.handler(server, "secret", time.Minute))
+	endpoint := httptest.NewServer(worker.handler(t.Context(), server, "secret", time.Minute))
 	defer endpoint.Close()
 
 	for _, test := range []struct {
@@ -49,13 +49,9 @@ func TestMCPAuthorization(t *testing.T) {
 }
 
 func serveMCP(t *testing.T, s *service, idle time.Duration) string {
-	server := mcp.NewServer(&mcp.Implementation{Name: "ardia"}, &mcp.ServerOptions{
-		InitializedHandler: func(_ context.Context, request *mcp.InitializedRequest) {
-			s.register(t.Context(), request.Session)
-		},
-	})
+	server := mcp.NewServer(&mcp.Implementation{Name: "ardia"}, nil)
 	server.AddTool(&mcp.Tool{Name: "probe", InputSchema: map[string]string{"type": "object"}}, s.call)
-	endpoint := httptest.NewServer(s.handler(server, "secret", idle))
+	endpoint := httptest.NewServer(s.handler(t.Context(), server, "secret", idle))
 	t.Cleanup(endpoint.Close)
 	return endpoint.Listener.Addr().String()
 }
@@ -129,19 +125,18 @@ func TestDeleteDuringBrowserStartup(t *testing.T) {
 	}}
 	address := serveMCP(t, worker, time.Minute)
 	session := openMCP(t, address)
-	if err := session.Ping(ctx, nil); err != nil {
-		t.Fatal(err)
-	}
+	transport := &workerTransport{token: "secret"}
+	expired, expire := context.WithCancel(ctx)
+	expire()
 	deleteSession := func(version string, want int) {
 		t.Helper()
-		request, err := http.NewRequestWithContext(ctx, http.MethodDelete, "http://"+address+"/mcp", nil)
+		request, err := http.NewRequestWithContext(expired, http.MethodDelete, "http://"+address+"/mcp", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		request.Header.Set("Authorization", "Bearer secret")
 		request.Header.Set("Mcp-Session-Id", session.ID())
 		request.Header.Set("Mcp-Protocol-Version", version)
-		response, err := http.DefaultClient.Do(request)
+		response, err := transport.RoundTrip(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -149,6 +144,17 @@ func TestDeleteDuringBrowserStartup(t *testing.T) {
 		if response.StatusCode != want {
 			t.Fatalf("DELETE with protocol %q returned %d, want %d", version, response.StatusCode, want)
 		}
+	}
+	request, err := http.NewRequestWithContext(expired, http.MethodPost, "http://"+address+"/mcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := transport.RoundTrip(request)
+	if response != nil {
+		_ = response.Body.Close()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("dispatched a canceled call: %v", err)
 	}
 	deleteSession("invalid", 400)
 	finished := make(chan struct{})
@@ -166,6 +172,48 @@ func TestDeleteDuringBrowserStartup(t *testing.T) {
 	case <-finished:
 	case <-ctx.Done():
 		t.Fatal("DELETE did not cancel startup")
+	}
+}
+
+func TestDeleteWaitsForRelease(t *testing.T) {
+	worker, _ := workerWithCLI(t)
+	start := worker.start
+	releasing := make(chan struct{})
+	gate, proceed := context.WithCancel(t.Context())
+	defer proceed()
+	worker.start = func(ctx context.Context) (*mcp.ClientSession, func(), error) {
+		client, release, err := start(ctx)
+		return client, func() {
+			close(releasing)
+			<-gate.Done()
+			release()
+		}, err
+	}
+	session := openMCP(t, serveMCP(t, worker, time.Minute))
+	probe := &mcp.CallToolParams{Name: "probe"}
+	if result, err := session.CallTool(t.Context(), probe); err != nil || result.IsError {
+		t.Fatalf("could not start browser: %v, %v", result, err)
+	}
+	worker.busy.Store(true)
+	if result, err := session.CallTool(t.Context(), probe); err != nil || result.IsError {
+		t.Fatalf("active session refused while busy: %v, %v", result, err)
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- session.Close() }()
+	select {
+	case <-releasing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not start releasing the browser")
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("DELETE completed before the browser was released: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	proceed()
+	if err := <-closed; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -187,8 +235,18 @@ func TestIdleExpiryReleasesBrowser(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("idle browser was not released")
 	}
-	if err := session.Ping(t.Context(), nil); !errors.Is(err, mcp.ErrSessionMissing) {
-		t.Fatalf("expired session still accessible: %v", err)
+	// The SDK removes the session ID separately from closing its connection.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for {
+		err := session.Ping(ctx, nil)
+		if errors.Is(err, mcp.ErrSessionMissing) {
+			return
+		}
+		if err == nil || ctx.Err() != nil {
+			t.Fatalf("expected expired session to disappear: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

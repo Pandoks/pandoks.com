@@ -17,7 +17,7 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 
 RUN --mount=type=bind,from=browser,source=/,target=/release \
     apt-get update && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends ca-certificates /release/ardia.deb \
+    && apt-get install -y --no-install-recommends ca-certificates tini /release/ardia.deb \
     && mkdir -p /etc/chromium/policies/managed \
     && printf '%s\n' '{"URLBlocklist":["file://*"]}' > /etc/chromium/policies/managed/agent.json \
     && mkdir /opt/cli \

@@ -18,7 +18,7 @@ import (
 const ardiaCLI = "/opt/cli/bin/ardia"
 
 func ardiaTransport(home string) *mcp.CommandTransport {
-	command := exec.Command(ardiaCLI, "mcp", "--port", "9222", "--session", "worker")
+	command := exec.Command("/usr/bin/tini", "-s", "--", ardiaCLI, "mcp", "--port", "9222", "--session", "worker")
 	command.Env = []string{
 		"PATH=/usr/bin:/bin",
 		"HOME=" + home,
@@ -28,10 +28,10 @@ func ardiaTransport(home string) *mcp.CommandTransport {
 		"ARDIA_TELEMETRY=off",
 	}
 
-	return &mcp.CommandTransport{Command: command}
+	return &mcp.CommandTransport{Command: command, TerminateDuration: time.Second}
 }
 
-func startBrowser(ctx, startupCtx context.Context, profileDir, proxy string) (*mcp.ClientSession, func(), error) {
+func startBrowser(startupCtx context.Context, profileDir, proxy string) (*mcp.ClientSession, func(), error) {
 	home := filepath.Join(os.TempDir(), "ardia-worker")
 	if err := os.RemoveAll(home); err != nil {
 		return nil, nil, err
@@ -73,8 +73,8 @@ func startBrowser(ctx, startupCtx context.Context, profileDir, proxy string) (*m
 	}
 
 	transport := ardiaTransport(home)
-	lifetime, stop := context.WithCancel(ctx)
-	browser := exec.CommandContext(lifetime, "/usr/lib/ardia/ardia", "--headless=new", "--no-startup-window", "--log-level=3",
+	lifetime, stop := context.WithCancel(context.Background())
+	browser := exec.CommandContext(lifetime, "/usr/bin/tini", "-s", "--", "/usr/lib/ardia/ardia", "--headless=new", "--no-startup-window", "--log-level=3",
 		"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222")
 	browser.Args = append(browser.Args, "--user-data-dir="+profileDir)
 	if proxy != "" {
@@ -108,19 +108,25 @@ func startBrowser(ctx, startupCtx context.Context, profileDir, proxy string) (*m
 		}
 		stop()
 		<-exited
-		// As PID 1 we inherit detached Ardia daemons too. Never reuse a worker with surviving children.
-		deadline := time.AfterFunc(5*time.Second, func() { log.Fatal("browser processes survived shutdown") })
-		for {
-			_, err := syscall.Wait4(-1, nil, 0, nil)
-			if errors.Is(err, syscall.ECHILD) {
-				break
-			}
-			if err != nil && !errors.Is(err, syscall.EINTR) {
-				log.Fatalf("wait for browser processes: %v", err)
+
+		// The CLI daemon starts a new session. PID 1 owns this worker's entire PID namespace.
+		for _, signal := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
+			_ = syscall.Kill(-1, signal)
+			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+				pid, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil)
+				if errors.Is(err, syscall.ECHILD) {
+					release()
+					return
+				}
+				if err != nil && !errors.Is(err, syscall.EINTR) {
+					log.Fatalf("wait for browser processes: %v", err)
+				}
+				if pid == 0 {
+					time.Sleep(20 * time.Millisecond)
+				}
 			}
 		}
-		deadline.Stop()
-		release()
+		log.Fatal("browser processes survived shutdown")
 	}
 
 	startup, cancel := context.WithTimeout(startupCtx, 30*time.Second)
