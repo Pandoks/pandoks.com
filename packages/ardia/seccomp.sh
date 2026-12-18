@@ -20,11 +20,13 @@ printf '%s  %s\n' '6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de305
 
 # OCI runtimes ignore Docker's conditional filters. Resolve them for an unprivileged container.
 jq --arg runtime "$1" '
+  .syscalls |= map(.names -= ["ptrace", "process_vm_readv", "process_vm_writev"] | select(.names != [])) |
   if $runtime == "kubernetes" then
     del(.archMap) |
     .syscalls |= map(
       select(.includes.caps == null) |
       select(.includes.arches == null or (.includes.arches | index("amd64"))) |
+      select(.excludes.arches | index("amd64") | not) |
       del(.includes, .excludes)
     )
   else . end |

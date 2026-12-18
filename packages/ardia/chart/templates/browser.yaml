@@ -10,8 +10,9 @@
   {{- fail "choose either proxy or exitNode" -}}
 {{- end -}}
 {{- with .Values.proxy -}}
-  {{- if or (contains "@" (required "set proxy.url" .url)) (not (regexMatch "^(https?|socks5)://[^/]+:[0-9]+$" .url)) -}}
-    {{- fail "set proxy.url to a proxy with an explicit port and no credentials" -}}
+  {{- $port := last (splitList ":" (required "set proxy.url" .url)) | atoi -}}
+  {{- if or (not (regexMatch "^(https?|socks5)://[a-zA-Z0-9.-]+:[0-9]+$" .url)) (lt $port 1) (gt $port 65535) -}}
+    {{- fail "set proxy.url to a DNS name or IPv4 proxy with an explicit port and no credentials (1-65535)" -}}
   {{- end -}}
   {{- if and .credentialsSecret (hasPrefix "socks5://" .url) -}}
     {{- fail "proxy.credentialsSecret requires HTTP or HTTPS" -}}

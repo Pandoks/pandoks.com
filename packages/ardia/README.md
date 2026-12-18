@@ -12,7 +12,9 @@ From the repo root with Docker running. The image is Linux AMD64. On Apple Silic
 emulation in Docker Desktop for local tests only. Under emulation, `chrome://sandbox` can report PID
 and network namespaces without Chromium's Seccomp-BPF layer. Use native AMD64 for production. The
 host must allow unprivileged user namespaces. The seccomp script extends the pinned Docker profile
-so Chromium can start its sandbox with all capabilities dropped.
+so Chromium can start its sandbox with all capabilities dropped. Run the service as PID 1 in its own
+container without `--init`. It waits for every browser and CLI process to exit before reusing a
+worker.
 
 ```sh
 mise exec -- pnpm --filter @pandoks.com/ardia docker:build
@@ -29,14 +31,16 @@ docker run --rm -d --name ardia --platform linux/amd64 \
 
 The readiness endpoint is `GET /healthz`. To publish this image to the local k3d registry after
 starting the cluster, run `mise exec -- pnpm --filter @pandoks.com/ardia docker:push`. Use
-`./packages/ardia/seccomp.sh kubernetes` for the kubelet version of the sandbox profile.
+`mise exec -- ./packages/ardia/seccomp.sh kubernetes` for the kubelet version of the sandbox
+profile.
 
 ## Connect an agent
 
 Give trusted agents the URL and bearer token. Anyone with the token can act as the signed-in user.
 Keep the API on loopback or behind private HTTPS. Keep DevTools on loopback. The service starts
-Ardia with a separate environment and blocks local file navigation. Docker administrators can
-inspect container environment variables. Only mount files that the agent may upload.
+Ardia with a separate environment, protects its own process memory and blocks local file navigation.
+Docker administrators can inspect container environment variables. Only mount files that the agent
+may upload.
 
 ```sh
 codex mcp add ardia --url http://127.0.0.1:17871/mcp --bearer-token-env-var ARDIA_TOKEN
@@ -69,7 +73,7 @@ action's result before repeating it.
   `--proxy https://proxy.example:8443`. HTTP and SOCKS5 are also supported. For HTTP Basic proxy
   authentication, set `ARDIA_PROXY_CREDENTIALS` to `username:password` and pass
   `--env ARDIA_PROXY_CREDENTIALS`. Use HTTPS to protect credentials in transit. Keep credentials out
-  of the URL.
+  of the URL. The browser sends loopback web requests through the proxy too.
 - **Pool** disposable workers by starting one more container with the same token and
   `--workers worker-1:8080,worker-2:8080` on a private Docker network. Publish only that gateway.
   Set the workers' idle timeout longer than the gateway's. Choose the route on each worker.
@@ -119,8 +123,9 @@ unset ARDIA_TOKEN
 ```
 
 The chart schedules on AMD64 by default. Keep this selector outside local tests. For K3s, install
-the output of `./packages/ardia/seccomp.sh kubernetes` at `/var/lib/kubelet/seccomp/ardia.json` on
-every eligible AMD64 node. Where Ubuntu restricts user namespaces, allow
+the output of `mise exec -- ./packages/ardia/seccomp.sh kubernetes` at
+`/var/lib/kubelet/seccomp/ardia.json` on every eligible AMD64 node. Where Ubuntu restricts user
+namespaces, allow
 [`userns` for the Ardia executable](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)
 at `/usr/lib/ardia/ardia` as in the e2e workflow. Use a CNI that enforces network policies. Supply
 the tested `ghcr.io/pandoks/ardia` image by digest through the deployment's Helm values. There is no
@@ -135,9 +140,10 @@ floating image default. Keep production changes in the repo's GitOps flow.
 | `exitNode: {address: '100.64.0.1', authSecret: exit-auth}`                | Use an approved exit node through a shared userspace SOCKS5 proxy. The `authkey` key must hold a reusable, ephemeral Tailscale key with exit-node access.                                                                 |
 
 Leave `proxy` and `exitNode` unset for normal cluster egress. Choose at most one. Workers can reach
-cluster DNS and public IPv4 destinations, restricted to the proxy port when set. Private proxies
-need an explicit network policy. In exit mode only DNS and the exit proxy are allowed. Limit the
-proxy's tailnet grants to the destinations it needs. The repo currently grants broad peer access.
+cluster DNS and public IPv4 destinations, restricted to the proxy port when set. Use a DNS name or
+IPv4 address for the proxy. Private proxies need an explicit network policy. In exit mode only DNS
+and the exit proxy are allowed. Limit the proxy's tailnet grants to the destinations it needs. The
+repo currently grants broad peer access.
 
 ### Sign in to a saved profile
 

@@ -77,6 +77,6 @@ spec:
               - 224.0.0.0/4
       {{- with .Values.proxy }}
       ports:
-        - port: {{ last (splitList ":" .url) | int }}
+        - port: {{ last (splitList ":" .url) | atoi }}
       {{- end }}
     {{- end }}

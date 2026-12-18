@@ -92,6 +92,18 @@ func browse(ctx context.Context, session *mcp.ClientSession, code string) (strin
 }
 
 var _ = Describe("Ardia", Label("ardia"), func() {
+	It("rejects unusable proxy settings before deployment", func() {
+		for proxy, reason := range map[string]string{
+			"http://bad host:80": "set proxy.url",
+			"https://proxy:0":    "set proxy.url",
+			"http://proxy:65536": "set proxy.url",
+			"socks5://proxy:1080,proxy.credentialsSecret=auth": "proxy.credentialsSecret requires HTTP or HTTPS",
+		} {
+			_, err := e2e.Run("", "helm", "template", "ardia", "../chart", "--set", "image="+*ardiaImage, "--set", "proxy.url="+proxy)
+			Expect(err).To(MatchError(ContainSubstring(reason)), proxy)
+		}
+	})
+
 	It("pins each agent to a browser and clears it before handing it back", func(ctx SpecContext) {
 		namespace := installArdia(map[string]string{"workers": "2"})
 		e2e.MustRun("", "kubectl", "-n", namespace, "rollout", "status", "deployment/ardia-gateway", "--timeout=3m")
@@ -123,6 +135,7 @@ var _ = Describe("Ardia", Label("ardia"), func() {
 		}
 		first := connect(ctx, endpoint(namespace))
 		Expect(browserCookie(ctx, first, fmt.Sprintf(setCookie, "saved"))).To(ContainSubstring("owner=saved"))
+		e2e.MustRun("", "kubectl", "-n", namespace, "exec", "ardia-0", "--", "test", "!", "-r", "/proc/1/environ")
 		sandbox, err := browse(ctx, first, `return await withTab("chrome://sandbox", p => p.evaluate(() => document.body.innerText))`)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sandbox).To(ContainSubstring("PID namespaces\tYes"))

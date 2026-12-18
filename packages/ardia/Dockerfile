@@ -1,6 +1,6 @@
 FROM scratch AS browser
 
-# renovate: datasource=github-releases depName=ardia-browser/ardia
+# renovate: datasource=github-releases depName=ardia-browser/ardia extractVersion=^v(?<version>[0-9.]+)$
 ARG ARDIA_VERSION=0.2.51
 ADD --checksum=sha256:d3da3ed0809d3bd50cfc192069246a90842d68acd36a00168048cbf5c21e4a6b \
     https://github.com/ardia-browser/ardia/releases/download/v${ARDIA_VERSION}/Ardia-${ARDIA_VERSION}-linux-x64.deb /ardia.deb
@@ -17,7 +17,7 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 
 RUN --mount=type=bind,from=browser,source=/,target=/release \
     apt-get update && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends ca-certificates tini /release/ardia.deb \
+    && apt-get install -y --no-install-recommends ca-certificates /release/ardia.deb \
     && mkdir -p /etc/chromium/policies/managed \
     && printf '%s\n' '{"URLBlocklist":["file://*"]}' > /etc/chromium/policies/managed/agent.json \
     && mkdir /opt/cli \
@@ -29,4 +29,4 @@ COPY --from=builder /out/ardia-service /usr/local/bin/ardia-service
 
 USER 10001:10001
 EXPOSE 8080
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/ardia-service"]
+ENTRYPOINT ["/usr/local/bin/ardia-service"]

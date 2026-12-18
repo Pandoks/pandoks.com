@@ -43,8 +43,9 @@ Seccomp-BPF sandbox on native AMD64. With k3d running, install the browser secco
 nodes and run the suite.
 
 ```sh
-pnpm --filter @pandoks.com/ardia docker:build && pnpm --filter @pandoks.com/ardia docker:push
-./packages/ardia/e2e/k3d-seccomp.sh
+mise exec -- pnpm --filter @pandoks.com/ardia docker:build
+mise exec -- pnpm --filter @pandoks.com/ardia docker:push
+mise exec -- ./packages/ardia/e2e/k3d-seccomp.sh
 mise exec -- go tool ginkgo -p ./packages/ardia/e2e -- --ardia-image=local-registry:5000/ardia:latest
 ```
 
