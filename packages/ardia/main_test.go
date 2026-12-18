@@ -80,6 +80,26 @@ func workerWithCLI(t *testing.T) (*service, *mcp.Server) {
 	return &service{start: remotePool([]string{endpoint.Listener.Addr().String()}, "secret")}, cli
 }
 
+func TestUnavailableScriptRunnerStopsStartup(t *testing.T) {
+	worker, cli := workerWithCLI(t)
+	cli.AddTool(&mcp.Tool{Name: "browser_repl", InputSchema: map[string]string{"type": "object"}},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{IsError: true}, nil
+		})
+	client, release, err := worker.start(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := waitForBrowser(ctx, client, nil); err == nil || err.Error() != "script runner unavailable" {
+		t.Fatalf("expected startup to stop on an MCP tool error: %v", err)
+	}
+}
+
 func TestLostBrowserReleasesWorker(t *testing.T) {
 	worker, cli := workerWithCLI(t)
 	var busy service

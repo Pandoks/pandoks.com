@@ -132,32 +132,48 @@ func startBrowser(startupCtx context.Context, profileDir, proxy string) (*mcp.Cl
 	startup, cancel := context.WithTimeout(startupCtx, 30*time.Second)
 	defer cancel()
 	client, err := connect(startup, transport)
+	if err == nil {
+		err = waitForBrowser(startup, client, exited)
+		if err == nil {
+			return client, cleanup, nil
+		}
+		_ = client.Close()
+	}
+	cleanup()
+	return nil, nil, fmt.Errorf("browser action not sent, startup failed: %w", err)
+}
+
+func waitForBrowser(ctx context.Context, client *mcp.ClientSession, exited <-chan struct{}) error {
+	// Initialize the CLI's lazy daemon and script runner while Chromium starts.
+	probe, err := client.CallTool(ctx, &mcp.CallToolParams{
+		Name: "browser_repl", Arguments: map[string]string{"code": "return null"},
+	})
 	if err != nil {
-		cleanup()
-		return nil, nil, err
+		return err
+	}
+	if probe.IsError {
+		return errors.New("script runner unavailable")
 	}
 
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:9222/json/version", nil)
+	if err != nil {
+		return err
+	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	request, err := http.NewRequestWithContext(startup, http.MethodGet, "http://127.0.0.1:9222/json/version", nil)
-	for err == nil {
-		select {
-		case <-startup.Done():
-			err = startup.Err()
-		case <-exited:
-			err = fmt.Errorf("ardia exited during launch: %s", browser.ProcessState)
-		case <-ticker.C:
-			response, failure := http.DefaultClient.Do(request)
-			if failure == nil {
-				_ = response.Body.Close()
-				if response.StatusCode == http.StatusOK {
-					return client, cleanup, nil
-				}
+	for {
+		if response, err := http.DefaultClient.Do(request); err == nil {
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return nil
 			}
 		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-exited:
+			return errors.New("browser exited during launch")
+		case <-ticker.C:
+		}
 	}
-
-	_ = client.Close()
-	cleanup()
-	return nil, nil, err
 }
