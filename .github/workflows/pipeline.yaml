@@ -86,7 +86,7 @@ jobs:
       !cancelled() && needs.changes.result == 'success' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.changes.outputs.kubernetes-config == 'true' || needs.changes.outputs.go-dependencies == 'true' ||
-      needs.changes.outputs.images != '[]' || needs.changes.outputs.charts != '[]')
+      needs.changes.outputs.images != '[]' || needs.changes.outputs.scan-charts != '[]')
     permissions:
       contents: read
       security-events: write
@@ -95,7 +95,7 @@ jobs:
     with:
       kubernetes-config: ${{ needs.changes.outputs.kubernetes-config == 'true' }}
       images: ${{ needs.changes.outputs.images }}
-      charts: ${{ needs.changes.outputs.charts }}
+      charts: ${{ needs.changes.outputs.scan-charts }}
       go-dependencies: ${{ needs.changes.outputs.go-dependencies == 'true' }}
 
   tests:

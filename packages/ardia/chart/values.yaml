@@ -8,7 +8,7 @@ credentials:
   secret: ~
 # options: storage size for one persistent profile (e.g. 2Gi) | ~
 persistence: ~
-# options: dev | prod | ~ (cluster only)
+# options: dev | prod | ~ (namespace only)
 tailnet: ~
 # options: { url: 'https://proxy.example:8443', credentialsSecret: proxy } | ~
 proxy: ~

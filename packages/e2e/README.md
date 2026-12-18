@@ -43,7 +43,10 @@ Seccomp-BPF sandbox on native AMD64. On Ubuntu hosts restricting unprivileged us
 that
 [AppArmor permits Chromium to create them](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md).
 The [e2e workflow](../../.github/workflows/e2e.yaml) grants `userns` to `/usr/lib/ardia/ardia` on
-disposable runners. With k3d running, install the seccomp profile on its nodes and run the suite.
+disposable runners. To check chart settings without a cluster, run
+`mise exec -- go tool ginkgo --label-filter=offline ./packages/ardia/e2e`.
+
+With k3d running, install the seccomp profile on its nodes and run the suite.
 
 ```sh
 mise exec -- pnpm --filter @pandoks.com/ardia docker:build

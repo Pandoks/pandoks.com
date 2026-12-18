@@ -11,6 +11,7 @@ WORKDIR /src
 COPY packages/ardia/go.mod packages/ardia/go.sum ./
 RUN go mod download
 COPY packages/ardia/*.go ./
+COPY packages/ardia/internal ./internal
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/ardia-service .
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0

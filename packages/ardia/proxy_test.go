@@ -148,6 +148,7 @@ func TestProxyTunnel(t *testing.T) {
 	if err := client.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
+	handlers.Wait()
 }
 
 func TestInvalidProxyCredentials(t *testing.T) {

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"ardia/internal/mcphttp"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,11 +82,14 @@ func workerWithCLI(t *testing.T) (*service, *mcp.Server) {
 	return &service{start: remotePool([]string{endpoint.Listener.Addr().String()}, "secret")}, cli
 }
 
-func TestUnavailableScriptRunnerStopsStartup(t *testing.T) {
+func TestBrowserReadiness(t *testing.T) {
 	worker, cli := workerWithCLI(t)
+	var first sync.Once
 	cli.AddTool(&mcp.Tool{Name: "browser_repl", InputSchema: map[string]string{"type": "object"}},
 		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return &mcp.CallToolResult{IsError: true}, nil
+			result := &mcp.CallToolResult{}
+			first.Do(func() { result.SetError(errors.New("runner exited")) })
+			return result, nil
 		})
 	client, release, err := worker.start(t.Context())
 	if err != nil {
@@ -95,8 +100,34 @@ func TestUnavailableScriptRunnerStopsStartup(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if err := waitForBrowser(ctx, client, nil); err == nil || err.Error() != "script runner unavailable" {
+	if err := waitForBrowser(ctx, client, ""); err == nil || err.Error() != "script runner unavailable: runner exited" {
 		t.Fatalf("expected startup to stop on an MCP tool error: %v", err)
+	}
+
+	unavailable, abort := context.WithCancel(ctx)
+	defer abort()
+	version := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/json/version" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		abort()
+	}))
+	defer version.Close()
+
+	if err := waitForBrowser(unavailable, client, version.URL); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation while waiting for DevTools: %v", err)
+	}
+	if err := waitForBrowser(ctx, client, version.URL+"/json/version"); err != nil {
+		t.Fatalf("expected browser to be ready: %v", err)
+	}
+
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForBrowser(ctx, client, ""); !errors.Is(err, mcp.ErrConnectionClosed) {
+		t.Fatalf("expected startup to stop on a closed transport: %v", err)
 	}
 }
 
@@ -145,7 +176,7 @@ func TestDeleteDuringBrowserStartup(t *testing.T) {
 	}}
 	address := serveMCP(t, worker, time.Minute)
 	session := openMCP(t, address)
-	transport := &workerTransport{token: "secret"}
+	transport := mcphttp.NewClient("secret", true).Transport
 	expired, expire := context.WithCancel(ctx)
 	expire()
 	deleteSession := func(version string, want int) {
@@ -239,7 +270,8 @@ func TestDeleteWaitsForRelease(t *testing.T) {
 
 func TestIdleExpiryReleasesBrowser(t *testing.T) {
 	worker, cli := workerWithCLI(t)
-	session := openMCP(t, serveMCP(t, worker, 250*time.Millisecond))
+	address := serveMCP(t, worker, 250*time.Millisecond)
+	session := openMCP(t, address)
 	if result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "probe"}); err != nil || result.IsError {
 		t.Fatalf("could not start browser: result %v, error %v", result, err)
 	}
@@ -255,16 +287,24 @@ func TestIdleExpiryReleasesBrowser(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("idle browser was not released")
 	}
-	// The SDK removes the session ID separately from closing its connection.
+	// An SDK session can retain an EOF while the server is still removing its ID.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/mcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Mcp-Session-Id", session.ID())
+	request.Header.Set("Authorization", "Bearer secret")
+	request.Header.Set("Accept", "text/event-stream")
 	for {
-		err := session.Ping(ctx, nil)
-		if errors.Is(err, mcp.ErrSessionMissing) {
-			return
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err == nil || ctx.Err() != nil {
-			t.Fatalf("expected expired session to disappear: %v", err)
+		_ = response.Body.Close()
+		if response.StatusCode == http.StatusNotFound {
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

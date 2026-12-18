@@ -29,6 +29,9 @@ on:
       publish-images:
         description: JSON list of the images selected for publication, excluding test-only builds.
         value: ${{ jobs.detect.outputs.publish-images }}
+      scan-charts:
+        description: JSON list of charts and values files to scan, one entry per configuration.
+        value: ${{ jobs.detect.outputs.scan-charts }}
       charts:
         description: JSON list of the charts to publish, each {"name","path"}.
         value: ${{ jobs.detect.outputs.charts }}
@@ -46,6 +49,7 @@ jobs:
       unit-tests: ${{ steps.set-unit-test-matrix.outputs.unit-tests }}
       images: ${{ steps.set-image-matrix.outputs.images }}
       publish-images: ${{ steps.set-image-matrix.outputs.publish-images }}
+      scan-charts: ${{ steps.set-chart-matrix.outputs.scan-charts }}
       charts: ${{ steps.set-chart-matrix.outputs.charts }}
       e2e: ${{ steps.set-e2e-matrix.outputs.e2e }}
 
@@ -179,6 +183,7 @@ jobs:
               - *needs-node-setup
             ardia:
               - 'packages/ardia/*.go'
+              - 'packages/ardia/internal/**/*.go'
               - 'packages/ardia/go.mod'
               - 'packages/ardia/go.sum'
               - 'packages/ardia/package.json'
@@ -206,7 +211,9 @@ jobs:
             ardia:
               - 'packages/ardia/Dockerfile'
               - 'packages/ardia/*.go'
+              - 'packages/ardia/internal/**/*.go'
               - '!packages/ardia/*_test.go'
+              - '!packages/ardia/internal/**/*_test.go'
               - 'packages/ardia/go.mod'
               - 'packages/ardia/go.sum'
             clickhouse:
@@ -227,6 +234,8 @@ jobs:
               - 'packages/valkey/chart/**'
             ardia:
               - 'packages/ardia/chart/**'
+            ardia-ci:
+              - 'packages/ardia/chart-ci*.yaml'
             clickhouse:
               - 'packages/clickhouse/chart/**'
 
@@ -257,6 +266,7 @@ jobs:
             ardia:
               - 'packages/ardia/**'
               - '!packages/ardia/*_test.go'
+              - '!packages/ardia/internal/**/*_test.go'
               - *needs-e2e-setup
 
       - id: set-checks-matrix
@@ -318,6 +328,13 @@ jobs:
           fi
           charts=$(jq -c --argjson sel "${selected}" 'map(select(.name as $n | $sel | index($n)))' <<<"${all}")
           echo "charts=${charts}" >> "${GITHUB_OUTPUT}"
+
+          scans=$(jq -c --argjson sel "${selected}" --args '
+            map(.name as $name
+              | select($sel | index($name) or index($name + "-ci"))
+              | . + {values: (($ARGS.positional[] | select(startswith("packages/" + $name + "/"))) // "")})
+          ' packages/*/chart-ci*.yaml <<<"${all}")
+          echo "scan-charts=${scans}" >> "${GITHUB_OUTPUT}"
 
       - id: set-e2e-matrix
         env:

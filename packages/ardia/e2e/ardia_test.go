@@ -1,6 +1,7 @@
 package ardia_test
 
 import (
+	"ardia/internal/mcphttp"
 	"bufio"
 	"context"
 	"e2e"
@@ -14,7 +15,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"golang.org/x/oauth2"
 )
 
 const (
@@ -23,18 +23,13 @@ const (
 	setCookie  = `document.cookie = "owner=%s; Max-Age=3600"; return document.cookie`
 )
 
-var nodeArchitecture string
-
-var _ = BeforeSuite(func() {
-	nodeArchitecture = e2e.MustRun("", "kubectl", "get", "nodes", "-o", "jsonpath={.items[0].status.nodeInfo.architecture}")
-})
-
-func installArdia(values map[string]string) string {
+func installArdia(values map[string]string) (string, string) {
 	GinkgoHelper()
+	nodeArchitecture := e2e.MustRun("", "kubectl", "get", "nodes", "-o", "jsonpath={.items[0].status.nodeInfo.architecture}")
 	values["image"] = *ardiaImage
 	values[`nodeSelector.kubernetes\.io/arch`] = nodeArchitecture
 	values["credentials.secret"] = "ardia-creds"
-	return e2e.InstallChart("ardia", "../chart", map[string]string{"token": testToken}, values)
+	return e2e.InstallChart("ardia", "../chart", map[string]string{"token": testToken}, values), nodeArchitecture
 }
 
 func endpoint(ctx context.Context, namespace string) string {
@@ -71,7 +66,7 @@ func connect(ctx context.Context, url string) *mcp.ClientSession {
 	client := mcp.NewClient(&mcp.Implementation{Name: "e2e", Version: "1"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             url,
-		HTTPClient:           oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: testToken})),
+		HTTPClient:           mcphttp.NewClient(testToken, false),
 		DisableStandaloneSSE: true,
 		MaxRetries:           -1,
 	}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
@@ -101,8 +96,17 @@ func browse(ctx context.Context, session *mcp.ClientSession, code string) (strin
 }
 
 var _ = Describe("Ardia", Label("ardia"), func() {
-	It("rejects unusable proxy settings before deployment", func() {
+	It("rejects invalid chart settings before deployment", Label("offline"), func() {
 		for settings, reason := range map[string]string{
+			"workers=0":                 "workers must be a positive integer",
+			"workers=2,persistence=1Gi": "a saved profile needs exactly one worker",
+			"tailnet=public":            "tailnet must be dev or prod",
+
+			"exitNode.authSecret=tailscale":                                                 "set exitNode.address",
+			"exitNode.address=bad host,exitNode.authSecret=tailscale":                       "exitNode.address must be a Tailscale IP or node name",
+			"exitNode.address=home":                                                         "set exitNode.authSecret",
+			"exitNode.address=home,exitNode.authSecret=tailscale,proxy.url=http://proxy:80": "choose either proxy or exitNode",
+
 			"proxy.credentialsSecret=auth":                               "set proxy.url",
 			"proxy.url=http://bad host:80":                               "set proxy.url",
 			"proxy.url=https://proxy:0":                                  "set proxy.url",
@@ -115,7 +119,7 @@ var _ = Describe("Ardia", Label("ardia"), func() {
 	})
 
 	It("pins each agent to a browser and clears it before handing it back", func(ctx SpecContext) {
-		namespace := installArdia(map[string]string{"workers": "2"})
+		namespace, _ := installArdia(map[string]string{"workers": "2"})
 		e2e.MustRun("", "kubectl", "-n", namespace, "rollout", "status", "deployment/ardia-gateway", "--timeout=3m")
 		url := endpoint(ctx, namespace)
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
@@ -141,13 +145,13 @@ var _ = Describe("Ardia", Label("ardia"), func() {
 	}, SpecTimeout(6*time.Minute))
 
 	It("keeps a persistent cookie across a worker replacement", func(ctx SpecContext) {
-		namespace := installArdia(map[string]string{"persistence": "1Gi"})
+		namespace, nodeArchitecture := installArdia(map[string]string{"persistence": "1Gi"})
 		podUID := func() string {
 			return e2e.MustRun("", "kubectl", "-n", namespace, "get", "pod/ardia-0", "-o", "jsonpath={.metadata.uid}")
 		}
 		first := connect(ctx, endpoint(ctx, namespace))
 		Expect(browserCookie(ctx, first, fmt.Sprintf(setCookie, "saved"))).To(ContainSubstring("owner=saved"))
-		e2e.MustRun("", "kubectl", "-n", namespace, "exec", "ardia-0", "--", "test", "!", "-r", "/proc/1/environ")
+		e2e.MustRun("", "kubectl", "-n", namespace, "exec", "ardia-0", "--", "sh", "-c", "test -e /proc/1/environ && test ! -r /proc/1/environ")
 		sandbox, err := browse(ctx, first, `return await withTab("chrome://sandbox", p => p.evaluate(() => document.body.innerText))`)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sandbox).To(ContainSubstring("PID namespaces\tYes"))
@@ -159,6 +163,7 @@ var _ = Describe("Ardia", Label("ardia"), func() {
 		Expect(err).To(MatchError(ContainSubstring("ERR_BLOCKED_BY_ADMINISTRATOR")))
 		Expect(first.Close()).To(Succeed())
 
+		e2e.MustRun("", "kubectl", "-n", namespace, "exec", "ardia-0", "--", "ln", "-sf", "previous-host-12345", "/data/SingletonLock")
 		previous := podUID()
 		e2e.MustRun("", "kubectl", "-n", namespace, "rollout", "restart", "statefulset/ardia")
 		second := connect(ctx, endpoint(ctx, namespace))
