@@ -60,6 +60,7 @@ func connect(ctx context.Context, transport mcp.Transport) (*mcp.ClientSession, 
 }
 
 type lease struct {
+	session  *mcp.ServerSession
 	mu       sync.Mutex
 	client   *mcp.ClientSession
 	release  func()
@@ -88,7 +89,7 @@ func (s *service) call(lifetime, ctx context.Context, request *mcp.CallToolReque
 	session := request.Session
 	id := session.ID()
 	lifetime, cancel := context.WithCancel(lifetime)
-	value, loaded := s.sessions.LoadOrStore(id, &lease{lifetime: lifetime, cancel: cancel, done: make(chan struct{})})
+	value, loaded := s.sessions.LoadOrStore(id, &lease{session: session, lifetime: lifetime, cancel: cancel, done: make(chan struct{})})
 	browser := value.(*lease)
 	if loaded {
 		cancel()
@@ -96,7 +97,9 @@ func (s *service) call(lifetime, ctx context.Context, request *mcp.CallToolReque
 		go func() {
 			_ = session.Wait()
 			cancel()
+			browser.mu.Lock()
 			browser.close()
+			browser.mu.Unlock()
 			close(browser.done)
 			s.sessions.Delete(id)
 		}()
@@ -122,9 +125,14 @@ func (s *service) call(lifetime, ctx context.Context, request *mcp.CallToolReque
 		browser.client = client
 		browser.release = release
 	}
-	result, err := browser.client.CallTool(ctx, &mcp.CallToolParams{
-		Name: request.Params.Name, Arguments: request.Params.Arguments,
-	})
+	params := &mcp.CallToolParams{
+		Name: request.Params.Name, Meta: request.Params.Meta,
+		InputResponses: request.Params.InputResponses, RequestState: request.Params.RequestState,
+	}
+	if request.Params.Arguments != nil {
+		params.Arguments = request.Params.Arguments
+	}
+	result, err := browser.client.CallTool(ctx, params)
 	if errors.Is(err, mcp.ErrSessionMissing) || errors.Is(err, mcp.ErrConnectionClosed) {
 		// Retain the closed client so this session can never acquire a different browser.
 		browser.close()
@@ -157,19 +165,6 @@ func (s *service) discover(ctx context.Context) (*mcp.Server, error) {
 	return server, nil
 }
 
-// The SDK closes the session before replying, but the browser must also release its profile.
-type deleteResponse struct {
-	http.ResponseWriter
-	wait func()
-}
-
-func (response deleteResponse) WriteHeader(code int) {
-	if code == http.StatusNoContent {
-		response.wait()
-	}
-	response.ResponseWriter.WriteHeader(code)
-}
-
 func (s *service) handler(server *mcp.Server, token string, idle time.Duration) http.Handler {
 	api := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{SessionTimeout: idle, JSONResponse: true})
@@ -195,17 +190,21 @@ func (s *service) handler(server *mcp.Server, token string, idle time.Duration) 
 			return
 		}
 		if r.Method == http.MethodDelete {
-			version := r.Header.Get("Mcp-Protocol-Version")
-			if version == "" || slices.Contains(mcp.SupportedProtocolVersions(), version) {
-				if value, ok := s.sessions.Load(id); ok {
-					value.(*lease).cancel()
+			if value, ok := s.sessions.Load(id); ok {
+				version := r.Header.Get("Mcp-Protocol-Version")
+				if version != "" && !slices.Contains(mcp.SupportedProtocolVersions(), version) {
+					http.Error(w, "unsupported MCP protocol version", http.StatusBadRequest)
+					return
 				}
+
+				// Cancel before Close waits for in-flight calls. Acknowledge only after the browser exits.
+				browser := value.(*lease)
+				browser.cancel()
+				_ = browser.session.Close()
+				<-browser.done
+				w.WriteHeader(http.StatusNoContent)
+				return
 			}
-			w = deleteResponse{w, func() {
-				if value, ok := s.sessions.Load(id); ok {
-					<-value.(*lease).done
-				}
-			}}
 		}
 		api.ServeHTTP(w, r)
 	})
@@ -213,28 +212,20 @@ func (s *service) handler(server *mcp.Server, token string, idle time.Duration) 
 }
 
 func run(ctx context.Context) error {
-	tokenFile := flag.String("token-file", "", "file containing the API bearer token")
 	profile := flag.String("profile-dir", "", "persistent browser directory (default disposable)")
 	proxy := flag.String("proxy", "", "HTTP, HTTPS or SOCKS5 proxy URL with port")
-	credentials := flag.String("proxy-credentials-file", "", "HTTP proxy username:password file")
 	workers := flag.String("workers", "", "comma-separated worker host:port addresses")
 	idle := flag.Duration("idle-timeout", 5*time.Minute, "MCP session idle timeout")
 	flag.Parse()
-	if flag.NArg() != 0 || *tokenFile == "" || *idle <= 0 {
-		return errors.New("expected --token-file and a positive idle timeout")
-	}
-	data, err := os.ReadFile(*tokenFile)
-	if err != nil {
-		return err
-	}
-	token := strings.TrimSpace(string(data))
-	if token == "" {
-		return errors.New("empty bearer token")
+	token := strings.TrimSpace(os.Getenv("ARDIA_TOKEN"))
+	credentials, authenticated := os.LookupEnv("ARDIA_PROXY_CREDENTIALS")
+	if flag.NArg() != 0 || token == "" || strings.ContainsAny(token, "\r\n") || *idle <= 0 {
+		return errors.New("expected ARDIA_TOKEN and a positive idle timeout")
 	}
 
 	var service service
 	if *workers != "" {
-		if *profile != "" || *proxy != "" || *credentials != "" {
+		if *profile != "" || *proxy != "" || authenticated {
 			return errors.New("--workers cannot be combined with browser flags")
 		}
 		addresses := strings.Split(*workers, ",")
@@ -248,18 +239,15 @@ func run(ctx context.Context) error {
 		if *profile != "" && !filepath.IsAbs(*profile) {
 			return errors.New("--profile-dir must be absolute")
 		}
-		if !validProxy(*proxy, *credentials != "") {
+		if !validProxy(*proxy, authenticated) {
 			return errors.New("expected a single HTTP(S) or unauthenticated SOCKS5 proxy with port")
 		}
-		if *credentials != "" {
-			credentialsData, err := os.ReadFile(*credentials)
+		if authenticated {
+			local, err := authenticatedProxy(ctx, *proxy, credentials)
 			if err != nil {
 				return err
 			}
-			*proxy, err = authenticatedProxy(ctx, *proxy, credentialsData)
-			if err != nil {
-				return err
-			}
+			*proxy = local
 		}
 		service.start = func(startup context.Context) (*mcp.ClientSession, func(), error) {
 			if !service.busy.CompareAndSwap(false, true) {

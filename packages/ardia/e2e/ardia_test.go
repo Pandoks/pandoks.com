@@ -66,7 +66,11 @@ func connect(ctx context.Context, url string) *mcp.ClientSession {
 
 func browserCookie(ctx context.Context, session *mcp.ClientSession, script string) (string, error) {
 	GinkgoHelper()
-	code := `return await withTab("http://127.0.0.1:8080/healthz", p => p.evaluate(() => { ` + script + ` }))`
+	return browse(ctx, session, `return await withTab("http://127.0.0.1:8080/healthz", p => p.evaluate(() => { `+script+` }))`)
+}
+
+func browse(ctx context.Context, session *mcp.ClientSession, code string) (string, error) {
+	GinkgoHelper()
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "browser_repl", Arguments: map[string]any{"code": code},
 	})
@@ -112,6 +116,8 @@ var _ = Describe("Ardia", Label("ardia"), func() {
 		}
 		first := connect(ctx, endpoint(namespace))
 		Expect(browserCookie(ctx, first, fmt.Sprintf(setCookie, "saved"))).To(ContainSubstring("owner=saved"))
+		_, err := browse(ctx, first, `return await withTab("file:///etc/os-release", p => p.title())`)
+		Expect(err).To(MatchError(ContainSubstring("ERR_BLOCKED_BY_ADMINISTRATOR")))
 		Expect(first.Close()).To(Succeed())
 
 		previous := podUID()

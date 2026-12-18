@@ -15,12 +15,12 @@ import (
 )
 
 // Chromium ignores credentials in --proxy-server. Add them only on the hop to the configured proxy.
-func authenticatedProxy(ctx context.Context, proxyURL string, data []byte) (string, error) {
+func authenticatedProxy(ctx context.Context, proxyURL, credentials string) (string, error) {
 	upstream, err := url.Parse(proxyURL)
 	if err != nil {
 		return "", err
 	}
-	credentials := strings.TrimRight(string(data), "\r\n")
+	credentials = strings.TrimRight(credentials, "\r\n")
 	user, password, ok := strings.Cut(credentials, ":")
 	if !ok || user == "" || password == "" || strings.ContainsAny(credentials, "\r\n") {
 		return "", errors.New("proxy credentials must be username:password")
@@ -38,7 +38,7 @@ func authenticatedProxy(ctx context.Context, proxyURL string, data []byte) (stri
 		dial = (&tls.Dialer{NetDialer: dialer, Config: tlsConfig}).DialContext
 	}
 	forward := &httputil.ReverseProxy{
-		Rewrite: func(r *httputil.ProxyRequest) { r.Out.Header.Del("Proxy-Authorization") },
+		Rewrite: func(*httputil.ProxyRequest) {},
 		Transport: &http.Transport{
 			Proxy:               http.ProxyURL(upstream),
 			DialContext:         dialer.DialContext,

@@ -41,7 +41,7 @@ Ardia uses a local `linux/amd64` image, including on Apple Silicon where Docker 
 emulation. With k3d running, install the browser seccomp profile on its nodes and run the suite.
 
 ```sh
-pnpm --filter @pandoks.com/ardia local:build && pnpm --filter @pandoks.com/ardia local:push
+pnpm --filter @pandoks.com/ardia docker:build && pnpm --filter @pandoks.com/ardia docker:push
 ./packages/ardia/e2e/k3d-seccomp.sh
 mise exec -- go tool ginkgo -p ./packages/ardia/e2e -- --ardia-image=local-registry:5000/ardia:latest
 ```

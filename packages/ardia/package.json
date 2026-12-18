@@ -4,8 +4,8 @@
   "type": "module",
   "sideEffects": false,
   "scripts": {
-    "local:build": "docker build --platform linux/amd64 --provenance=false -f ./Dockerfile ../../ -t localhost:12345/ardia:latest",
-    "local:push": "docker push --platform linux/amd64 localhost:12345/ardia:latest",
+    "docker:build": "docker build --platform linux/amd64 --provenance=false -f ./Dockerfile ../../ -t localhost:12345/ardia:latest",
+    "docker:push": "docker push localhost:12345/ardia:latest",
     "test": "go test -v ./..."
   }
 }

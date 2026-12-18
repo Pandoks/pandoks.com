@@ -13,26 +13,30 @@ emulation in Docker Desktop. The host must allow unprivileged user namespaces. T
 extends the pinned Docker profile so Chromium can start its sandbox with all capabilities dropped.
 
 ```sh
-mise exec -- pnpm --filter @pandoks.com/ardia local:build
+mise exec -- pnpm --filter @pandoks.com/ardia docker:build
 directory="$(mktemp -d)"
-openssl rand -hex 32 > "${directory}/token"
-chmod 0444 "${directory}/token"
+export ARDIA_TOKEN="$(openssl rand -hex 32)"
 mise exec -- ./packages/ardia/seccomp.sh docker > "${directory}/seccomp.json"
 docker run --rm -d --name ardia --platform linux/amd64 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --security-opt "seccomp=${directory}/seccomp.json" \
   --tmpfs /tmp:rw,mode=1777,size=1g --shm-size 256m --memory 2g --pids-limit 512 \
-  -p 127.0.0.1:17871:8080 -v "${directory}/token:/run/ardia/token:ro" \
-  localhost:12345/ardia:latest --token-file /run/ardia/token
+  -p 127.0.0.1:17871:8080 --env ARDIA_TOKEN \
+  localhost:12345/ardia:latest
 ```
+
+The readiness endpoint is `GET /healthz`. To publish this image to the local k3d registry after
+starting the cluster, run `mise exec -- pnpm --filter @pandoks.com/ardia docker:push`. Use
+`./packages/ardia/seccomp.sh kubernetes` for the kubelet version of the sandbox profile.
 
 ## Connect an agent
 
 Give trusted agents the URL and bearer token. Anyone with the token can act as the signed-in user.
-Keep the API on loopback or behind private HTTPS. Keep DevTools on loopback.
+Keep the API on loopback or behind private HTTPS. Keep DevTools on loopback. The service starts
+Ardia with a separate environment and blocks local file navigation. Docker administrators can
+inspect container environment variables. Only mount files that the agent may upload.
 
 ```sh
-export ARDIA_TOKEN="$(cat "${directory}/token")"
 codex mcp add ardia --url http://127.0.0.1:17871/mcp --bearer-token-env-var ARDIA_TOKEN
 ```
 
@@ -61,8 +65,9 @@ action's result before repeating it.
   cookies survive restarts until the site expires or revokes them. A site may require sign-in again.
 - **Direct** uses the host's normal outbound route. For a fixed proxy, pass
   `--proxy https://proxy.example:8443`. HTTP and SOCKS5 are also supported. For HTTP Basic proxy
-  authentication, mount a separate `username:password` file and pass `--proxy-credentials-file`. Use
-  HTTPS to protect credentials in transit. Keep credentials out of the URL.
+  authentication, set `ARDIA_PROXY_CREDENTIALS` to `username:password` and pass
+  `--env ARDIA_PROXY_CREDENTIALS`. Use HTTPS to protect credentials in transit. Keep credentials out
+  of the URL.
 - **Pool** disposable workers by starting one more container with the same token and
   `--workers worker-1:8080,worker-2:8080` on a private Docker network. Publish only that gateway.
   Set the workers' idle timeout longer than the gateway's. Choose the route on each worker.
@@ -73,7 +78,7 @@ action's result before repeating it.
 codex mcp remove ardia
 docker stop --timeout 30 ardia
 unset ARDIA_TOKEN
-rm "${directory}/token" "${directory}/seccomp.json"
+rm "${directory}/seccomp.json"
 rmdir "${directory}"
 ```
 
@@ -84,8 +89,8 @@ The chart is opt-in. Run one Helm release per trust boundary and route. Each rel
 tokens. For example, start two disposable browsers on [local k3d](../e2e/README.md).
 
 ```sh
-mise exec -- pnpm --filter @pandoks.com/ardia local:build
-mise exec -- pnpm --filter @pandoks.com/ardia local:push
+mise exec -- pnpm --filter @pandoks.com/ardia docker:build
+mise exec -- pnpm --filter @pandoks.com/ardia docker:push
 mise exec -- ./packages/ardia/e2e/k3d-seccomp.sh
 mise exec -- kubectl --context k3d-local-cluster create namespace browsers
 export ARDIA_TOKEN="$(openssl rand -hex 32)"
@@ -93,11 +98,16 @@ printf '%s' "${ARDIA_TOKEN}" | mise exec -- kubectl --context k3d-local-cluster 
   create secret generic ardia --from-file=token=/dev/stdin
 mise exec -- helm --kube-context k3d-local-cluster -n browsers install ardia packages/ardia/chart \
   --set image=local-registry:5000/ardia:latest,workers=2 --wait
+```
+
+Start the port forward in another terminal.
+
+```sh
 mise exec -- kubectl --context k3d-local-cluster -n browsers port-forward service/ardia 17871:8080
 ```
 
-Use the same local MCP URL and the token from this shell. Stop the port forward before removing this
-test namespace.
+Connect from the first terminal using the local MCP URL above. Stop the port forward before removing
+this test namespace.
 
 ```sh
 mise exec -- kubectl --context k3d-local-cluster delete namespace browsers
@@ -114,7 +124,7 @@ values. There is no floating image default. Keep production changes in the repo'
 | `workers: 4`                                                              | Four independent workers behind one gateway. Scaling replaces the gateway and ends its sessions.                                                                                                                          |
 | `persistence: 2Gi`                                                        | One worker with a dedicated claim. Uninstalling retains the claim and its logins.                                                                                                                                         |
 | `tailnet: dev` or `prod`                                                  | The [Tailscale operator](https://tailscale.com/docs/kubernetes-operator/ingress) serves HTTPS at `https://dev-ardia.<tailnet>.ts.net/mcp` for release `ardia` in dev. Otherwise only the namespace can reach the service. |
-| `proxy: {url: 'https://proxy.example:8443', credentialsSecret: provider}` | Set the Secret's `credentials` key to `username:password`. Omit `credentialsSecret` for a proxy without authentication.                                                                                                   |
+| `proxy: {url: 'https://proxy.example:8443', credentialsSecret: provider}` | Set the Secret's `credentials` key to `username:password`. Omit `credentialsSecret` for unauthenticated proxies and SOCKS5.                                                                                               |
 | `exitNode: {address: '100.64.0.1', authSecret: exit-auth}`                | Use an approved exit node through a shared userspace SOCKS5 proxy. The `authkey` key must hold a reusable, ephemeral Tailscale key with exit-node access.                                                                 |
 
 Leave `proxy` and `exitNode` unset for normal cluster egress. Choose at most one. Workers can reach

@@ -13,6 +13,9 @@
   {{- if or (contains "@" (required "set proxy.url" .url)) (not (regexMatch "^(https?|socks5)://[^/]+:[0-9]+$" .url)) -}}
     {{- fail "set proxy.url to a proxy with an explicit port and no credentials" -}}
   {{- end -}}
+  {{- if and .credentialsSecret (hasPrefix "socks5://" .url) -}}
+    {{- fail "proxy.credentialsSecret requires HTTP or HTTPS" -}}
+  {{- end -}}
 {{- end -}}
 {{- $roles := list "worker" -}}
 {{- $endpoints := list -}}
@@ -62,8 +65,21 @@ spec:
       containers:
         - name: {{ $role }}
           image: {{ required "set image to the Ardia service image" $.Values.image | quote }}
+          env:
+            - name: ARDIA_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default $name $.Values.credentials.secret }}
+                  key: token
+            {{- if and (not $gateway) $.Values.proxy $.Values.proxy.credentialsSecret }}
+            - name: ARDIA_PROXY_CREDENTIALS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.proxy.credentialsSecret }}
+                  key: credentials
+            {{- end }}
+          {{- if or (gt $workers 1) $.Values.persistence $.Values.proxy $.Values.exitNode }}
           args:
-            - --token-file=/run/ardia/token
             {{- if $gateway }}
             - --workers={{ join "," $endpoints }}
             {{- else }}
@@ -78,11 +94,9 @@ spec:
             {{- end }}
             {{- with $.Values.proxy }}
             - {{ printf "--proxy=%s" .url | quote }}
-            {{- if .credentialsSecret }}
-            - --proxy-credentials-file=/run/proxy/credentials
             {{- end }}
             {{- end }}
-            {{- end }}
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -105,9 +119,6 @@ spec:
             {{- toYaml $.Values.resources | nindent 12 }}
             {{- end }}
           volumeMounts:
-            - name: token
-              mountPath: /run/ardia
-              readOnly: true
             - name: tmp
               mountPath: /tmp
             {{- if not $gateway }}
@@ -117,19 +128,8 @@ spec:
             - name: profile
               mountPath: /data
             {{- end }}
-            {{- if and $.Values.proxy $.Values.proxy.credentialsSecret }}
-            - name: proxy
-              mountPath: /run/proxy
-              readOnly: true
-            {{- end }}
             {{- end }}
       volumes:
-        - name: token
-          secret:
-            secretName: {{ default $name $.Values.credentials.secret }}
-            items:
-              - key: token
-                path: token
         - name: tmp
           emptyDir:
             medium: Memory
@@ -138,14 +138,6 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 256Mi
-        {{- if and $.Values.proxy $.Values.proxy.credentialsSecret }}
-        - name: proxy
-          secret:
-            secretName: {{ $.Values.proxy.credentialsSecret }}
-            items:
-              - key: credentials
-                path: credentials
-        {{- end }}
         {{- end }}
   {{- if and (not $gateway) $.Values.persistence }}
   volumeClaimTemplates:
