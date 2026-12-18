@@ -115,18 +115,9 @@ func startBrowser(startupCtx context.Context, profileDir, proxy string) (*mcp.Cl
 		// The CLI daemon starts a new session. PID 1 owns this worker's entire PID namespace.
 		for _, signal := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
 			_ = syscall.Kill(-1, signal)
-			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
-				pid, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil)
-				if errors.Is(err, syscall.ECHILD) {
-					release()
-					return
-				}
-				if err != nil && !errors.Is(err, syscall.EINTR) {
-					log.Fatalf("wait for browser processes: %v", err)
-				}
-				if pid == 0 {
-					time.Sleep(20 * time.Millisecond)
-				}
+			if reapChildren(time.Now().Add(2 * time.Second)) {
+				release()
+				return
 			}
 		}
 		log.Fatal("browser processes survived shutdown")
@@ -183,6 +174,24 @@ func waitForBrowser(ctx context.Context, client *mcp.ClientSession, versionURL s
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
+		}
+	}
+}
+
+func reapChildren(deadline time.Time) bool {
+	for {
+		pid, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil)
+		if errors.Is(err, syscall.ECHILD) {
+			return true
+		}
+		if err != nil && !errors.Is(err, syscall.EINTR) {
+			log.Fatalf("wait for browser processes: %v", err)
+		}
+		if pid == 0 {
+			if !time.Now().Before(deadline) {
+				return false
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 	}
 }

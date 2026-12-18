@@ -6,8 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -106,21 +110,23 @@ func TestBrowserReadiness(t *testing.T) {
 
 	unavailable, abort := context.WithCancel(ctx)
 	defer abort()
+	var attempts atomic.Int32
 	version := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/json/version" {
-			w.WriteHeader(http.StatusOK)
+		if r.URL.Path != "/json/version" {
+			abort()
 			return
 		}
-		w.WriteHeader(http.StatusServiceUnavailable)
-		abort()
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
 	}))
 	defer version.Close()
 
 	if err := waitForBrowser(unavailable, client, version.URL); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation while waiting for DevTools: %v", err)
 	}
-	if err := waitForBrowser(ctx, client, version.URL+"/json/version"); err != nil {
-		t.Fatalf("expected browser to be ready: %v", err)
+	if err := waitForBrowser(ctx, client, version.URL+"/json/version"); err != nil || attempts.Load() != 2 {
+		t.Fatalf("expected readiness after 503 then 200, got %d requests: %v", attempts.Load(), err)
 	}
 
 	if err := client.Close(); err != nil {
@@ -128,6 +134,28 @@ func TestBrowserReadiness(t *testing.T) {
 	}
 	if err := waitForBrowser(ctx, client, ""); !errors.Is(err, mcp.ErrConnectionClosed) {
 		t.Fatalf("expected startup to stop on a closed transport: %v", err)
+	}
+}
+
+func TestReapChildrenAtDeadline(t *testing.T) {
+	exited, stop := signal.NotifyContext(t.Context(), syscall.SIGCHLD)
+	defer stop()
+	child := exec.Command("true")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := child.Wait(); !errors.Is(err, syscall.ECHILD) {
+			t.Errorf("child was not collected: %v", err)
+		}
+	}()
+	select {
+	case <-exited.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("child did not exit")
+	}
+	if !reapChildren(time.Now()) {
+		t.Fatal("reported an exited child as still running at the deadline")
 	}
 }
 
