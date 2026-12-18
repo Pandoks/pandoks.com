@@ -1,0 +1,123 @@
+package ardia_test
+
+import (
+	"bufio"
+	"context"
+	"e2e"
+	"errors"
+	"fmt"
+	"net/http"
+	"os/exec"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"golang.org/x/oauth2"
+)
+
+const (
+	testToken  = "ardia-test-token"
+	readCookie = `return document.cookie || "clean"`
+	setCookie  = `document.cookie = "owner=%s; Max-Age=3600"; return document.cookie`
+)
+
+func installArdia(values map[string]string) string {
+	GinkgoHelper()
+	values["image"] = *ardiaImage
+	values["credentials.secret"] = "ardia-creds"
+	return e2e.InstallChart("ardia", "../chart", map[string]string{"token": testToken}, values)
+}
+
+func endpoint(namespace string) string {
+	GinkgoHelper()
+	e2e.MustRun("", "kubectl", "-n", namespace, "rollout", "status", "statefulset/ardia", "--timeout=3m")
+	forward := exec.Command("kubectl", "--context", e2e.KubeContext, "-n", namespace,
+		"port-forward", "--address=127.0.0.1", "service/ardia", ":8080")
+	forward.Stderr = GinkgoWriter
+	output, err := forward.StdoutPipe()
+	Expect(err).NotTo(HaveOccurred())
+	Expect(forward.Start()).To(Succeed())
+	DeferCleanup(func() {
+		_ = forward.Process.Kill()
+		_ = forward.Wait()
+	})
+	line, err := bufio.NewReader(output).ReadString('\n')
+	Expect(err).NotTo(HaveOccurred())
+	var port int
+	_, err = fmt.Sscanf(line, "Forwarding from 127.0.0.1:%d -> 8080", &port)
+	Expect(err).NotTo(HaveOccurred())
+	return fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
+}
+
+func connect(ctx context.Context, url string) *mcp.ClientSession {
+	GinkgoHelper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "e2e", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             url,
+		HTTPClient:           oauth2.NewClient(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: testToken})),
+		DisableStandaloneSSE: true,
+		MaxRetries:           -1,
+	}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(session.Close)
+	return session
+}
+
+func browserCookie(ctx context.Context, session *mcp.ClientSession, script string) (string, error) {
+	GinkgoHelper()
+	code := `return await withTab("http://127.0.0.1:8080/healthz", p => p.evaluate(() => { ` + script + ` }))`
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "browser_repl", Arguments: map[string]any{"code": code},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(result.Content).NotTo(BeEmpty())
+	content, ok := result.Content[0].(*mcp.TextContent)
+	Expect(ok).To(BeTrue())
+	if result.IsError {
+		return "", errors.New(content.Text)
+	}
+	return content.Text, nil
+}
+
+var _ = Describe("Ardia", Label("ardia"), func() {
+	It("pins each agent to a browser and clears it before handing it back", func(ctx SpecContext) {
+		namespace := installArdia(map[string]string{"workers": "2"})
+		e2e.MustRun("", "kubectl", "-n", namespace, "rollout", "status", "deployment/ardia-gateway", "--timeout=3m")
+		url := endpoint(namespace)
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+		Expect(err).NotTo(HaveOccurred())
+		response, err := http.DefaultClient.Do(request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(response.Body.Close()).To(Succeed())
+		Expect(response.StatusCode).To(Equal(http.StatusUnauthorized))
+
+		first, second, waiting := connect(ctx, url), connect(ctx, url), connect(ctx, url)
+		Expect(browserCookie(ctx, first, fmt.Sprintf(setCookie, "first"))).To(ContainSubstring("owner=first"))
+		Expect(browserCookie(ctx, second, readCookie)).To(ContainSubstring("clean"))
+		Expect(browserCookie(ctx, second, fmt.Sprintf(setCookie, "second"))).To(ContainSubstring("owner=second"))
+		_, err = browserCookie(ctx, waiting, readCookie)
+		Expect(err).To(MatchError("all Ardia workers are busy"))
+		Expect(browserCookie(ctx, first, readCookie)).To(ContainSubstring("owner=first"))
+
+		Expect(first.Close()).To(Succeed())
+		Expect(browserCookie(ctx, waiting, readCookie)).To(ContainSubstring("clean"))
+		Expect(browserCookie(ctx, second, readCookie)).To(ContainSubstring("owner=second"))
+	}, SpecTimeout(6*time.Minute))
+
+	It("keeps a persistent cookie across a worker replacement", func(ctx SpecContext) {
+		namespace := installArdia(map[string]string{"persistence": "1Gi"})
+		podUID := func() string {
+			return e2e.MustRun("", "kubectl", "-n", namespace, "get", "pod/ardia-0", "-o", "jsonpath={.metadata.uid}")
+		}
+		first := connect(ctx, endpoint(namespace))
+		Expect(browserCookie(ctx, first, fmt.Sprintf(setCookie, "saved"))).To(ContainSubstring("owner=saved"))
+		Expect(first.Close()).To(Succeed())
+
+		previous := podUID()
+		e2e.MustRun("", "kubectl", "-n", namespace, "rollout", "restart", "statefulset/ardia")
+		second := connect(ctx, endpoint(namespace))
+		Expect(podUID()).NotTo(Equal(previous))
+		Expect(browserCookie(ctx, second, readCookie)).To(ContainSubstring("owner=saved"))
+	}, SpecTimeout(8*time.Minute))
+})

@@ -1,0 +1,160 @@
+{{- $name := .Release.Name -}}
+{{- $workers := int .Values.workers -}}
+{{- if or (lt $workers 1) (ne (toString $workers) (toString .Values.workers)) -}}
+  {{- fail "workers must be a positive integer" -}}
+{{- end -}}
+{{- if and .Values.persistence (gt $workers 1) -}}
+  {{- fail "a saved profile needs exactly one worker" -}}
+{{- end -}}
+{{- if and .Values.proxy .Values.exitNode -}}
+  {{- fail "choose either proxy or exitNode" -}}
+{{- end -}}
+{{- with .Values.proxy -}}
+  {{- if or (contains "@" (required "set proxy.url" .url)) (not (regexMatch "^(https?|socks5)://[^/]+:[0-9]+$" .url)) -}}
+    {{- fail "set proxy.url to a proxy with an explicit port and no credentials" -}}
+  {{- end -}}
+{{- end -}}
+{{- $roles := list "worker" -}}
+{{- $endpoints := list -}}
+{{- if gt $workers 1 -}}
+  {{- $roles = append $roles "gateway" -}}
+  {{- range $index := until $workers -}}
+    {{- $endpoints = append $endpoints (printf "%s-%d.%s-workers:8080" $name $index $name) -}}
+  {{- end -}}
+{{- end -}}
+{{- range $role := $roles }}
+{{- $gateway := eq $role "gateway" }}
+---
+apiVersion: apps/v1
+kind: {{ ternary "Deployment" "StatefulSet" $gateway }}
+metadata:
+  name: {{ $name }}{{ if $gateway }}-gateway{{ end }}
+spec:
+  {{- if $gateway }}
+  strategy:
+    type: Recreate
+  {{- else }}
+  replicas: {{ $workers }}
+  podManagementPolicy: Parallel
+  serviceName: {{ $name }}-workers
+  {{- end }}
+  selector:
+    matchLabels: &labels
+      app.kubernetes.io/instance: {{ $name }}
+      app.kubernetes.io/component: {{ $role }}
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          {{- if $gateway }}
+          type: RuntimeDefault
+          {{- else }}
+          type: Localhost
+          localhostProfile: ardia.json
+          {{- end }}
+      containers:
+        - name: {{ $role }}
+          image: {{ required "set image to the Ardia service image" $.Values.image | quote }}
+          args:
+            - --token-file=/run/ardia/token
+            {{- if $gateway }}
+            - --workers={{ join "," $endpoints }}
+            {{- else }}
+            {{- if gt $workers 1 }}
+            - --idle-timeout=6m
+            {{- end }}
+            {{- if $.Values.persistence }}
+            - --profile-dir=/data
+            {{- end }}
+            {{- with $.Values.exitNode }}
+            - --proxy=socks5://{{ $name }}-exit:1055
+            {{- end }}
+            {{- with $.Values.proxy }}
+            - {{ printf "--proxy=%s" .url | quote }}
+            {{- if .credentialsSecret }}
+            - --proxy-credentials-file=/run/proxy/credentials
+            {{- end }}
+            {{- end }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          resources:
+            {{- if $gateway }}
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+            {{- else }}
+            {{- toYaml $.Values.resources | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: token
+              mountPath: /run/ardia
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if not $gateway }}
+            - name: shm
+              mountPath: /dev/shm
+            {{- if $.Values.persistence }}
+            - name: profile
+              mountPath: /data
+            {{- end }}
+            {{- if and $.Values.proxy $.Values.proxy.credentialsSecret }}
+            - name: proxy
+              mountPath: /run/proxy
+              readOnly: true
+            {{- end }}
+            {{- end }}
+      volumes:
+        - name: token
+          secret:
+            secretName: {{ default $name $.Values.credentials.secret }}
+            items:
+              - key: token
+                path: token
+        - name: tmp
+          emptyDir:
+            medium: Memory
+        {{- if not $gateway }}
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
+        {{- if and $.Values.proxy $.Values.proxy.credentialsSecret }}
+        - name: proxy
+          secret:
+            secretName: {{ $.Values.proxy.credentialsSecret }}
+            items:
+              - key: credentials
+                path: credentials
+        {{- end }}
+        {{- end }}
+  {{- if and (not $gateway) $.Values.persistence }}
+  volumeClaimTemplates:
+    - metadata:
+        name: profile
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: {{ $.Values.persistence }}
+  {{- end }}
+{{- end }}

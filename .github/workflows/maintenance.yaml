@@ -43,6 +43,7 @@ jobs:
           - clickhouse-backup
           - charts/postgres
           - charts/valkey
+          - charts/ardia
           - charts/clickhouse
     env:
       GH_TOKEN: ${{ secrets.GH_PACKAGE_MANAGEMENT_TOKEN }}

@@ -1,0 +1,22 @@
+# options: an explicit Ardia service image
+image: ~
+workers: 1
+credentials:
+  # options: existing Secret name | ~ (release name)
+  secret: ~
+# options: storage size for one persistent profile (e.g. 2Gi) | ~
+persistence: ~
+# options: dev | prod | ~ (cluster only)
+tailnet: ~
+# options: { url: 'https://proxy.example:8443', credentialsSecret: proxy } | ~
+proxy: ~
+# options: { address: '100.64.0.1', authSecret: tailscale } | ~
+exitNode: ~
+tailscaleImage: tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    memory: 2Gi

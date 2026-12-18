@@ -67,7 +67,7 @@ action's result before repeating it.
   `--workers worker-1:8080,worker-2:8080` on a private Docker network. Publish only that gateway.
   Set the workers' idle timeout longer than the gateway's. Choose the route on each worker.
 
-## Cleanup
+## Docker cleanup
 
 ```sh
 codex mcp remove ardia
@@ -76,3 +76,62 @@ unset ARDIA_TOKEN
 rm "${directory}/token" "${directory}/seccomp.json"
 rmdir "${directory}"
 ```
+
+## Kubernetes
+
+The chart is opt-in. Run one Helm release per trust boundary and route. Each release reads the
+`token` key from a Secret named after the release, or from `credentials.secret`. Use distinct
+tokens. For example, start two disposable browsers on [local k3d](../e2e/README.md).
+
+```sh
+mise exec -- pnpm --filter @pandoks.com/ardia local:build
+mise exec -- pnpm --filter @pandoks.com/ardia local:push
+mise exec -- ./packages/ardia/e2e/k3d-seccomp.sh
+mise exec -- kubectl --context k3d-local-cluster create namespace browsers
+export ARDIA_TOKEN="$(openssl rand -hex 32)"
+printf '%s' "${ARDIA_TOKEN}" | mise exec -- kubectl --context k3d-local-cluster -n browsers \
+  create secret generic ardia --from-file=token=/dev/stdin
+mise exec -- helm --kube-context k3d-local-cluster -n browsers install ardia packages/ardia/chart \
+  --set image=local-registry:5000/ardia:latest,workers=2 --wait
+mise exec -- kubectl --context k3d-local-cluster -n browsers port-forward service/ardia 17871:8080
+```
+
+Use the same local MCP URL and the token from this shell. Stop the port forward before removing this
+test namespace.
+
+```sh
+mise exec -- kubectl --context k3d-local-cluster delete namespace browsers
+unset ARDIA_TOKEN
+```
+
+For K3s, install the output of `./packages/ardia/seccomp.sh kubernetes` at
+`/var/lib/kubelet/seccomp/ardia.json` on every eligible AMD64 node. Use a CNI that enforces network
+policies. Supply the tested `ghcr.io/pandoks/ardia` image by digest through the deployment's Helm
+values. There is no floating image default. Keep production changes in the repo's GitOps flow.
+
+| Value                                                                     | Behavior                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workers: 4`                                                              | Four independent workers behind one gateway. Scaling replaces the gateway and ends its sessions.                                                                                                                          |
+| `persistence: 2Gi`                                                        | One worker with a dedicated claim. Uninstalling retains the claim and its logins.                                                                                                                                         |
+| `tailnet: dev` or `prod`                                                  | The [Tailscale operator](https://tailscale.com/docs/kubernetes-operator/ingress) serves HTTPS at `https://dev-ardia.<tailnet>.ts.net/mcp` for release `ardia` in dev. Otherwise only the namespace can reach the service. |
+| `proxy: {url: 'https://proxy.example:8443', credentialsSecret: provider}` | Set the Secret's `credentials` key to `username:password`. Omit `credentialsSecret` for a proxy without authentication.                                                                                                   |
+| `exitNode: {address: '100.64.0.1', authSecret: exit-auth}`                | Use an approved exit node through a shared userspace SOCKS5 proxy. The `authkey` key must hold a reusable, ephemeral Tailscale key with exit-node access.                                                                 |
+
+Leave `proxy` and `exitNode` unset for normal cluster egress. Choose at most one. Workers can reach
+cluster DNS and public IPv4 destinations, restricted to the proxy port when set. Private proxies
+need an explicit network policy. In exit mode only DNS and the exit proxy are allowed. Limit the
+proxy's tailnet grants to the destinations it needs. The repo currently grants broad peer access.
+
+### Sign in to a saved profile
+
+Start an exclusive MCP session, open the login URL with `openTab`, and keep the session open. For a
+single-worker release named `personal`, forward the pod's private debugging port locally.
+
+```sh
+mise exec -- kubectl --context k3d-local-cluster -n browsers port-forward \
+  --address 127.0.0.1 pod/personal-0 9222:9222
+```
+
+Open `chrome://inspect/#devices`, inspect the tab on `localhost:9222` and use the screencast to
+complete sign-in, MFA or a CAPTCHA yourself. Stop the tunnel and close the MCP session. This port
+grants full browser access and is never published by the Service.

@@ -50,6 +50,10 @@ on:
         description: 'Chart · valkey'
         type: boolean
         default: false
+      ardia-chart:
+        description: 'Chart · ardia'
+        type: boolean
+        default: false
       clickhouse-chart:
         description: 'Chart · clickhouse'
         type: boolean

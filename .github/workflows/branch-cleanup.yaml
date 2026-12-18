@@ -86,6 +86,7 @@ jobs:
         chart:
           - postgres
           - valkey
+          - ardia
           - clickhouse
     steps:
       - name: Delete GHCR chart versions for deleted branch

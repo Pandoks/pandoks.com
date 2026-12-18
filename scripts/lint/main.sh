@@ -55,10 +55,12 @@ cmd_lint_actions() {
 
 cmd_lint_helm() {
   cd "${REPO_ROOT}"
-  helm lint --quiet --strict packages/*/chart
   cmd_lint_helm_manifests="$(for c in packages/*/chart; do
-    helm template "$c"
-    helm template "$c" --set backup.enabled=false,backup.bucket=LEAK,backup.credentials.secret=LEAK
+    set --
+    if [ -f "${c}/ci.yaml" ]; then set -- -f "${c}/ci.yaml"; fi
+    helm lint --quiet --strict "${c}" "$@" >&2
+    helm template "${c}" "$@"
+    helm template "${c}" "$@" --set backup.enabled=false,backup.bucket=LEAK,backup.credentials.secret=LEAK
   done)"
   if printf '%s\n' "${cmd_lint_helm_manifests}" | grep LEAK; then die "Backups-off render leaks"; fi
   printf '%s\n' "${cmd_lint_helm_manifests}" | kubeconform \
