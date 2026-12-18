@@ -1,0 +1,153 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const ardiaCLI = "/opt/cli/bin/ardia"
+
+func ardiaTransport(home string) *mcp.CommandTransport {
+	command := exec.Command(ardiaCLI, "mcp", "--port", "9222", "--session", "worker")
+	command.Env = []string{
+		"PATH=/usr/bin:/bin",
+		"HOME=" + home,
+		"TMPDIR=" + home,
+		"XDG_RUNTIME_DIR=" + home,
+		"ARDIA_DATA_DIR=" + home,
+		"ARDIA_TELEMETRY=off",
+	}
+
+	return &mcp.CommandTransport{Command: command}
+}
+
+func startBrowser(ctx, startupCtx context.Context, profileDir, proxy string) (*mcp.ClientSession, func(), error) {
+	home := filepath.Join(os.TempDir(), "ardia-worker")
+	if err := os.RemoveAll(home); err != nil {
+		return nil, nil, err
+	}
+	if err := os.Mkdir(home, 0o700); err != nil {
+		return nil, nil, err
+	}
+
+	var profile *os.File
+	release := func() {
+		if profile != nil {
+			_ = profile.Close()
+		}
+		if err := os.RemoveAll(home); err != nil {
+			log.Printf("remove browser workspace: %v", err)
+		}
+	}
+
+	if profileDir == "" {
+		profileDir = filepath.Join(home, "Chromium")
+	} else {
+		var err error
+		profile, err = os.Open(filepath.Clean(profileDir))
+		if err != nil {
+			release()
+			return nil, nil, err
+		}
+		if err := syscall.Flock(int(profile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			release()
+			return nil, nil, fmt.Errorf("lock browser profile: %w", err)
+		}
+
+		// Chromium leaves a hostname-bound lock behind when a container exits.
+		lock := filepath.Join(profileDir, "SingletonLock")
+		if err := os.Remove(lock); err != nil && !os.IsNotExist(err) {
+			release()
+			return nil, nil, err
+		}
+	}
+
+	transport := ardiaTransport(home)
+	lifetime, stop := context.WithCancel(ctx)
+	browser := exec.CommandContext(lifetime, "/usr/lib/ardia/ardia", "--headless=new", "--no-startup-window",
+		"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222")
+	browser.Args = append(browser.Args, "--user-data-dir="+profileDir)
+	if proxy != "" {
+		browser.Args = append(browser.Args, "--proxy-server="+proxy)
+	}
+	browser.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	browser.Env = transport.Command.Env
+	browser.Cancel = func() error { return browser.Process.Signal(syscall.SIGTERM) }
+	browser.WaitDelay = 10 * time.Second
+	if err := browser.Start(); err != nil {
+		stop()
+		release()
+		return nil, nil, err
+	}
+
+	exited := make(chan struct{})
+	go func() {
+		_ = browser.Wait()
+		close(exited)
+	}()
+	cleanup := func() {
+		// Closing MCP stdin alone leaves the session daemon and script runners alive.
+		if transport.Command.Process != nil {
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			command := exec.CommandContext(shutdown, ardiaCLI, "browse", "--port", "9222", "--session", "worker", "close")
+			command.Env = transport.Command.Env
+			if err := command.Run(); err != nil {
+				log.Printf("close Ardia session: %v", err)
+			}
+			cancel()
+		}
+		stop()
+		<-exited
+		// The network process can finish writing cookies after the browser exits.
+		deadline := time.Now().Add(5 * time.Second)
+		for syscall.Kill(-browser.Process.Pid, 0) == nil {
+			if time.Now().After(deadline) {
+				_ = syscall.Kill(-browser.Process.Pid, syscall.SIGKILL)
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		release()
+	}
+
+	startup, cancel := context.WithTimeout(startupCtx, 30*time.Second)
+	defer cancel()
+	client, err := connect(startup, transport)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	request, err := http.NewRequestWithContext(startup, http.MethodGet, "http://127.0.0.1:9222/json/version", nil)
+	for err == nil {
+		select {
+		case <-startup.Done():
+			err = startup.Err()
+		case <-exited:
+			err = fmt.Errorf("ardia exited during launch: %s", browser.ProcessState)
+		case <-ticker.C:
+			response, failure := http.DefaultClient.Do(request)
+			if failure == nil {
+				_ = response.Body.Close()
+				if response.StatusCode == http.StatusOK {
+					return client, cleanup, nil
+				}
+			}
+		}
+	}
+
+	_ = client.Close()
+	cleanup()
+	return nil, nil, err
+}
