@@ -95,6 +95,10 @@ func TestProxyTunnel(t *testing.T) {
 			return
 		}
 		defer func() { _ = connection.Close() }()
+		if err := connection.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Error(err)
+			return
+		}
 		if _, err := io.WriteString(connection, "HTTP/1.1 201 Created\r\n\r\nready"); err != nil {
 			t.Error(err)
 			return
@@ -146,6 +150,18 @@ func TestProxyTunnel(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := client.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	client, interrupted := sendProxyRequest(t, upstream.URL, connectRequest)
+	defer func() { _ = interrupted.Body.Close() }()
+	if _, err := io.ReadFull(interrupted.Body, greeting); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetLinger(0); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
 	handlers.Wait()
