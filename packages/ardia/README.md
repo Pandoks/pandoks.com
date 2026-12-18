@@ -9,8 +9,10 @@ endpoint. Each agent gets a browser on its first tool call. The two tools, `brow
 ## Docker
 
 From the repo root with Docker running. The image is Linux AMD64. On Apple Silicon, enable AMD64
-emulation in Docker Desktop. The host must allow unprivileged user namespaces. The seccomp script
-extends the pinned Docker profile so Chromium can start its sandbox with all capabilities dropped.
+emulation in Docker Desktop for local tests only. Under emulation, `chrome://sandbox` can report PID
+and network namespaces without Chromium's Seccomp-BPF layer. Use native AMD64 for production. The
+host must allow unprivileged user namespaces. The seccomp script extends the pinned Docker profile
+so Chromium can start its sandbox with all capabilities dropped.
 
 ```sh
 mise exec -- pnpm --filter @pandoks.com/ardia docker:build
@@ -96,8 +98,10 @@ mise exec -- kubectl --context k3d-local-cluster create namespace browsers
 export ARDIA_TOKEN="$(openssl rand -hex 32)"
 printf '%s' "${ARDIA_TOKEN}" | mise exec -- kubectl --context k3d-local-cluster -n browsers \
   create secret generic ardia --from-file=token=/dev/stdin
+architecture="$(mise exec -- kubectl --context k3d-local-cluster get nodes -o 'jsonpath={.items[0].status.nodeInfo.architecture}')"
 mise exec -- helm --kube-context k3d-local-cluster -n browsers install ardia packages/ardia/chart \
-  --set image=local-registry:5000/ardia:latest,workers=2 --wait
+  --set image=local-registry:5000/ardia:latest,workers=2 \
+  --set "nodeSelector.kubernetes\.io/arch=${architecture}" --wait
 ```
 
 Start the port forward in another terminal.
@@ -114,9 +118,9 @@ mise exec -- kubectl --context k3d-local-cluster delete namespace browsers
 unset ARDIA_TOKEN
 ```
 
-For K3s, install the output of `./packages/ardia/seccomp.sh kubernetes` at
-`/var/lib/kubelet/seccomp/ardia.json` on every eligible AMD64 node. Where Ubuntu restricts user
-namespaces, allow
+The chart schedules on AMD64 by default. Keep this selector outside local tests. For K3s, install
+the output of `./packages/ardia/seccomp.sh kubernetes` at `/var/lib/kubelet/seccomp/ardia.json` on
+every eligible AMD64 node. Where Ubuntu restricts user namespaces, allow
 [`userns` for the Ardia executable](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)
 at `/usr/lib/ardia/ardia` as in the e2e workflow. Use a CNI that enforces network policies. Supply
 the tested `ghcr.io/pandoks/ardia` image by digest through the deployment's Helm values. There is no

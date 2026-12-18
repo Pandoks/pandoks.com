@@ -22,9 +22,16 @@ const (
 	setCookie  = `document.cookie = "owner=%s; Max-Age=3600"; return document.cookie`
 )
 
+var nodeArchitecture string
+
+var _ = BeforeSuite(func() {
+	nodeArchitecture = e2e.MustRun("", "kubectl", "get", "nodes", "-o", "jsonpath={.items[0].status.nodeInfo.architecture}")
+})
+
 func installArdia(values map[string]string) string {
 	GinkgoHelper()
 	values["image"] = *ardiaImage
+	values[`nodeSelector.kubernetes\.io/arch`] = nodeArchitecture
 	values["credentials.secret"] = "ardia-creds"
 	return e2e.InstallChart("ardia", "../chart", map[string]string{"token": testToken}, values)
 }
@@ -116,7 +123,14 @@ var _ = Describe("Ardia", Label("ardia"), func() {
 		}
 		first := connect(ctx, endpoint(namespace))
 		Expect(browserCookie(ctx, first, fmt.Sprintf(setCookie, "saved"))).To(ContainSubstring("owner=saved"))
-		_, err := browse(ctx, first, `return await withTab("file:///etc/os-release", p => p.title())`)
+		sandbox, err := browse(ctx, first, `return await withTab("chrome://sandbox", p => p.evaluate(() => document.body.innerText))`)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sandbox).To(ContainSubstring("PID namespaces\tYes"))
+		Expect(sandbox).To(ContainSubstring("Network namespaces\tYes"))
+		if nodeArchitecture == "amd64" {
+			Expect(sandbox).To(ContainSubstring("Seccomp-BPF sandbox\tYes"))
+		}
+		_, err = browse(ctx, first, `return await withTab("file:///etc/os-release", p => p.title())`)
 		Expect(err).To(MatchError(ContainSubstring("ERR_BLOCKED_BY_ADMINISTRATOR")))
 		Expect(first.Close()).To(Succeed())
 

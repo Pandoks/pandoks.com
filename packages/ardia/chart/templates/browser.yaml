@@ -50,6 +50,8 @@ spec:
       labels: *labels
     spec:
       automountServiceAccountToken: false
+      nodeSelector:
+        {{- toYaml $.Values.nodeSelector | nindent 8 }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

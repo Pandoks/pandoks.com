@@ -38,7 +38,9 @@ The chart is read from the checkout on every run. Valkey uses the chart's pinned
 images from GHCR for omitted flags. On Apple Silicon pass both local images.
 
 Ardia uses a local `linux/amd64` image, including on Apple Silicon where Docker needs AMD64
-emulation. With k3d running, install the browser seccomp profile on its nodes and run the suite.
+emulation. The suite checks PID and network namespaces on both architectures, and Chromium's
+Seccomp-BPF sandbox on native AMD64. With k3d running, install the browser seccomp profile on its
+nodes and run the suite.
 
 ```sh
 pnpm --filter @pandoks.com/ardia docker:build && pnpm --filter @pandoks.com/ardia docker:push
