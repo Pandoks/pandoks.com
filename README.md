@@ -87,8 +87,7 @@ Ask an admin for repo access and `pandoks-dev` AWS SSO, then run setup.
 | [`apps/web`](./apps/web/)             | SvelteKit site and blog on Cloudflare Pages                                                     |
 | [`apps/functions`](./apps/functions/) | AWS Lambda for Notion webhooks and scheduled SMS                                                |
 | [`apps/example`](./apps/example/)     | Example app deployed to local, dev, and prod K3s                                                |
-| [`packages/`](./packages/)            | Svelte UI, Pulumi helpers, Helm charts, images, and tests                                       |
-| [`packages/ardia`](./packages/ardia/) | Private browser sessions for agents over MCP                                                    |
+| [`packages/`](./packages/)            | Svelte UI, Pulumi helpers, Helm charts, [Ardia MCP](./packages/ardia/), images, and tests       |
 | [`infra/`](./infra/)                  | [Pulumi](https://www.pulumi.com/docs/) for AWS, Cloudflare, GitHub, Tailscale, Hetzner, and OVH |
 | [`k3s/`](./k3s/)                      | [Kustomize overlays and Argo CD](./k3s/README.md) for local, dev, and prod                      |
 | [`scripts/`](./scripts/)              | Setup, bootstrap, [cluster CLI](./scripts/cluster/README.md), lint, and formatting              |

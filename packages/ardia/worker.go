@@ -73,7 +73,7 @@ func startBrowser(ctx, startupCtx context.Context, profileDir, proxy string) (*m
 
 	transport := ardiaTransport(home)
 	lifetime, stop := context.WithCancel(ctx)
-	browser := exec.CommandContext(lifetime, "/usr/lib/ardia/ardia", "--headless=new", "--no-startup-window",
+	browser := exec.CommandContext(lifetime, "/usr/lib/ardia/ardia", "--headless=new", "--no-startup-window", "--log-level=3",
 		"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222")
 	browser.Args = append(browser.Args, "--user-data-dir="+profileDir)
 	if proxy != "" {
@@ -81,6 +81,7 @@ func startBrowser(ctx, startupCtx context.Context, profileDir, proxy string) (*m
 	}
 	browser.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	browser.Env = transport.Command.Env
+	browser.Stderr = os.Stderr
 	browser.Cancel = func() error { return browser.Process.Signal(syscall.SIGTERM) }
 	browser.WaitDelay = 10 * time.Second
 	if err := browser.Start(); err != nil {

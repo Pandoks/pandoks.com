@@ -13,26 +13,30 @@ emulation in Docker Desktop. The host must allow unprivileged user namespaces. T
 extends the pinned Docker profile so Chromium can start its sandbox with all capabilities dropped.
 
 ```sh
-mise exec -- pnpm --filter @pandoks.com/ardia local:build
+mise exec -- pnpm --filter @pandoks.com/ardia docker:build
 directory="$(mktemp -d)"
-openssl rand -hex 32 > "${directory}/token"
-chmod 0444 "${directory}/token"
+export ARDIA_TOKEN="$(openssl rand -hex 32)"
 mise exec -- ./packages/ardia/seccomp.sh docker > "${directory}/seccomp.json"
 docker run --rm -d --name ardia --platform linux/amd64 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --security-opt "seccomp=${directory}/seccomp.json" \
   --tmpfs /tmp:rw,mode=1777,size=1g --shm-size 256m --memory 2g --pids-limit 512 \
-  -p 127.0.0.1:17871:8080 -v "${directory}/token:/run/ardia/token:ro" \
-  localhost:12345/ardia:latest --token-file /run/ardia/token
+  -p 127.0.0.1:17871:8080 --env ARDIA_TOKEN \
+  localhost:12345/ardia:latest
 ```
+
+The readiness endpoint is `GET /healthz`. To publish this image to the local k3d registry after
+starting the cluster, run `mise exec -- pnpm --filter @pandoks.com/ardia docker:push`. Use
+`./packages/ardia/seccomp.sh kubernetes` for the kubelet version of the sandbox profile.
 
 ## Connect an agent
 
 Give trusted agents the URL and bearer token. Anyone with the token can act as the signed-in user.
-Keep the API on loopback or behind private HTTPS. Keep DevTools on loopback.
+Keep the API on loopback or behind private HTTPS. Keep DevTools on loopback. The service starts
+Ardia with a separate environment and blocks local file navigation. Docker administrators can
+inspect container environment variables. Only mount files that the agent may upload.
 
 ```sh
-export ARDIA_TOKEN="$(cat "${directory}/token")"
 codex mcp add ardia --url http://127.0.0.1:17871/mcp --bearer-token-env-var ARDIA_TOKEN
 ```
 
@@ -61,8 +65,9 @@ action's result before repeating it.
   cookies survive restarts until the site expires or revokes them. A site may require sign-in again.
 - **Direct** uses the host's normal outbound route. For a fixed proxy, pass
   `--proxy https://proxy.example:8443`. HTTP and SOCKS5 are also supported. For HTTP Basic proxy
-  authentication, mount a separate `username:password` file and pass `--proxy-credentials-file`. Use
-  HTTPS to protect credentials in transit. Keep credentials out of the URL.
+  authentication, set `ARDIA_PROXY_CREDENTIALS` to `username:password` and pass
+  `--env ARDIA_PROXY_CREDENTIALS`. Use HTTPS to protect credentials in transit. Keep credentials out
+  of the URL.
 - **Pool** disposable workers by starting one more container with the same token and
   `--workers worker-1:8080,worker-2:8080` on a private Docker network. Publish only that gateway.
   Set the workers' idle timeout longer than the gateway's. Choose the route on each worker.
@@ -73,6 +78,6 @@ action's result before repeating it.
 codex mcp remove ardia
 docker stop --timeout 30 ardia
 unset ARDIA_TOKEN
-rm "${directory}/token" "${directory}/seccomp.json"
+rm "${directory}/seccomp.json"
 rmdir "${directory}"
 ```
