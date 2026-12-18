@@ -36,9 +36,19 @@ jobs:
       - name: Create k3d cluster
         run: pnpm cluster k3d deps up && pnpm cluster k3d up
 
-      - name: Install the Ardia browser seccomp profile
+      - name: Install the Ardia browser sandbox profiles
         if: matrix.package == 'ardia'
-        run: ./packages/ardia/e2e/k3d-seccomp.sh
+        run: |
+          restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -e "${restriction}" && "$(cat "${restriction}")" == 1 ]]; then
+            sudo apparmor_parser --replace <<'EOF'
+          abi <abi/4.0>,
+          profile ardia-ci /usr/lib/ardia/ardia flags=(unconfined) {
+            userns,
+          }
+          EOF
+          fi
+          ./packages/ardia/e2e/k3d-seccomp.sh
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

@@ -115,9 +115,12 @@ unset ARDIA_TOKEN
 ```
 
 For K3s, install the output of `./packages/ardia/seccomp.sh kubernetes` at
-`/var/lib/kubelet/seccomp/ardia.json` on every eligible AMD64 node. Use a CNI that enforces network
-policies. Supply the tested `ghcr.io/pandoks/ardia` image by digest through the deployment's Helm
-values. There is no floating image default. Keep production changes in the repo's GitOps flow.
+`/var/lib/kubelet/seccomp/ardia.json` on every eligible AMD64 node. Where Ubuntu restricts user
+namespaces, allow
+[`userns` for the Ardia executable](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)
+at `/usr/lib/ardia/ardia` as in the e2e workflow. Use a CNI that enforces network policies. Supply
+the tested `ghcr.io/pandoks/ardia` image by digest through the deployment's Helm values. There is no
+floating image default. Keep production changes in the repo's GitOps flow.
 
 | Value                                                                     | Behavior                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -18,6 +18,11 @@ spec:
       labels: *labels
     spec:
       automountServiceAccountToken: false
+      # Resolve public names before sending cluster search suffixes to the exit node.
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
