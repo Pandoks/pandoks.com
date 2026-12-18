@@ -90,10 +90,13 @@ func startBrowser(startupCtx context.Context, profileDir, proxy string) (*mcp.Cl
 		return nil, nil, err
 	}
 
+	startup, cancel := context.WithTimeout(startupCtx, 30*time.Second)
+	defer cancel()
 	exited := make(chan struct{})
 	go func() {
 		_ = browser.Wait()
 		close(exited)
+		cancel()
 	}()
 	cleanup := func() {
 		// Closing MCP stdin alone leaves the session daemon and script runners alive.
@@ -129,21 +132,24 @@ func startBrowser(startupCtx context.Context, profileDir, proxy string) (*mcp.Cl
 		log.Fatal("browser processes survived shutdown")
 	}
 
-	startup, cancel := context.WithTimeout(startupCtx, 30*time.Second)
-	defer cancel()
 	client, err := connect(startup, transport)
 	if err == nil {
-		err = waitForBrowser(startup, client, exited)
+		err = waitForBrowser(startup, client, "http://127.0.0.1:9222/json/version")
 		if err == nil {
 			return client, cleanup, nil
 		}
 		_ = client.Close()
 	}
+	select {
+	case <-exited:
+		err = fmt.Errorf("browser exited during launch: %s", browser.ProcessState)
+	default:
+	}
 	cleanup()
 	return nil, nil, fmt.Errorf("browser action not sent, startup failed: %w", err)
 }
 
-func waitForBrowser(ctx context.Context, client *mcp.ClientSession, exited <-chan struct{}) error {
+func waitForBrowser(ctx context.Context, client *mcp.ClientSession, versionURL string) error {
 	// Initialize the CLI's lazy daemon and script runner while Chromium starts.
 	probe, err := client.CallTool(ctx, &mcp.CallToolParams{
 		Name: "browser_repl", Arguments: map[string]string{"code": "return null"},
@@ -152,10 +158,15 @@ func waitForBrowser(ctx context.Context, client *mcp.ClientSession, exited <-cha
 		return err
 	}
 	if probe.IsError {
+		for _, content := range probe.Content {
+			if detail, ok := content.(*mcp.TextContent); ok {
+				return fmt.Errorf("script runner unavailable: %s", detail.Text)
+			}
+		}
 		return errors.New("script runner unavailable")
 	}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:9222/json/version", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, versionURL, nil)
 	if err != nil {
 		return err
 	}
@@ -165,14 +176,12 @@ func waitForBrowser(ctx context.Context, client *mcp.ClientSession, exited <-cha
 		if response, err := http.DefaultClient.Do(request); err == nil {
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {
-				return nil
+				return ctx.Err()
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-exited:
-			return errors.New("browser exited during launch")
 		case <-ticker.C:
 		}
 	}
