@@ -323,6 +323,8 @@ Update repo config:
 
 - **`.aws/config`** — `sso_start_url` and both AWS account IDs.
 - **`Pulumi.yaml`** — fresh R2 bucket and Cloudflare ID under `backend.url`.
+- **`apps/example/kube/`** — set the same Cloudflare ID in the ClickHouse `s3.endpoint` in
+  `dev-patch.yaml` and `prod-patch.yaml`.
 - **`Pulumi.production.yaml` & `Pulumi.dev.yaml`** — set `aws:allowedAccountIds` per account.
 
 Clear old entries before bootstrapping:
@@ -465,7 +467,7 @@ Release or rename conflicting S3 buckets, API domains, and Cloudflare/Hetzner re
 
 | Provider   | Update before switching accounts            |
 | :--------- | :------------------------------------------ |
-| Cloudflare | Domain and Pages project                    |
+| Cloudflare | Domain, Pages project and R2 endpoints      |
 | GitHub     | Organization, repo, and GHCR registry       |
 | Tailscale  | Owner, domain, hostnames, and cluster admin |
 | OVH        | Application key and VPS                     |
