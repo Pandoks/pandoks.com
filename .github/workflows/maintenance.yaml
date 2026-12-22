@@ -9,13 +9,17 @@ permissions: {}
 
 jobs:
   renovate:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: renovatebot/github-action@43b963bf5dd5e57f1f95c59765a018d782870211 # v46.3.11
         with:
-          token: ${{ secrets.GH_TOKEN }}
+          token: ${{ secrets.RENOVATE_TOKEN }}
         env:
           LOG_LEVEL: info
           RENOVATE_PLATFORM: github
@@ -36,7 +40,6 @@ jobs:
           - pgbackrest
           - valkey
           - valkey-reconciler
-          - argocd-pulumi-plugin
           - clickhouse
           - clickhouse-keeper
           - clickhouse-backup

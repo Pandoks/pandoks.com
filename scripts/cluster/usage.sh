@@ -67,29 +67,12 @@ usage_deps() {
 
 usage_deploy() {
   printf "%bUsage:%b %s deploy <local|dev|prod> [options]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
-  printf "Deploy environment overlay to cluster.\n\n" >&2
-  printf "This command:\n" >&2
-  printf "  1. Runs kustomize build on the specified target\n" >&2
-  printf "  2. Substitutes the image variables below\n" >&2
-  printf "  3. Applies to the cluster with server-side apply\n" >&2
-  printf "  4. Waits for CRDs to be established (bootstrap only)\n\n" >&2
+  printf "Render with Kustomize and apply to the selected kubectl context.\n\n" >&2
 
   printf "%bEnvironments:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  %blocal%b\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Deploy to local k3d cluster with:\n" >&2
-  printf "        - ImageRegistry: local-registry:5000\n" >&2
-  printf "        - ImageTag: latest\n" >&2
-  printf "        - IsLocal: true\n\n" >&2
-  printf "  %bdev%b\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Deploy to dev cloud cluster with:\n" >&2
-  printf "        - ImageRegistry: ghcr.io/pandoks\n" >&2
-  printf "        - ImageTag: <branch-name> (or 'latest' on main/master)\n" >&2
-  printf "        - IsLocal: false\n\n" >&2
-  printf "  %bprod%b\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Deploy to production cloud cluster with:\n" >&2
-  printf "        - ImageRegistry: ghcr.io/pandoks\n" >&2
-  printf "        - ImageTag: latest\n" >&2
-  printf "        - IsLocal: false\n\n" >&2
+  printf "  %blocal%b      Local k3d cluster with images and charts from local-registry:5000\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bdev%b        Dev cluster with pinned GHCR images and charts\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bprod%b       Production cluster with pinned GHCR images and charts\n\n" "${GREEN}" "${NORMAL}" >&2
 
   printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %b--bootstrap%b\n" "${YELLOW}" "${NORMAL}" >&2
@@ -102,12 +85,7 @@ usage_deploy() {
   printf "  %b--kubeconfig%b <PATH>\n" "${YELLOW}" "${NORMAL}" >&2
   printf "      Kubeconfig file for kubectl operations\n\n" >&2
   printf "  %b--quiet%b, %b-q%b\n" "${YELLOW}" "${NORMAL}" "${YELLOW}" "${NORMAL}" >&2
-  printf "      Suppress status messages, output only YAML (for CI/CD)\n\n" >&2
-
-  printf "%bTemplate Variables:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  \${ImageRegistry}     - Container registry (local or GHCR)\n" >&2
-  printf "  \${ImageTag}          - Image tag (latest or branch name)\n" >&2
-  printf "  \${IsLocal}           - 'true' or 'false' for conditional logic\n\n" >&2
+  printf "      Hide info logs and the dry-run heading. Prompts and errors remain visible.\n\n" >&2
 
   printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  # First-time cluster setup (bootstrap, then overlay):\n" >&2
@@ -115,9 +93,7 @@ usage_deploy() {
   printf "  %s deploy dev\n\n" "$0" >&2
   printf "  # Regular deployments:\n" >&2
   printf "  %s deploy dev\n" "$0" >&2
-  printf "  %s deploy dev --dry-run\n" "$0" >&2
-  printf "  %s deploy prod\n" "$0" >&2
-  printf "  %s deploy prod --kubeconfig ~/.kube/prod-config\n\n" "$0" >&2
+  printf "  %s deploy dev --dry-run --quiet\n\n" "$0" >&2
 
   exit "${1:-0}"
 }

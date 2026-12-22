@@ -15,6 +15,10 @@ on:
         type: string
         required: true
 
+env:
+  RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  CHART_VERSION: 0.0.0-ci.${{ github.run_id }}.${{ github.run_attempt }}
+
 jobs:
   publish-images:
     if: inputs.images != '[]'
@@ -60,6 +64,22 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: false
 
+      - name: Record image digest
+        if: env.RELEASE == 'true'
+        env:
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ matrix.image.name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: printf 'ghcr.io/%s/%s@%s\n' "${OWNER,,}" "${IMAGE}" "${DIGEST}" > "${RUNNER_TEMP}/${IMAGE}.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.RELEASE == 'true'
+        with:
+          name: release-image-${{ matrix.image.name }}
+          overwrite: true
+          path: ${{ runner.temp }}/${{ matrix.image.name }}.txt
+          if-no-files-found: error
+
   publish-charts:
     if: inputs.charts != '[]'
     runs-on: ubuntu-latest
@@ -75,7 +95,7 @@ jobs:
 
       - uses: ./.github/actions/setup-mise
         with:
-          tools: helm
+          tools: helm yq
 
       - name: Login to GHCR
         run: |
@@ -92,3 +112,21 @@ jobs:
           fi
           helm package "${{ matrix.chart.path }}" "${version_arg[@]}"
           helm push "${{ matrix.chart.name }}"-*.tgz "oci://ghcr.io/${OWNER,,}/charts"
+
+      - name: Publish production chart
+        if: env.RELEASE == 'true'
+        env:
+          OWNER: ${{ github.repository_owner }}
+          CHART: ${{ matrix.chart.name }}
+        run: |
+          helm package "${{ matrix.chart.path }}" --version "${CHART_VERSION}"
+          helm push "${CHART}-${CHART_VERSION}.tgz" "oci://ghcr.io/${OWNER,,}/charts"
+          printf '%s\n' "${CHART_VERSION}" > "${RUNNER_TEMP}/${CHART}.version"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.RELEASE == 'true'
+        with:
+          name: release-chart-${{ matrix.chart.name }}
+          overwrite: true
+          path: ${{ runner.temp }}/${{ matrix.chart.name }}.version
+          if-no-files-found: error

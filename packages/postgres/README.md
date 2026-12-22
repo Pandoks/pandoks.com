@@ -204,26 +204,28 @@ metadata:
   name: myapp-postgres-myapp-cluster
   namespace: kube-system
 spec:
-  chart: oci://${ImageRegistry}/charts/postgres
+  chart: oci://ghcr.io/pandoks/charts/postgres
   version: 0.1.5
   targetNamespace: &namespace myapp
   createNamespace: true
   failurePolicy: abort
-  plainHTTP: ${IsLocal}
+  plainHTTP: false
   set:
     db: myapp
     namespace: *namespace
     credentials.secret: postgres-myapp-creds
     backup.path: /kubernetes/myapp/postgres
-    backup.image: ${ImageRegistry}/pgbackrest:${ImageTag}
-    patroni.image: ${ImageRegistry}/patroni:${ImageTag}
+    backup.image: ghcr.io/pandoks/pgbackrest
+    patroni.image: ghcr.io/pandoks/patroni
     patroni.shards: 1
     patroni.replicasPerShard: 3
 ```
 
 Add the file to `apps/myapp/kube/kustomization.yaml` and `apps/myapp/kube` to
-[k3s/base/apps/kustomization.yaml](/k3s/base/apps/kustomization.yaml). See
-[apps/example/kube/postgres.yaml](/apps/example/kube/postgres.yaml) for a full example.
+[k3s/base/apps/kustomization.yaml](/k3s/base/apps/kustomization.yaml). Follow the
+[Kustomize image and chart setup](/k3s/README.md#directory-structure) in
+[postgres.yaml](/apps/example/kube/postgres.yaml) and
+[local-patch.yaml](/apps/example/kube/local-patch.yaml).
 
 To pin Patroni to the dedicated database nodes (label and taint `role=db`), patch the HelmChart in
 the shared overlay, since local k3d has no such nodes. Put the patch in the app's
@@ -480,8 +482,8 @@ spec:
 ```
 
 For `local` or `dev`, redeploy with `pnpm cluster deploy <env>` (replace `<env>` with `local` or
-`dev`). Prod syncs from `main` through ArgoCD. This creates the new shard (`myapp-shard-3`) with its
-own StatefulSet, services, certificates, and backup cronjobs.
+`dev`). Prod syncs from `deploy/production` through ArgoCD. This creates the new shard
+(`myapp-shard-3`) with its own StatefulSet, services, certificates, and backup cronjobs.
 
 **Step 2: Verify New Shard**
 

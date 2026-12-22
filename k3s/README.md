@@ -16,20 +16,21 @@ overlay includes that bootstrap configuration again, plus the resources that use
 `k3s/base/` holds resources common to all environments. Under `k3s/overlays/`, local imports the
 base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 
-| Path from the repo root | What goes here                                                                                                                                     |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `k3s/bootstrap/core/`   | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress.    |
-| `k3s/bootstrap/local/`  | Add k3d prerequisites. Currently imports only the shared controllers.                                                                              |
-| `k3s/bootstrap/dev/`    | Add dev prerequisites, including the system upgrade CRDs.                                                                                          |
-| `k3s/bootstrap/prod/`   | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                      |
-| `k3s/base/core/`        | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
-| `k3s/base/apps/`        | Register apps that run in local, dev and prod.                                                                                                     |
-| `k3s/base/monitoring/`  | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
-| `k3s/overlays/local/`   | Add k3d settings to the base, including the fake secret store, Docker address range and local etcd endpoints.                                      |
-| `k3s/overlays/shared/`  | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
-| `k3s/overlays/dev/`     | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags.                                                                             |
-| `k3s/overlays/prod/`    | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main`.                                                  |
-| `apps/<app>/kube/`      | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                    |
+| Path from the repo root  | What goes here                                                                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `k3s/bootstrap/core/`    | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress.  |
+| `k3s/bootstrap/local/`   | Add k3d prerequisites. Currently imports only the shared controllers.                                                                            |
+| `k3s/bootstrap/dev/`     | Add dev prerequisites, including the system upgrade CRDs.                                                                                        |
+| `k3s/bootstrap/prod/`    | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                    |
+| `k3s/base/core/`         | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                      |
+| `k3s/base/apps/`         | Register apps that run in local, dev and prod.                                                                                                   |
+| `k3s/base/monitoring/`   | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                  |
+| `k3s/components/images/` | Pin first-party GHCR image digests for dev and prod (Renovate updates `main`; replaced per release on `deploy/production`).                      |
+| `k3s/overlays/local/`    | Add k3d settings to the base: fake secret store, Docker address range, local etcd endpoints, and `local-registry:5000/<image>:latest` overrides. |
+| `k3s/overlays/shared/`   | Extend the base for dev and prod: `k3s/components/images`, AWS secret store, Tailscale operator, node upgrades, and cloud etcd endpoints.        |
+| `k3s/overlays/dev/`      | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags.                                                                           |
+| `k3s/overlays/prod/`     | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `deploy/production`.                                   |
+| `apps/<app>/kube/`       | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                  |
 
 To add an app, list its manifests in `apps/<app>/kube/kustomization.yaml` and register the directory
 once in [k3s/base/apps/kustomization.yaml](base/apps/kustomization.yaml).
@@ -40,7 +41,13 @@ Only add a patch when an app setting differs. Keep `local-patch.yaml`, `dev-patc
 [apps/example/kube/prod-patch.yaml](../apps/example/kube/prod-patch.yaml) to set the ClickHouse
 backup bucket to `prod-backups`.
 
-[`pnpm cluster deploy`](../scripts/cluster/README.md) substitutes only the image variables.
+[`pnpm cluster deploy`](../scripts/cluster/README.md) renders manifests with stock Kustomize
+(`--load-restrictor LoadRestrictionsNone`) with no script templating. App `HelmChart` manifests use
+bare `ghcr.io/pandoks/<image>` names (mapped in
+[k3s/base/image-fields.yaml](base/image-fields.yaml)); `k3s/overlays/shared` pins them by digest via
+`k3s/components/images`, while `k3s/overlays/local` rewrites them to
+`local-registry:5000/<image>:latest` and app `local-patch.yaml` files switch charts to
+`oci://local-registry:5000/charts/<chart>` with `plainHTTP: true`.
 
 ## Secrets
 
@@ -137,6 +144,10 @@ k3s + tailscale. The tailscale operator provides secure access to the cluster AP
 SSH tunnels.
 
 ```sh
+# For prod, check out the latest deploy/production release before bootstrapping (dev deploys from main)
+git fetch origin deploy/production
+git switch --detach origin/deploy/production
+
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)
 tailscale configure kubeconfig <stage>-cluster
 kubectl --context <tailscale-context> get pods
@@ -148,16 +159,22 @@ kubectl --context <tailscale-context> get pods
 ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
+For dev, stay on `main` and use `deploy dev` in both commands, keeping `--bootstrap` on the first.
 
 ### ArgoCD (prod)
 
-`bootstrap/prod` installs ArgoCD, and `overlays/prod/argocd.yaml` adds the `prod-cluster`
-Application and a repo-server sidecar (`packages/argocd`) that renders kustomize with the image
-variables. ArgoCD reads the public repo anonymously and never sees a secret. Once the first
-`deploy prod` creates it, ArgoCD syncs `k3s/overlays/prod` from `main`. The `deploy-infra.yaml`
-workflow triggers a hard refresh when `k3s/**`, `apps/*/kube/**`, or `scripts/cluster/**` changes,
-and fails unless prod becomes Synced and Healthy at `main` within 10 minutes.
+`bootstrap/prod` installs ArgoCD configured with stock Kustomize
+(`kustomize.buildOptions: --load-restrictor LoadRestrictionsNone`), and `overlays/prod/argocd.yaml`
+adds the `prod-cluster` Application. ArgoCD reads the public repo anonymously and never sees a
+secret. Once the first `deploy prod` creates it, ArgoCD syncs `k3s/overlays/prod` from
+`deploy/production`.
+
+The pipeline compares `main` with the last release's `SOURCE_REVISION` and builds everything on the
+first release. After checks, scans, builds and tests pass, it applies any Pulumi changes and syncs
+the External Secrets access key. Once publishing succeeds, `scripts/ci/publish.sh` writes the source
+snapshot to `deploy/production` with image digests and chart versions (`0.0.0-ci.<run>.<attempt>`).
+It keeps unchanged pins and uses each artifact's latest successful upload on retries. CI refreshes
+Argo and waits up to 10 minutes for that release to be Synced and Healthy.
 
 ## k9s
 

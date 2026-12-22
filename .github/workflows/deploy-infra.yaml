@@ -1,78 +1,19 @@
 name: Deploy Infrastructure
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'Pulumi.yaml'
-      - 'Pulumi.production.yaml'
-      - '.github/actions/setup-mise/**'
-      - 'mise.toml'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'tsconfig.json'
-      - 'infra/**'
-      - 'packages/infra/**'
-      - 'apps/**'
-      - '!apps/example/**'
-      - 'apps/*/kube/**'
-      - 'packages/svelte/**'
-      - 'k3s/**'
-      - 'scripts/cluster/**'
+  workflow_call:
   workflow_dispatch:
-    inputs:
-      deploy:
-        description: 'What to deploy'
-        type: choice
-        default: all
-        options:
-          - all
-          - pulumi
-          - kubernetes
 
 permissions:
   id-token: write
   contents: read
 
 jobs:
-  detect-changes:
-    runs-on: ubuntu-latest
-    outputs:
-      pulumi: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.pulumi || contains(fromJSON('["all","pulumi"]'), inputs.deploy) }}
-      kubernetes: ${{ github.event_name != 'workflow_dispatch' && steps.filter.outputs.kubernetes || contains(fromJSON('["all","kubernetes"]'), inputs.deploy) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        if: github.event_name != 'workflow_dispatch'
-        id: filter
-        with:
-          filters: |
-            pulumi:
-              - 'Pulumi.yaml'
-              - 'Pulumi.production.yaml'
-              - '.github/actions/setup-mise/**'
-              - 'mise.toml'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'tsconfig.json'
-              - 'infra/**'
-              - 'packages/infra/**'
-              - 'apps/!(example)/**'
-              - 'packages/svelte/**'
-            kubernetes:
-              - 'k3s/**'
-              - 'apps/*/kube/**'
-              - 'scripts/cluster/**'
-
   deploy-pulumi:
+    if: github.ref == 'refs/heads/main'
     concurrency:
       group: deploy-pulumi
       cancel-in-progress: false
-    needs: detect-changes
-    if: needs.detect-changes.outputs.pulumi == 'true'
     runs-on: ubuntu-latest
     environment: production
     env:
@@ -104,7 +45,14 @@ jobs:
         # NOTE: OVH plugin downloads use GitHub's API, which rate-limits anonymous runner IPs.
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: pulumi up --yes --refresh --run-program --stack production
+        shell: bash
+        run: |
+          current=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [[ "${current}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::Refusing to deploy stale infrastructure. Run the pipeline on the current main commit."
+            exit 1
+          fi
+          pulumi up --yes --refresh --run-program --stack production
 
       - name: Read the Tailscale OAuth secret
         id: tailscale-oauth
@@ -142,79 +90,3 @@ jobs:
             }
           }' <<<"${outputs}")
           sudo kubectl apply --server-side -f - <<<"${secret}"
-
-  deploy-kubernetes:
-    concurrency:
-      group: deploy-kubernetes
-      cancel-in-progress: false
-    needs:
-      - detect-changes
-      - deploy-pulumi
-    if: |
-      always() &&
-      needs.detect-changes.outputs.kubernetes == 'true' &&
-      (needs.deploy-pulumi.result == 'success' || needs.deploy-pulumi.result == 'skipped')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Setup Tailscale
-        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: tag:ci
-
-      - name: Configure kubeconfig
-        run: |
-          PEERS=$(sudo tailscale status --peers) || { echo "tailscale status failed"; exit 1; }
-          if ! echo "$PEERS" | grep -q prod-cluster; then
-            echo "No cluster found — skipping deployment"
-            echo "SKIP_DEPLOY=true" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          sudo tailscale configure kubeconfig prod-cluster
-
-      - name: Trigger ArgoCD Sync
-        if: env.SKIP_DEPLOY != 'true'
-        run: |
-          sudo kubectl annotate application prod-cluster \
-            argocd.argoproj.io/refresh=hard \
-            --overwrite \
-            --namespace argocd
-
-      - name: Wait for ArgoCD Sync
-        if: env.SKIP_DEPLOY != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          main_commit=$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)
-
-          while [ "${SECONDS}" -lt 600 ]; do
-            argocd_app=$(sudo kubectl get application prod-cluster -n argocd -o json)
-            argocd_revision=$(jq -r .status.sync.revision <<<"${argocd_app}")
-            deploy_state=$(jq -r '
-              if .metadata.annotations["argocd.argoproj.io/refresh"] then "refreshing"
-              elif any(.status.conditions[]?; .type == "ComparisonError")
-                or (.status.operationState.operation.sync.revision == .status.sync.revision
-                  and (.status.operationState.phase | IN("Failed", "Error"))) then "failed"
-              elif .status.sync.status == "Synced" and .status.health.status == "Healthy" then "healthy"
-              else "waiting" end' <<<"${argocd_app}")
-
-            if [ "${deploy_state}" = failed ] || [ "${deploy_state}" = healthy ]; then
-              # NOTE: main may have moved on, so a newer revision that contains main_commit also counts.
-              comparison_to_main=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${main_commit}...${argocd_revision}" --jq .status)
-              case "${deploy_state}:${comparison_to_main}" in
-                failed:identical | failed:ahead)
-                  echo "Sync failed at ${argocd_revision}:"
-                  jq -r '.status.conditions[]?.message, .status.operationState.message // empty' <<<"${argocd_app}"
-                  exit 1
-                  ;;
-                healthy:identical | healthy:ahead)
-                  echo "Synced and healthy at ${argocd_revision}"
-                  exit 0
-                  ;;
-              esac
-            fi
-            sleep 5
-          done
-          echo "Timed out waiting for main (${main_commit}) to sync healthy: ${deploy_state} at ${argocd_revision}"
-          exit 1

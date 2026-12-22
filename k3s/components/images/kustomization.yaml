@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+images:
+  - name: ghcr.io/pandoks/clickhouse
+    digest: sha256:1b1f771c3fd7eb636c0d58144d95b389a88c5b13bc86fac8e2d2172483d39bde
+  - name: ghcr.io/pandoks/clickhouse-backup
+    digest: sha256:40b0010b07cbaf8676be0f94343954d25cb43a5a13efd21405da8d7a9a08a910
+  - name: ghcr.io/pandoks/clickhouse-keeper
+    digest: sha256:8851bec98622e6e065c66997f156933bfd45fe1fe09d7927bba4a7d0e5127145
+  - name: ghcr.io/pandoks/patroni
+    digest: sha256:6c36eac06b0d23d55970859ae71fc9dee928a4c5a17f854bdfee041e7ca17415
+  - name: ghcr.io/pandoks/pgbackrest
+    digest: sha256:7b2b7e3b99766d65565d75d3a4ec476149554662e91a0507007f64b4606b6b70
+  - name: ghcr.io/pandoks/valkey
+    digest: sha256:da0b51d171e30361a48f4d5cc03968d9994e74d5e1d811705c4904bc967cb100
+  - name: ghcr.io/pandoks/valkey-reconciler
+    digest: sha256:d714c90df2854eae7c70b5ab35894a06772e36fa1ead12d0262bce1cc927acda
