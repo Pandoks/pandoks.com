@@ -138,9 +138,10 @@ Related guides: [Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README
 
 - **AWS accounts** — Personal and `dev` use `pandoks-dev`; `production` uses `pandoks-production`.
 - **APIs** — `api.<name>.pandoks.com` (personal), `api.dev.pandoks.com`, and `api.pandoks.com`.
-- **State & secrets** — Cloudflare R2 (`Pulumi.yaml`) with AWS KMS encryption; shared configs ship
-  by PR. Cluster secrets are mirrored to SSM `/kubernetes/<prod|dev>/<Name>` and synced in by
-  External Secrets Operator ([k3s/README.md](./k3s/README.md#secrets)).
+- **State & secrets** — Cloudflare R2 (`Pulumi.yaml` for non-production, `mise.toml` for
+  `production`) with AWS KMS encryption; shared configs ship by PR. Cluster secrets are mirrored to
+  SSM `/kubernetes/<prod|dev>/<Name>` and synced in by External Secrets Operator
+  ([k3s/README.md](./k3s/README.md#secrets)).
 
 > [!IMPORTANT]
 > **Never deploy the `production` Pulumi stack locally.**
@@ -170,19 +171,23 @@ pulumi stack init "$stack" --no-select \
 </details>
 
 <details>
-<summary><strong>Use the production AWS profile</strong></summary>
+<summary><strong>Run a command against production</strong></summary>
 
-Prefix each production command with `AWS_PROFILE=pandoks-production`. **Never export it** — an
-export can leave later AWS commands targeting production.
+Prefix each production command with `mise -E production exec --`. It loads the AWS profile and state
+bucket from [mise.toml](./mise.toml) for that command only.
 
 ```sh
 pnpm sso --profile pandoks-production
-AWS_PROFILE=pandoks-production aws sts get-caller-identity
+mise -E production exec -- aws sts get-caller-identity
 ```
 
-Outside CI, `mise exec` and shims reset `pandoks-production` to `pandoks-dev` or the saved device
-profile ([mise.toml](./mise.toml)). Override `AWS_CONFIG_FILE` in gitignored `mise.local.toml` if
-you need custom profiles.
+> [!WARNING]
+> A mistyped environment name silently uses dev. If Pulumi offers to create a `production` stack,
+> decline.
+
+A plain `AWS_PROFILE=pandoks-production` prefix isn't enough: outside CI, `mise exec` and shims
+reset it to `pandoks-dev` or the saved device profile ([mise.toml](./mise.toml)). Override
+`AWS_CONFIG_FILE` in gitignored `mise.local.toml` if you need custom profiles.
 
 </details>
 
@@ -304,7 +309,7 @@ One-time admin bootstrap provisions AWS, Cloudflare, and GitHub prerequisites, t
 
 | Target     | Provisioned                                   |
 | :--------- | :-------------------------------------------- |
-| Cloudflare | R2 state bucket                               |
+| Cloudflare | R2 state buckets (`production` and `dev`)     |
 | Production | KMS key, SSM R2 token, CA key, CI role, stack |
 | Dev        | KMS key, SSM R2 token, stack                  |
 | Repo       | GitHub vars and CA cert in `Pulumi.dev.yaml`  |
@@ -322,7 +327,9 @@ One-time admin bootstrap provisions AWS, Cloudflare, and GitHub prerequisites, t
 Update repo config:
 
 - **`.aws/config`** — `sso_start_url` and both AWS account IDs.
-- **`Pulumi.yaml`** — fresh R2 bucket and Cloudflare ID under `backend.url`.
+- **`Pulumi.yaml`** (non-production), `PULUMI_PRODUCTION_BUCKET` in `scripts/bootstrap.sh`, and
+  `PULUMI_BACKEND_URL` in `mise.toml`, `.github/workflows/deploy-infra.yaml`, and
+  `.github/workflows/sync-notion.yaml` — fresh R2 buckets and Cloudflare ID.
 - **`Pulumi.production.yaml` & `Pulumi.dev.yaml`** — set `aws:allowedAccountIds` per account.
 
 Clear old entries before bootstrapping:
@@ -378,7 +385,7 @@ Then, for each key, set it on both stacks (append `--raw < file` for multiline v
 
 ```sh
 pulumi config set --secret --stack dev NotionApiKey
-AWS_PROFILE=pandoks-production pulumi config set --secret --stack production NotionApiKey
+mise -E production exec -- pulumi config set --secret --stack production NotionApiKey
 ```
 
 For a new `HetznerOriginTlsKey`, generate each stage's key and CSR (`vps.origin.dev.csr` /
@@ -450,7 +457,7 @@ Once live, [enroll hosts](#device-login) or bring up cloud clusters below.
 
 #### Resource names
 
-- **R2 bucket** — `pandoks-pulumi-state`
+- **R2 buckets** — `pandoks-pulumi-state` (prod), `pandoks-pulumi-state-nonproduction` (dev)
 - **KMS aliases** — `alias/pulumi-nonproduction` (dev), `alias/pulumi-production` (prod)
 - **GitHub OIDC role** — `PandoksGithubActions`
 - **SSM (both accounts)** — `/pulumi/r2-state-credentials`

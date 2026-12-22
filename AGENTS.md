@@ -35,16 +35,18 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    target, and effect, then wait.
 2. **Deploying a stack by accident.** Pass `--stack <stack>` to every `pulumi` command; mine is
    `pandoks`. `mise.toml` defaults `AWS_PROFILE=pandoks-dev` and `Pulumi.{production,dev}.yaml` pin
-   `aws:allowedAccountIds` to their AWS member accounts. For the site, run
-   `pnpm exec portless doctor` before `pnpm --filter web dev`, which can start a missing proxy with
-   `sudo`; if doctor prints a `warn` or `fail` line (it exits 0 on a stopped proxy), give me its fix
-   instead of starting the proxy or working around it with `PORTLESS=0`, `--force`, or `sudo`. If
-   portless says the host is already registered, use `pnpm exec portless get web` only if that
-   process runs from this checkout; otherwise tell me. `pulumi preview` changes nothing, but
-   `pulumi up` on `dev` with zero nodes deletes Tailscale devices tagged for `dev`. Run `pulumi up`,
-   `refresh`, `destroy`, or `stack init` only when I ask. If AWS credentials are missing or expired,
-   ask me to run `pnpm sso` (on device-login hosts: `./scripts/setup.sh --device [<device-name>]` to
-   renew the cert, or `pnpm sso --profile pandoks-production` for prod).
+   `aws:allowedAccountIds` to their AWS member accounts. `Pulumi.yaml` points at the non-production
+   state bucket; `mise -E production exec -- <cmd>` loads production's bucket and AWS profile from
+   `mise.toml`. For the site, run `pnpm exec portless doctor` before `pnpm --filter web dev`, which
+   can start a missing proxy with `sudo`; if doctor prints a `warn` or `fail` line (it exits 0 on a
+   stopped proxy), give me its fix instead of starting the proxy or working around it with
+   `PORTLESS=0`, `--force`, or `sudo`. If portless says the host is already registered, use
+   `pnpm exec portless get web` only if that process runs from this checkout; otherwise tell me.
+   `pulumi preview` changes nothing, but `pulumi up` on `dev` with zero nodes deletes Tailscale
+   devices tagged for `dev`. Run `pulumi up`, `refresh`, `destroy`, or `stack init` only when I ask.
+   If AWS credentials are missing or expired, ask me to run `pnpm sso` (on device-login hosts:
+   `./scripts/setup.sh --device [<device-name>]` to renew the cert, or
+   `pnpm sso --profile pandoks-production` for prod).
 3. **Editing my checkout from an experiment.** Use absolute paths in experiment copies;
    `mise exec -C <dir>` runs inside `<dir>`, so never point it at my checkout. Leave my staged and
    unstaged changes alone.
@@ -95,7 +97,7 @@ checkout.
   `--device [<name>] [--days <1-3650>]` enrolls/renews a dev host in `~/.pandoks/device-login/`,
   renewing on rerun when `<30` days remain or forcing reissue when `--days` is passed, updates
   `Pulumi.dev.yaml` and runs a targeted `pulumi up --stack dev` when needed, and logs out of SSO if
-  used. `./scripts/bootstrap.sh` (mine to run) creates KMS keys, SSM R2 tokens, R2 bucket, prod CI
+  used. `./scripts/bootstrap.sh` (mine to run) creates KMS keys, SSM R2 tokens, R2 buckets, prod CI
   role, missing `production`/`dev` stacks, and the device-login CA.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
