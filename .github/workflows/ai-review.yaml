@@ -8,6 +8,9 @@ on:
     branches:
       - main
 
+# NOTE: any job on main can write the Actions cache, so jobs with production access never read it
+cache-mode: none
+
 concurrency:
   group: ai-review-${{ github.ref }}
 
