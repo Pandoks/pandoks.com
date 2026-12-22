@@ -32,6 +32,7 @@ jobs:
           - valkey
           - valkey-reconciler
           - argocd-pulumi-plugin
+          - ardia
           - clickhouse
           - clickhouse-keeper
           - clickhouse-backup

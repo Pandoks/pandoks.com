@@ -26,6 +26,10 @@ on:
         description: 'Image · argocd-pulumi-plugin'
         type: boolean
         default: false
+      ardia:
+        description: 'Image · ardia'
+        type: boolean
+        default: false
       clickhouse:
         description: 'Image · clickhouse'
         type: boolean
