@@ -35,28 +35,40 @@ const loadBalancerServerCapacity = 25;
  *
  * You'll probably want to rename a bunch of the resources and variable names when you do.
  */
-const privateNetwork = new hcloud.Network('HetznerK3sPrivateNetwork', {
-  name: `k3s-private-${STAGE_NAME}-network`,
-  ipRange: '10.0.0.0/8'
-});
-const subnet = new hcloud.NetworkSubnet('HetznerK3sSubnet', {
-  networkId: privateNetwork.id.apply((id) => parseInt(id)),
-  type: 'cloud',
-  ipRange: '10.0.1.0/24',
-  networkZone: NETWORK_ZONE
-});
-export const inboundFirewall = new hcloud.Firewall('HetznerInboundFirewall', {
-  name: 'inbound',
-  rules: [
-    {
-      direction: 'in',
-      protocol: 'udp',
-      port: '41641',
-      description: 'tailscale',
-      sourceIps: ['0.0.0.0/0', '::/0']
-    }
-  ]
-});
+const privateNetwork = new hcloud.Network(
+  'HetznerK3sPrivateNetwork',
+  {
+    name: `k3s-private-${STAGE_NAME}-network`,
+    ipRange: '10.0.0.0/8'
+  },
+  { protect: false, retainOnDelete: false }
+);
+const subnet = new hcloud.NetworkSubnet(
+  'HetznerK3sSubnet',
+  {
+    networkId: privateNetwork.id.apply((id) => parseInt(id)),
+    type: 'cloud',
+    ipRange: '10.0.1.0/24',
+    networkZone: NETWORK_ZONE
+  },
+  { protect: false, retainOnDelete: false }
+);
+export const inboundFirewall = new hcloud.Firewall(
+  'HetznerInboundFirewall',
+  {
+    name: 'inbound',
+    rules: [
+      {
+        direction: 'in',
+        protocol: 'udp',
+        port: '41641',
+        description: 'tailscale',
+        sourceIps: ['0.0.0.0/0', '::/0']
+      }
+    ]
+  },
+  { protect: false, retainOnDelete: false }
+);
 
 const controlPlaneLoadBalancerCount =
   Math.ceil(CONTROL_PLANE_NODE_COUNT / loadBalancerServerCapacity) * LOAD_BALANCERS_PER_NODE;
