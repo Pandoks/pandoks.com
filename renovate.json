@@ -63,9 +63,13 @@
     },
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^apps/.+/kube/.+\\.ya?ml$/"],
+      "managerFilePatterns": [
+        "/^apps/.+/kube/.+\\.ya?ml$/",
+        "/^packages/valkey/e2e/valkey_test\\.go$/"
+      ],
       "matchStrings": [
-        "chart: oci://\\$\\{ImageRegistry\\}/(?<depName>charts/[a-z0-9-]+)\\s+version: (?<currentValue>\\S+)"
+        "chart: oci://\\$\\{ImageRegistry\\}/(?<depName>charts/[a-z0-9-]+)\\s+version: (?<currentValue>\\S+)",
+        "\"oci://ghcr\\.io/pandoks/(?<depName>charts/[a-z0-9-]+)\", \"--version\", \"(?<currentValue>[\\d.]+)\""
       ],
       "packageNameTemplate": "ghcr.io/pandoks/{{{depName}}}",
       "datasourceTemplate": "docker"
@@ -151,6 +155,12 @@
       "matchPackageNames": ["ghcr.io/pandoks/charts/**"],
       "groupName": null,
       "pinDigests": false
+    },
+    {
+      "description": "Moving the Valkey upgrade baseline drops coverage for the release it replaces.",
+      "matchFileNames": ["packages/valkey/e2e/valkey_test.go"],
+      "matchPackageNames": ["ghcr.io/pandoks/charts/valkey"],
+      "dependencyDashboardApproval": true
     },
     {
       "description": "Main publishes each chart under its Chart.yaml version, so a chart change bumps it and every copy that pins it. Templates compile against the branch's first update, so each chart names its own files.",
