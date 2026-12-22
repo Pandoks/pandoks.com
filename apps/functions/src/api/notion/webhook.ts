@@ -58,10 +58,7 @@ export const webhookHandler = async (
     const domainLabels = env.DOMAIN.split('.');
     const isProduction = domainLabels.length === 3;
     const stack = isProduction ? 'production' : domainLabels[1];
-    const awsProfileFlag = isProduction ? '--profile pandoks-production ' : '';
-    const pulumiPrefix = isProduction
-      ? "AWS_PROFILE=pandoks-production PULUMI_BACKEND_URL='s3://pandoks-pulumi-state?endpoint=3c8d5c4cf3f877d2b7e81dd40485bdc5.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true&awssdk=v2&profile=pandoks-pulumi-state' "
-      : '';
+    const commandPrefix = isProduction ? 'mise -E production exec -- ' : '';
     const actionHeader = isProduction
       ? '[ACTION] Set the stack secret, then merge Pulumi.production.yaml to main through a PR:'
       : `[ACTION] Set the stack secret on ${stack}:`;
@@ -74,7 +71,7 @@ export const webhookHandler = async (
         parameterUrl,
         '',
         actionHeader,
-        `token=$(aws ssm get-parameter ${awsProfileFlag}--region ${env.AWS_REGION} --name ${parameterName} --with-decryption --query Parameter.Value --output text) && [ -n "$token" ] && printf '%s' "$token" | ${pulumiPrefix}pulumi config set --secret --stack ${stack} NotionWebhookVerificationToken`,
+        `(token=$(${commandPrefix}aws ssm get-parameter --region ${env.AWS_REGION} --name ${parameterName} --with-decryption --query Parameter.Value --output text) && [ -n "$token" ] && printf '%s' "$token" | ${commandPrefix}pulumi config set --secret --stack ${stack} NotionWebhookVerificationToken)`,
         '',
         '[REMINDER] Delete the temporary SSM parameter after the secret is set.'
       ].join('\n')
