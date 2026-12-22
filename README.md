@@ -138,7 +138,7 @@ Related guides: [Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README
 
 - **AWS accounts** — Personal and `dev` use `pandoks-dev`; `production` uses `pandoks-production`.
 - **APIs** — `api.<name>.pandoks.com` (personal), `api.dev.pandoks.com`, and `api.pandoks.com`.
-- **State & secrets** — Cloudflare R2 (`Pulumi.yaml` for non-production, `mise.production.toml` for
+- **State & secrets** — Cloudflare R2 (`Pulumi.yaml` for non-production, `mise.toml` for
   `production`) with AWS KMS encryption; shared configs ship by PR. Cluster secrets are mirrored to
   SSM `/kubernetes/<prod|dev>/<Name>` and synced in by External Secrets Operator
   ([k3s/README.md](./k3s/README.md#secrets)).
@@ -174,7 +174,7 @@ pulumi stack init "$stack" --no-select \
 <summary><strong>Run a command against production</strong></summary>
 
 Prefix each production command with `mise -E production exec --`. It loads the AWS profile and state
-bucket from [mise.production.toml](./mise.production.toml) for that command only.
+bucket from [mise.toml](./mise.toml) for that command only.
 
 ```sh
 pnpm sso --profile pandoks-production
@@ -328,7 +328,7 @@ Update repo config:
 
 - **`.aws/config`** — `sso_start_url` and both AWS account IDs.
 - **`Pulumi.yaml`** (non-production), `PULUMI_PRODUCTION_BUCKET` in `scripts/bootstrap.sh`, and
-  `PULUMI_BACKEND_URL` in `mise.production.toml`, `.github/workflows/deploy-infra.yaml`, and
+  `PULUMI_BACKEND_URL` in `mise.toml`, `.github/workflows/deploy-infra.yaml`, and
   `.github/workflows/sync-notion.yaml` — fresh R2 buckets and Cloudflare ID.
 - **`Pulumi.production.yaml` & `Pulumi.dev.yaml`** — set `aws:allowedAccountIds` per account.
 

@@ -57,13 +57,23 @@ AWS_SHARED_CREDENTIALS_FILE = """
   {{ env.HOME }}/.pandoks/device-login/credentials
 {%- endif -%}
 """
-# default to non-production; CI jobs opt into pandoks-production via env
+# default to non-production; `mise -E production` or a CI job's env opts into pandoks-production
 AWS_PROFILE = """
 {%- set_global profile = '' -%}
-{%- if env.AWS_PROFILE and (env.GITHUB_ACTIONS or env.AWS_PROFILE != 'pandoks-production') -%}
+{%- if mise_env is defined and 'production' in mise_env -%}
+  {%- set_global profile = 'pandoks-production' -%}
+{%- elif env.AWS_PROFILE and (env.GITHUB_ACTIONS or env.AWS_PROFILE != 'pandoks-production') -%}
   {%- set_global profile = env.AWS_PROFILE -%}
 {%- elif not env.GITHUB_ACTIONS and (env.HOME ~ '/.pandoks/device-login/profile') is file -%}
   {%- set_global profile = read_file(path=env.HOME ~ '/.pandoks/device-login/profile') | trim -%}
 {%- endif -%}
 {{- profile or 'pandoks-dev' -}}
+"""
+# NOTE: the else keeps the value CI jobs and bootstrap.sh set; empty means Pulumi.yaml's bucket
+PULUMI_BACKEND_URL = """
+{%- if mise_env is defined and 'production' in mise_env -%}
+  s3://pandoks-pulumi-state?endpoint=3c8d5c4cf3f877d2b7e81dd40485bdc5.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true&awssdk=v2&profile=pandoks-pulumi-state
+{%- else -%}
+  {{ env.PULUMI_BACKEND_URL | default(value='') }}
+{%- endif -%}
 """
