@@ -3,10 +3,9 @@ import string
 import subprocess
 from pathlib import Path
 
-from cluster import require, run
+from cluster import TOOLS_IMAGE, require, run
 
 NAMESPACE = "bench"
-TOOLS_IMAGE = "pandoks-netbench-tools:local"
 MANIFEST = Path(__file__).with_name("probes.yaml")
 
 
@@ -44,7 +43,6 @@ def deploy(info, edge, directory):
         tools_image=TOOLS_IMAGE,
     )
 
-    run("k3d", "image", "import", TOOLS_IMAGE, "--cluster", info["name"])
     certificate = f"--from-file={directory / 'origin.crt'}"
     run("kubectl", "create", "configmap", "bench-origin-ca", "-n", NAMESPACE, certificate)
     run("kubectl", "apply", "-f", "-", input=manifest)

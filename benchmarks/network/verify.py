@@ -381,7 +381,7 @@ def failover(info, edge):
 
     return {
         "deleted": victim | {"requests_before_deletion": victim_requests},
-        # nginx races its config sidecar at startup, so a restart alone does not implicate the network
+        # The original example's config sidecar raced nginx, so a restart may not be a network fault
         "replacement": replacement
         | {"requests": replacement_requests, "nginx_restarts": int(replacement_restarts)},
         "endpoint_removed_ms": removed_ms - deleted_ms,

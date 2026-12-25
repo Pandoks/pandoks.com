@@ -9,6 +9,7 @@ import subprocess
 import urllib.request
 
 CONFIGURATION = pathlib.Path(__file__).parent
+TOOLS_IMAGE = "pandoks-netbench-tools:local"
 NODE_MTU = 1450
 POD_CGROUPS = "/var/run/cilium/cgroupv2/kubepods"
 
@@ -227,7 +228,7 @@ def create(variant, directory):
         archives = directory / "images"
         archives.mkdir()
         cleanup.callback(shutil.rmtree, archives)
-        save_images(images, archives)
+        save_images([TOOLS_IMAGE, *images], archives)
 
         run("docker", "network", "create", f"--opt=com.docker.network.driver.mtu={NODE_MTU}", name)
         cleanup.callback(run, "docker", "network", "rm", name)
