@@ -103,6 +103,9 @@ jobs:
               - '**/*.sh'
               - '.shellcheckrc'
               - *needs-mise-setup
+            python:
+              - 'benchmarks/**'
+              - *needs-mise-setup
             helm:
               - '**/chart/**'
               - 'scripts/lint/**'
@@ -234,7 +237,7 @@ jobs:
 
       - id: set-checks-matrix
         run: |
-          all='["prettier","eslint","go","shell","helm","actions","renovate","infra"]'
+          all='["prettier","eslint","go","shell","python","helm","actions","renovate","infra"]'
           selected='${{ steps.checks-changes.outputs.changes || '[]' }}'
           checks=$(jq -c --argjson sel "${selected}" 'map(select(. as $group | $sel | index($group)))' <<<"${all}")
           echo "checks=${checks}" >> "${GITHUB_OUTPUT}"

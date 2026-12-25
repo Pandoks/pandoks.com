@@ -1,0 +1,52 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+helmCharts:
+  - name: cilium
+    repo: https://helm.cilium.io
+    version: 1.20.6
+    releaseName: cilium
+    namespace: kube-system
+    valuesInline:
+      kubeProxyReplacement: true
+      k8sServiceHost: 127.0.0.1
+      k8sServicePort: 6444
+      routingMode: native
+      autoDirectNodeRoutes: true
+      ipv4NativeRoutingCIDR: 10.42.0.0/16
+      ipam:
+        mode: kubernetes
+      bpf:
+        masquerade: true
+      socketLB:
+        enabled: true
+      # NOTE: k3d mounts /run and /var/run separately, and the agent only sees /var/run/cilium.
+      cgroup:
+        hostRoot: /var/run/cilium/cgroupv2
+      l7Proxy: false
+      envoy:
+        enabled: false
+      hubble:
+        enabled: false
+      sysctlfix:
+        enabled: false
+      operator:
+        replicas: 1
+patches:
+  # WARNING: Without this, Cilium sets kernel.unprivileged_bpf_disabled=1 on the host until reboot.
+  - target:
+      kind: DaemonSet
+      name: cilium
+    patch: |-
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: cilium
+      spec:
+        template:
+          spec:
+            containers:
+              - name: cilium-agent
+                volumeMounts:
+                  - name: host-proc-sys-kernel
+                    mountPath: /host/proc/sys/kernel
+                    readOnly: true

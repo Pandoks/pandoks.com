@@ -95,6 +95,32 @@ jobs:
       - name: Run ShellCheck
         run: ./scripts/lint/main.sh shell
 
+  # ─── Python ───────────────────────────────────────────────────────────
+  check-python:
+    if: contains(fromJSON(inputs.jobs), 'python')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-mise
+        with:
+          tools: uv python
+
+      - name: Run format, lint and type checks
+        run: |
+          requirements=benchmarks/network/requirements-dev.txt
+          uv run --isolated --no-project --with-requirements "${requirements}" ruff format --check --line-length 100 benchmarks
+          uv run --isolated --no-project --with-requirements "${requirements}" ruff check --line-length 100 benchmarks
+          uv run --isolated --no-project --with-requirements "${requirements}" mypy --check-untyped-defs benchmarks/network
+
+      - name: Check published benchmark summaries
+        run: |
+          for results in benchmarks/network/results benchmarks/network/results/initialized; do
+            summary="$(mktemp -d)/summary.csv"
+            python3 benchmarks/network/aggregate.py "${results}/raw.jsonl" "${summary}"
+            diff -u "${results}/summary.csv" "${summary}"
+          done
+
   # ─── Helm ─────────────────────────────────────────────────────────────
   lint-helm:
     if: contains(fromJSON(inputs.jobs), 'helm')

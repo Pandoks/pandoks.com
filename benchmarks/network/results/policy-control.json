@@ -1,0 +1,39 @@
+{
+  "purpose": "negative NetworkPolicy control, not a benchmark sample",
+  "variant": "baseline",
+  "changes": [
+    "cluster.py: add --disable-network-policy to the Flannel VXLAN server arguments",
+    "cluster.py: require zero KUBE-ROUTER rules instead of nonzero"
+  ],
+  "cluster_py_sha256": {
+    "unchanged": "1d4899c87d49d681cca6d12269e084f4001553fc73bd7c5e511ab28fac8764dd",
+    "control": "7fdbd9950a576be7fd035e9ece93ea879c21a4fa805e11595034ee1946214d61"
+  },
+  "tools_image_id": "sha256:6a8aa1b6ca3b6b42e2c4ce1999279b296b63ba85b498f390ec6fbcfbbae22869",
+  "k3s": "v1.36.5-k3s1",
+  "command": "mise exec -- python3 benchmarks/network/run.py \"$fresh\" --round 1",
+  "started": "2026-12-24T06:46:44Z",
+  "finished": "2026-12-24T06:50:44Z",
+  "duration_seconds": 240,
+  "exit_code": 1,
+  "failed_check": "verify.py check_network_policy, wait_for_denied_pod(reachable=False)",
+  "policy_wait_seconds": 60,
+  "error": "denied pod did not become reachable=False",
+  "denied_response": {
+    "body": "ok\n",
+    "exit_code": 0,
+    "status": 200,
+    "connect_ms": 0.508,
+    "total_ms": 0.756,
+    "icmp_unreachable": 0
+  },
+  "trial_files_written": 0,
+  "cleanup": {
+    "containers": 0,
+    "networks": 0,
+    "new_volumes": 0,
+    "builders": 0,
+    "kernel_settings_changed": false,
+    "default_kubeconfig_changed": false
+  }
+}

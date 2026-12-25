@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: root-example
+  namespace: example
+spec:
+  template:
+    spec:
+      # NOTE: Unlike anti-affinity, this ignores terminating pods, so a deleted one can't delay its replacement.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: root

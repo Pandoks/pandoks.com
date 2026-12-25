@@ -132,6 +132,9 @@ metadata:
   namespace: example
   labels:
     app: root
+  annotations:
+    # NOTE: kubectl also owns the old config sidecar, so Argo's server-side apply can't remove it.
+    argocd.argoproj.io/sync-options: Replace=true
 spec:
   replicas: 3
   selector:
@@ -167,6 +170,10 @@ spec:
               port: 8080
             initialDelaySeconds: 5
             periodSeconds: 10
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -174,6 +181,7 @@ spec:
               mountPath: /usr/share/nginx/html
             - name: conf
               mountPath: /etc/nginx/conf.d
+      initContainers:
         - name: config
           image: busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
           securityContext:
@@ -205,7 +213,6 @@ spec:
                 }
               }
               NGINX
-              sleep 3600000
           volumeMounts:
             - name: web
               mountPath: /web
@@ -227,6 +234,8 @@ metadata:
   namespace: example
   labels:
     app: slug
+  annotations:
+    argocd.argoproj.io/sync-options: Replace=true
 spec:
   replicas: 3
   selector:
@@ -262,6 +271,10 @@ spec:
               port: 8080
             initialDelaySeconds: 5
             periodSeconds: 10
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -269,6 +282,7 @@ spec:
               mountPath: /usr/share/nginx/html
             - name: conf
               mountPath: /etc/nginx/conf.d
+      initContainers:
         - name: config
           image: busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
           securityContext:
@@ -300,7 +314,6 @@ spec:
                 }
               }
               NGINX
-              sleep 3600000
           volumeMounts:
             - name: web
               mountPath: /web
