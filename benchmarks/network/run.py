@@ -5,9 +5,9 @@ import os
 import signal
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlparse
 
 import cluster
 import databases
@@ -25,22 +25,27 @@ SCHEDULE = {
 MIN_CONNTRACK_HEADROOM = 65536
 
 
+@contextmanager
+def exclusive():
+    # SIGTERM would otherwise skip the context managers that delete the cluster and relay
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+
+    # NOTE: Not in TMPDIR, which can differ between shells and would let two runs overlap.
+    with Path(f"/tmp/pandoks-netbench-{os.getuid()}.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(f"Another benchmark run holds {lock.name}")
+
+        yield
+
+
 def read_conntrack():
     count, maximum = (
         int(Path(f"/proc/sys/net/netfilter/nf_conntrack_{name}").read_text())
         for name in ("count", "max")
     )
     return {"count": count, "max": maximum, "headroom": maximum - count}
-
-
-def require_private_cluster(directory):
-    kubeconfig = Path(os.environ["KUBECONFIG"])
-    cluster.require(kubeconfig.parent == directory, f"not a private kubeconfig: {kubeconfig}")
-    server = cluster.run(
-        *("kubectl", "config", "view", "--minify"),
-        *("-o", "jsonpath={.clusters[0].cluster.server}"),
-    )
-    cluster.require(urlparse(server).hostname == "127.0.0.1", f"not a loopback cluster: {server}")
 
 
 def inspect_nodes(info):
@@ -86,7 +91,7 @@ def inspect_pods():
     }
 
 
-def run_sample(variant, trial, directory):
+def run_sample(variant, trial, directory, archives):
     tools_image_id = cluster.run(
         "docker", "image", "inspect", "--format", "{{.Id}}", probes.TOOLS_IMAGE
     )
@@ -97,8 +102,7 @@ def run_sample(variant, trial, directory):
     )
     started = datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
-    with cluster.create(variant, directory) as info:
-        require_private_cluster(directory)
+    with cluster.create(variant, directory, archives) as info:
         cluster.run("kubectl", "create", "namespace", probes.NAMESPACE)
         database_evidence = databases.deploy(variant, info, directory)
 
@@ -175,23 +179,16 @@ def main():
     if existing := [path.name for path in (raw, *planned.values()) if path.exists()]:
         sys.exit(f"Refusing to overwrite {', '.join(existing)} in {output}")
 
-    # SIGTERM would otherwise skip the context managers that delete the cluster and relay
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
-
-    with Path(tempfile.gettempdir(), f"pandoks-netbench-{os.getuid()}.lock").open("w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            sys.exit(f"Another benchmark run holds {lock.name}")
-
+    with exclusive():
         output.mkdir(parents=True, exist_ok=True)
 
-        for (trial, variant), path in planned.items():
-            print(f"[round {trial}/6] {variant}", file=sys.stderr, flush=True)
-            with tempfile.TemporaryDirectory(prefix=f".{path.stem}-", dir=output) as directory:
-                line = serialize(run_sample(variant, trial, Path(directory)))
-            with path.open("x") as file:
-                file.write(line)
+        with tempfile.TemporaryDirectory(prefix=".images-", dir=output) as archives:
+            for (trial, variant), path in planned.items():
+                print(f"[round {trial}/6] {variant}", file=sys.stderr, flush=True)
+                with tempfile.TemporaryDirectory(prefix=f".{path.stem}-", dir=output) as directory:
+                    line = serialize(run_sample(variant, trial, Path(directory), Path(archives)))
+                with path.open("x") as file:
+                    file.write(line)
 
         if all(path.exists() for path in samples.values()):
             with raw.open("x") as file:

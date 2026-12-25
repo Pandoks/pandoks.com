@@ -21,12 +21,13 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     redis-tools \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=postgres /usr/lib/postgresql/18/bin/psql /usr/lib/postgresql/18/bin/pgbench /usr/local/bin/
+COPY --from=postgres /usr/lib/postgresql/*/bin/psql /usr/lib/postgresql/*/bin/pgbench /usr/local/bin/
 COPY --from=postgres /usr/lib/*/libpq.so.5* /usr/local/lib/
 COPY --from=clickhouse /usr/bin/clickhouse /usr/local/bin/clickhouse
 COPY --from=oha /bin/oha /usr/local/bin/oha
 
-RUN ldconfig \
+RUN echo /usr/local/lib > /etc/ld.so.conf.d/00-local.conf \
+    && ldconfig \
     && groupadd -g 10001 bench \
     && useradd -u 10001 -g 10001 -m bench
 

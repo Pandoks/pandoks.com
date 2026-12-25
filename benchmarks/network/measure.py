@@ -1,21 +1,13 @@
 import csv
-import ipaddress
 import json
 import re
 import time
 from collections.abc import Sequence
-from pathlib import Path
 
 import databases
 import health
 import ingress
 import probes
-
-INGRESS_HOST = "example.pandoks.com"
-ORIGIN_CA = "/tmp/origin.crt"
-PGDOG_HOST = "pgdog.main.svc.cluster.local"
-VALKEY_HOST = "valkey.main.svc.cluster.local"
-CLICKHOUSE_HOST = "clickhouse.main.svc.cluster.local"
 
 SETTLE_SECONDS = 0.5
 WARMUP_SECONDS = 1
@@ -32,7 +24,6 @@ HANDSHAKE_SAMPLES = 500
 VALKEY_WARMUP = 5000
 VALKEY_OPERATIONS = 40000
 
-CLIENT_SCRIPT = Path(__file__).with_name("client.py").read_text(encoding="utf-8")
 NETPERF_KEYS = (
     "THROUGHPUT,MEAN_LATENCY,P50_LATENCY,P99_LATENCY,ELAPSED_TIME,LOCAL_BYTES_RECVD,DEST_PORT"
 )
@@ -46,17 +37,6 @@ REDIS_COLUMNS = [
     "p99_latency_ms",
     "max_latency_ms",
 ]
-
-
-def _require_private_ip(address: str, label: str) -> str:
-    parsed = ipaddress.ip_address(address)
-    if not parsed.is_private or parsed.is_loopback or parsed.is_unspecified or parsed.is_link_local:
-        raise ValueError(f"{label} must be a private lab IP, got {address!r}")
-    return str(parsed)
-
-
-def _client(*args: object) -> dict:
-    return json.loads(probes.execute("python3", "-c", CLIENT_SCRIPT, *(str(arg) for arg in args)))
 
 
 def _record(info: dict, edge: dict, run_measured) -> dict:
@@ -76,7 +56,7 @@ def _record_ingress(info: dict, edge: dict, run_measured) -> dict:
 
 def _count_pgdog_connections(moment: str) -> dict[str, int]:
     addresses = sorted(
-        endpoint["ip"] for endpoint in probes.ready_endpoints("main", "pgdog").values()
+        endpoint["ip"] for endpoint in probes.ready_endpoints(databases.NAMESPACE, "pgdog").values()
     )
     if len(addresses) != 2:
         raise RuntimeError(f"expected 2 ready PgDog endpoints, found {addresses}")
@@ -174,7 +154,8 @@ def parse_oha(
     statuses, errors = data["statusCodeDistribution"], data["errorDistribution"]
     if summary.get("successRate") != 1.0 or errors or set(statuses) != {"200"}:
         raise RuntimeError(
-            f"oha failed: successRate={summary.get('successRate')} statuses={statuses} errors={errors}"
+            f"oha failed: successRate={summary.get('successRate')} "
+            f"statuses={statuses} errors={errors}"
         )
 
     operations = int(statuses["200"])
@@ -292,24 +273,23 @@ def _verify_http_body(
 ) -> int:
     output = probes.execute(
         "curl",
-        "-sS",
+        *probes.CURL,
+        "--show-error",
         "--http1.1",
         "--max-redirs",
         "0",
-        "--max-time",
-        "5",
-        "--write-out",
-        "\n%{http_code}",
         *extra,
         url,
     )
-    body, _, status = output.rpartition("\n")
+    response = probes.parse_response(output)
+    body = response["body"]
     if (
-        status != "200"
+        response["exit_code"] != 0
+        or response["status"] != 200
         or (exact is not None and body != exact)
-        or (contains is not None and contains not in body)
+        or (contains is not None and not probes.succeeded(response, contains))
     ):
-        raise RuntimeError(f"HTTP check failed for {url}: status={status!r} body={body!r}")
+        raise RuntimeError(f"HTTP check failed for {url}: {response}")
     return len(body.encode("utf-8"))
 
 
@@ -350,7 +330,7 @@ def _run_valkey(operation: str, label: str, count: int) -> dict[str, int | float
     output = probes.execute(
         "redis-benchmark",
         "-h",
-        VALKEY_HOST,
+        databases.VALKEY_HOST,
         "-p",
         "6379",
         "-t",
@@ -371,90 +351,28 @@ def _run_valkey(operation: str, label: str, count: int) -> dict[str, int | float
     return parse_redis_benchmark(output, label, count)
 
 
-def run(info: dict, edge: dict, targets: dict) -> dict[str, dict[str, int | float]]:
-    edge_ip = _require_private_ip(edge["ip"], "edge['ip']")
+def run_ingress(info: dict, edge: dict) -> dict[str, dict[str, int | float]]:
+    edge_ip = probes.require_private_ip(edge["ip"], "edge['ip']")
     edge_port, edge_scheme = int(edge["port"]), edge["scheme"]
-    if edge_scheme not in ("http", "https"):
-        raise ValueError(f"unsupported edge scheme: {edge_scheme!r}")
-    endpoints = {
-        placement: {
-            kind: _require_private_ip(targets[placement][kind], f"targets[{placement!r}][{kind!r}]")
-            for kind in ("pod", "service")
-        }
-        for placement in ("same", "cross")
-    }
-
-    results = health.path(info, targets)
-
-    for placement in ("same", "cross"):
-        for kind in ("pod", "service"):
-            target_ip = endpoints[placement][kind]
-            _run_netperf(target_ip, "TCP_RR", WARMUP_SECONDS, 12866)
-            results[f"netperf_tcp_rr_{placement}_{kind}"] = _record(
-                info,
-                edge,
-                lambda target=target_ip: _run_netperf(target, "TCP_RR", MEASURE_SECONDS, 12866),
-            )
-
-    for placement in ("same", "cross"):
-        target_ip = endpoints[placement]["pod"]
-        # Warmup uses port 12868 so measured port 12867 starts with zero TIME_WAIT sockets.
-        _run_netperf(target_ip, "TCP_CRR", -TCP_CRR_WARMUP, 12868)
-        results[f"netperf_tcp_crr_{placement}_pod"] = _record(
-            info,
-            edge,
-            lambda target=target_ip: _run_netperf(target, "TCP_CRR", -TCP_CRR_OPERATIONS, 12867),
-        )
-
-    for placement in ("same", "cross"):
-        target_ip = endpoints[placement]["pod"]
-        _run_iperf3(target_ip, WARMUP_SECONDS)
-        results[f"iperf3_{placement}_pod"] = _record(
-            info, edge, lambda target=target_ip: _run_iperf3(target, MEASURE_SECONDS)
-        )
-
-    for placement in ("same", "cross"):
-        target_ip = endpoints[placement]["pod"]
-        for test in ("tcp_lat", "tcp_bw"):
-            _run_qperf(target_ip, test, WARMUP_SECONDS)
-            results[f"qperf_{test}_{placement}_pod"] = _record(
-                info,
-                edge,
-                lambda target=target_ip, test_name=test: _run_qperf(
-                    target, test_name, MEASURE_SECONDS
-                ),
-            )
-
-    for placement in ("same", "cross"):
-        for kind in ("pod", "service"):
-            url = f"http://{endpoints[placement][kind]}:8080/"
-            body_bytes = _verify_http_body(url, exact="ok\n")
-            _run_oha(url, body_bytes, duration_s=WARMUP_SECONDS)
-            results[f"http_{placement}_{kind}"] = _record(
-                info,
-                edge,
-                lambda target_url=url, expected_bytes=body_bytes: _run_oha(
-                    target_url, expected_bytes, duration_s=MEASURE_SECONDS
-                ),
-            )
-
     default_port = 443 if edge_scheme == "https" else 80
     ingress_url = (
-        f"{edge_scheme}://{INGRESS_HOST}/"
+        f"{edge_scheme}://{ingress.HOST}/"
         if edge_port == default_port
-        else f"{edge_scheme}://{INGRESS_HOST}:{edge_port}/"
+        else f"{edge_scheme}://{ingress.HOST}:{edge_port}/"
     )
-    tls_args = ["--cacert", ORIGIN_CA] if edge_scheme == "https" else []
+    tls_args = ["--cacert", probes.ORIGIN_CA] if edge_scheme == "https" else []
     ingress_body_bytes = _verify_http_body(
         ingress_url,
-        contains="Deployment: root-example",
-        extra=["--resolve", f"{INGRESS_HOST}:{edge_port}:{edge_ip}", *tls_args],
+        contains=ingress.BODY,
+        extra=["--resolve", f"{ingress.HOST}:{edge_port}:{edge_ip}", *tls_args],
     )
     oha_ingress_args = [
         "--connect-to",
-        f"{INGRESS_HOST}:{edge_port}:{edge_ip}:{edge_port}",
+        f"{ingress.HOST}:{edge_port}:{edge_ip}:{edge_port}",
         *tls_args,
     ]
+
+    results: dict[str, dict[str, int | float]] = {}
 
     _run_oha(
         ingress_url,
@@ -490,36 +408,96 @@ def run(info: dict, edge: dict, targets: dict) -> dict[str, dict[str, int | floa
         ),
     )
 
-    _client(
+    probes.client(
         "handshake",
         edge_scheme,
         edge_ip,
         edge_port,
-        INGRESS_HOST,
-        ORIGIN_CA,
+        ingress.HOST,
+        probes.ORIGIN_CA,
         HANDSHAKE_WARMUP,
     )
     results["ingress_handshake"] = _record_ingress(
         info,
         edge,
-        lambda: _client(
+        lambda: probes.client(
             "handshake",
             edge_scheme,
             edge_ip,
             edge_port,
-            INGRESS_HOST,
-            ORIGIN_CA,
+            ingress.HOST,
+            probes.ORIGIN_CA,
             HANDSHAKE_SAMPLES,
         ),
     )
+
+    return results
+
+
+def run(info: dict, edge: dict, targets: dict) -> dict[str, dict[str, int | float]]:
+    results = health.path(info, targets)
+
+    for placement in ("same", "cross"):
+        for kind in ("pod", "service"):
+            target_ip = targets[placement][kind]
+            _run_netperf(target_ip, "TCP_RR", WARMUP_SECONDS, 12866)
+            results[f"netperf_tcp_rr_{placement}_{kind}"] = _record(
+                info,
+                edge,
+                lambda target=target_ip: _run_netperf(target, "TCP_RR", MEASURE_SECONDS, 12866),
+            )
+
+    for placement in ("same", "cross"):
+        target_ip = targets[placement]["pod"]
+        # Warmup uses port 12868 so measured port 12867 starts with zero TIME_WAIT sockets.
+        _run_netperf(target_ip, "TCP_CRR", -TCP_CRR_WARMUP, 12868)
+        results[f"netperf_tcp_crr_{placement}_pod"] = _record(
+            info,
+            edge,
+            lambda target=target_ip: _run_netperf(target, "TCP_CRR", -TCP_CRR_OPERATIONS, 12867),
+        )
+
+    for placement in ("same", "cross"):
+        target_ip = targets[placement]["pod"]
+        _run_iperf3(target_ip, WARMUP_SECONDS)
+        results[f"iperf3_{placement}_pod"] = _record(
+            info, edge, lambda target=target_ip: _run_iperf3(target, MEASURE_SECONDS)
+        )
+
+    for placement in ("same", "cross"):
+        target_ip = targets[placement]["pod"]
+        for test in ("tcp_lat", "tcp_bw"):
+            _run_qperf(target_ip, test, WARMUP_SECONDS)
+            results[f"qperf_{test}_{placement}_pod"] = _record(
+                info,
+                edge,
+                lambda target=target_ip, test_name=test: _run_qperf(
+                    target, test_name, MEASURE_SECONDS
+                ),
+            )
+
+    for placement in ("same", "cross"):
+        for kind in ("pod", "service"):
+            url = f"http://{targets[placement][kind]}:8080/"
+            body_bytes = _verify_http_body(url, exact="ok\n")
+            _run_oha(url, body_bytes, duration_s=WARMUP_SECONDS)
+            results[f"http_{placement}_{kind}"] = _record(
+                info,
+                edge,
+                lambda target_url=url, expected_bytes=body_bytes: _run_oha(
+                    target_url, expected_bytes, duration_s=MEASURE_SECONDS
+                ),
+            )
+
+    results.update(run_ingress(info, edge))
 
     for clients, threads, warmup_seconds, name in (
         (1, 1, WARMUP_SECONDS, "postgres_pgbench_c1"),
         (96, 4, POOL_WARMUP_SECONDS, "postgres_pgbench_c96"),
     ):
-        _client(
+        probes.client(
             "pgbench",
-            PGDOG_HOST,
+            databases.PGDOG_HOST,
             6432,
             "client",
             "main",
@@ -532,9 +510,9 @@ def run(info: dict, edge: dict, targets: dict) -> dict[str, dict[str, int | floa
         results[name] = _record(
             info,
             edge,
-            lambda client_count=clients, thread_count=threads: _client(
+            lambda client_count=clients, thread_count=threads: probes.client(
                 "pgbench",
-                PGDOG_HOST,
+                databases.PGDOG_HOST,
                 6432,
                 "client",
                 "main",
@@ -559,7 +537,7 @@ def run(info: dict, edge: dict, targets: dict) -> dict[str, dict[str, int | floa
             ),
         )
 
-    clickhouse_url = f"http://{CLICKHOUSE_HOST}:8123/?query=SELECT%201"
+    clickhouse_url = f"http://{databases.CLICKHOUSE_HOST}:8123/?query=SELECT%201"
     clickhouse_body_bytes = _verify_http_body(clickhouse_url, exact="1\n")
     _run_oha(clickhouse_url, clickhouse_body_bytes, duration_s=WARMUP_SECONDS)
     results["clickhouse_http"] = _record(
@@ -568,11 +546,11 @@ def run(info: dict, edge: dict, targets: dict) -> dict[str, dict[str, int | floa
         lambda: _run_oha(clickhouse_url, clickhouse_body_bytes, duration_s=MEASURE_SECONDS),
     )
 
-    _client("clickhouse", CLICKHOUSE_HOST, 9000, 16, WARMUP_SECONDS)
+    probes.client("clickhouse", databases.CLICKHOUSE_HOST, 9000, 16, WARMUP_SECONDS)
     results["clickhouse_native"] = _record(
         info,
         edge,
-        lambda: _client("clickhouse", CLICKHOUSE_HOST, 9000, 16, MEASURE_SECONDS),
+        lambda: probes.client("clickhouse", databases.CLICKHOUSE_HOST, 9000, 16, MEASURE_SECONDS),
     )
 
     return results

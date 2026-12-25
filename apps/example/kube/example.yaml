@@ -132,6 +132,9 @@ metadata:
   namespace: example
   labels:
     app: root
+  annotations:
+    # NOTE: kubectl also owns the old config sidecar, so Argo's server-side apply can't remove it.
+    argocd.argoproj.io/sync-options: Replace=true
 spec:
   replicas: 3
   selector:
@@ -231,6 +234,8 @@ metadata:
   namespace: example
   labels:
     app: slug
+  annotations:
+    argocd.argoproj.io/sync-options: Replace=true
 spec:
   replicas: 3
   selector:

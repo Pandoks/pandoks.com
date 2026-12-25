@@ -7,14 +7,13 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 from pathlib import Path
 
+import databases
+import health
+import ingress
 import probes
 from cluster import require, run
 
 POLICY = Path(__file__).with_name("policy.yaml")
-CURL = (
-    *("--silent", "--connect-timeout", "3", "--max-time", "5", "--write-out"),
-    r"\n%{exitcode} %{http_code} %{time_connect} %{time_total}",
-)
 PROBE = r"""
 cat /proc/net/snmp
 printf '\036'
@@ -22,59 +21,22 @@ curl "$@"
 printf '\036'
 cat /proc/net/snmp
 """
-LOAD = """
-import concurrent.futures, json, pathlib, subprocess, sys, time
-
-stop, limit, interval, *command = sys.argv[1:]
-
-def request():
-    started_ns = time.time_ns()
-    return started_ns, subprocess.run(command, stdout=subprocess.PIPE, text=True).stdout
-
-with concurrent.futures.ThreadPoolExecutor(max_workers=128) as executor:
-    futures = []
-    started = time.monotonic()
-    while len(futures) < int(limit) and not pathlib.Path(stop).exists():
-        futures.append(executor.submit(request))
-        time.sleep(max(0, started + len(futures) * float(interval) - time.monotonic()))
-    print(json.dumps([future.result() for future in futures]))
-"""
 LOAD_LIMIT = 2400
 LOAD_INTERVAL_SECONDS = 0.05
 STEADY_SECONDS = 10
 POLICY_TIMEOUT_SECONDS = 60
 
 
-def parse_response(output):
-    body, _, timing = output.rpartition("\n")
-    exit_code, status, connect_seconds, total_seconds = timing.split()
-
-    return {
-        "body": body,
-        "exit_code": int(exit_code),
-        "status": int(status),
-        "connect_ms": float(connect_seconds) * 1000,
-        "total_ms": float(total_seconds) * 1000,
-    }
-
-
-def icmp_unreachable_count(snmp):
-    names, values = (line.split() for line in snmp.splitlines() if line.startswith("Icmp:"))
-    return int(dict(zip(names, values, strict=True))["InDestUnreachs"])
-
-
 def fetch(*arguments, pod="client"):
     before, output, after = probes.execute(
-        "sh", "-c", PROBE, "probe", *CURL, *arguments, pod=pod
+        "sh", "-c", PROBE, "probe", *probes.CURL, *arguments, pod=pod
     ).split("\036")
 
-    return parse_response(output) | {
-        "icmp_unreachable": icmp_unreachable_count(after) - icmp_unreachable_count(before)
+    return probes.parse_response(output) | {
+        "icmp_unreachable": health.snmp_delta(
+            health.parse_snmp(before), health.parse_snmp(after), "Icmp", "InDestUnreachs"
+        )
     }
-
-
-def succeeded(response, marker):
-    return response["exit_code"] == 0 and response["status"] == 200 and marker in response["body"]
 
 
 def denial(response):
@@ -86,14 +48,14 @@ def denial(response):
 
 
 def ingress_arguments(edge):
-    origin = f"example.pandoks.com:{edge['port']}"
+    origin = f"{ingress.HOST}:{edge['port']}"
     arguments = ("--resolve", f"{origin}:{edge['ip']}", f"{edge['scheme']}://{origin}/")
-    return arguments if edge["scheme"] == "http" else ("--cacert", "/tmp/origin.crt", *arguments)
+    return arguments if edge["scheme"] == "http" else ("--cacert", probes.ORIGIN_CA, *arguments)
 
 
 def check_application(edge):
     response = fetch(*ingress_arguments(edge))
-    require(succeeded(response, "Deployment: root-example"), f"ingress failed: {response}")
+    require(probes.succeeded(response, ingress.BODY), f"ingress failed: {response}")
 
     return {
         "scheme": edge["scheme"],
@@ -104,11 +66,12 @@ def check_application(edge):
 
 
 def check_postgres():
-    connection = "host=pgdog.main.svc.cluster.local port=6432 user=client dbname=main"
+    connection = f"host={databases.PGDOG_HOST} port=6432 user=client dbname=main"
     query = "SELECT 6 * 7, host(inet_client_addr())"
     row = probes.execute("psql", f"{connection} sslmode=disable", "-XAtc", query).strip()
     pooler_rows = [
-        f"42|{endpoint['ip']}" for endpoint in probes.ready_endpoints("main", "pgdog").values()
+        f"42|{endpoint['ip']}"
+        for endpoint in probes.ready_endpoints(databases.NAMESPACE, "pgdog").values()
     ]
     require(len(pooler_rows) == 2, f"expected 2 ready PgDog endpoints: {pooler_rows}")
     require(row in pooler_rows, f"Postgres returned {row}, expected one of {pooler_rows}")
@@ -121,9 +84,7 @@ def check_valkey():
     token = uuid.uuid4().hex
 
     def command(*arguments):
-        return probes.execute(
-            "redis-cli", "-h", "valkey.main.svc.cluster.local", *arguments
-        ).strip()
+        return probes.execute("redis-cli", "-h", databases.VALKEY_HOST, *arguments).strip()
 
     require(command("SET", key, token) == "OK", "Valkey rejected SET")
     require(command("GET", key) == token, "Valkey returned wrong data")
@@ -133,7 +94,7 @@ def check_valkey():
 
 
 def check_clickhouse():
-    host = "clickhouse.main.svc.cluster.local"
+    host = databases.CLICKHOUSE_HOST
     query = "SELECT 6 * 7"
     http = ("curl", "-sS", "--fail-with-body", "--max-time", "30", "--data-binary", query)
     native = ("clickhouse", "client", "--host", host, "--port", "9000", "--query", query)
@@ -147,7 +108,7 @@ def check_clickhouse():
 
 
 def policy_target():
-    pod = json.loads(run("kubectl", "get", "pod", "cross", "-n", "bench", "-o", "json"))
+    pod = json.loads(run("kubectl", "get", "pod", "cross", "-n", probes.NAMESPACE, "-o", "json"))
 
     return {
         "uid": pod["metadata"]["uid"],
@@ -161,7 +122,10 @@ def policy_engine(info, target_ip):
 
     if info["engine"] != "cilium":
         rules = run("docker", "exec", node, "iptables-save", "--table", "filter")
-        require("policy name network-verify namespace bench" in rules, "kube-router has no rule")
+        require(
+            f"policy name network-verify namespace {probes.NAMESPACE}" in rules,
+            "kube-router has no rule",
+        )
         return "kube-router"
 
     kubectl = ("kubectl", "-n", "kube-system")
@@ -192,7 +156,7 @@ def check_network_policy(info, targets):
     require(marker.strip(), "target returned an empty body")
 
     for pod, response in before.items():
-        require(succeeded(response, marker), f"{pod} cannot reach the target: {response}")
+        require(probes.succeeded(response, marker), f"{pod} cannot reach the target: {response}")
 
     def wait_for_denied_pod(reachable):
         started = time.monotonic()
@@ -201,7 +165,7 @@ def check_network_policy(info, targets):
             elapsed_ms = (time.monotonic() - started) * 1000
             response = fetch(url, pod="denied")
 
-            if succeeded(response, marker) == reachable:
+            if probes.succeeded(response, marker) == reachable:
                 return elapsed_ms, response
             if not reachable:
                 time.sleep(0.2)
@@ -210,7 +174,7 @@ def check_network_policy(info, targets):
 
     def require_client():
         response = fetch(url)
-        require(succeeded(response, marker), f"allowed client failed: {response}")
+        require(probes.succeeded(response, marker), f"allowed client failed: {response}")
         return response["connect_ms"]
 
     run("kubectl", "apply", "-f", str(POLICY))
@@ -254,13 +218,13 @@ def received_requests(pod, user_agent):
     return logs.count(user_agent)
 
 
-def parse_load(output):
+def parse_load(output, marker=ingress.BODY):
     requests = []
 
     for started_ns, response in json.loads(output):
-        request = parse_response(response)
+        request = probes.parse_response(response)
         request["started_ms"] = started_ns / 1e6
-        request["succeeded"] = succeeded(request, "Deployment: root-example")
+        request["succeeded"] = probes.succeeded(request, marker)
         requests.append(request)
 
     return sorted(requests, key=lambda request: request["started_ms"])
@@ -331,9 +295,15 @@ def failover(info, edge):
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         load = executor.submit(
-            probes.execute,
-            *("python3", "-c", LOAD, stop, str(LOAD_LIMIT), str(LOAD_INTERVAL_SECONDS)),
-            *("curl", *CURL, "--user-agent", user_agent, *ingress_arguments(edge)),
+            probes.load,
+            stop,
+            LOAD_LIMIT,
+            LOAD_INTERVAL_SECONDS,
+            "curl",
+            *probes.CURL,
+            "--user-agent",
+            user_agent,
+            *ingress_arguments(edge),
         )
         try:
             time.sleep(STEADY_SECONDS)
@@ -381,7 +351,6 @@ def failover(info, edge):
 
     return {
         "deleted": victim | {"requests_before_deletion": victim_requests},
-        # The original example's config sidecar raced nginx, so a restart may not be a network fault
         "replacement": replacement
         | {"requests": replacement_requests, "nginx_restarts": int(replacement_restarts)},
         "endpoint_removed_ms": removed_ms - deleted_ms,

@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import string
 import subprocess
@@ -6,7 +7,42 @@ from pathlib import Path
 from cluster import TOOLS_IMAGE, require, run
 
 NAMESPACE = "bench"
+ORIGIN_CA = "/tmp/origin.crt"
 MANIFEST = Path(__file__).with_name("probes.yaml")
+CLIENT_SCRIPT = Path(__file__).with_name("client.py").read_text(encoding="utf-8")
+CURL = (
+    "--silent",
+    "--connect-timeout",
+    "3",
+    "--max-time",
+    "5",
+    "--write-out",
+    r"\n%{exitcode} %{http_code} %{time_connect} %{time_total}",
+)
+
+
+def require_private_ip(address, label):
+    parsed = ipaddress.ip_address(address)
+    if not parsed.is_private or parsed.is_loopback or parsed.is_unspecified or parsed.is_link_local:
+        raise ValueError(f"{label} must be a private lab IP, got {address!r}")
+    return str(parsed)
+
+
+def parse_response(output):
+    body, _, timing = output.rpartition("\n")
+    exit_code, status, connect_seconds, total_seconds = timing.split()
+
+    return {
+        "body": body,
+        "exit_code": int(exit_code),
+        "status": int(status),
+        "connect_ms": float(connect_seconds) * 1000,
+        "total_ms": float(total_seconds) * 1000,
+    }
+
+
+def succeeded(response, marker):
+    return response["exit_code"] == 0 and response["status"] == 200 and marker in response["body"]
 
 
 def execute(*command, pod="client"):
@@ -17,6 +53,33 @@ def execute(*command, pod="client"):
         text=True,
         check=True,
     ).stdout
+
+
+def client(command, *arguments, pod="client"):
+    return json.loads(
+        execute(
+            "python3",
+            "-c",
+            CLIENT_SCRIPT,
+            command,
+            *(str(argument) for argument in arguments),
+            pod=pod,
+        )
+    )
+
+
+def load(stop, limit, interval, *command, pod="client"):
+    return execute(
+        "python3",
+        "-c",
+        CLIENT_SCRIPT,
+        "load",
+        str(stop),
+        str(limit),
+        str(interval),
+        *(str(argument) for argument in command),
+        pod=pod,
+    )
 
 
 def ready_endpoints(namespace, service):
@@ -36,10 +99,11 @@ def ready_endpoints(namespace, service):
 
 
 def deploy(info, edge, directory):
+    edge_ip = require_private_ip(edge["ip"], "edge['ip']")
     manifest = string.Template(MANIFEST.read_text()).substitute(
         worker0=info["worker0"],
         worker1=info["worker1"],
-        edge_ip=edge["ip"],
+        edge_ip=edge_ip,
         tools_image=TOOLS_IMAGE,
     )
 
@@ -62,10 +126,13 @@ def deploy(info, edge, directory):
 
     targets = {}
     for name in ("same", "cross"):
-        address = statuses[name]["podIP"]
+        address = require_private_ip(statuses[name]["podIP"], f"targets[{name!r}]['pod']")
         endpoints = [endpoint["ip"] for endpoint in ready_endpoints(NAMESPACE, name).values()]
         require(endpoints == [address], f"service {name} targets {endpoints}, expected {address}")
         service = run("kubectl", "get", "service", name, "-n", NAMESPACE, "-o", "json")
-        targets[name] = {"pod": address, "service": json.loads(service)["spec"]["clusterIP"]}
+        cluster_ip = require_private_ip(
+            json.loads(service)["spec"]["clusterIP"], f"targets[{name!r}]['service']"
+        )
+        targets[name] = {"pod": address, "service": cluster_ip}
 
     return targets

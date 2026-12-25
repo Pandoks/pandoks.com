@@ -4,9 +4,13 @@ import secrets
 import string
 from pathlib import Path
 
+import probes
 from cluster import require, run
 
 NAMESPACE = "main"
+PGDOG_HOST = f"pgdog.{NAMESPACE}.svc.cluster.local"
+VALKEY_HOST = f"valkey.{NAMESPACE}.svc.cluster.local"
+CLICKHOUSE_HOST = f"clickhouse.{NAMESPACE}.svc.cluster.local"
 POOLER_SETTINGS = (
     "default_pool_size",
     "workers",
@@ -53,7 +57,7 @@ pool_size = {pool_size}
 
     for namespace, name, data in (
         (NAMESPACE, "postgres", postgres),
-        ("bench", "bench-postgres", {"PGPASSWORD": client_password}),
+        (probes.NAMESPACE, "bench-postgres", {"PGPASSWORD": client_password}),
     ):
         secret = {
             "apiVersion": "v1",

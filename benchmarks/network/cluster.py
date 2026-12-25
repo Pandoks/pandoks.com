@@ -1,4 +1,5 @@
 import contextlib
+import functools
 import json
 import os
 import pathlib
@@ -6,9 +7,14 @@ import re
 import secrets
 import shutil
 import subprocess
+import urllib.parse
 import urllib.request
 
 CONFIGURATION = pathlib.Path(__file__).parent
+WORKLOADS = (
+    CONFIGURATION / "databases.yaml",
+    CONFIGURATION.parents[1] / "apps/example/kube/example.yaml",
+)
 TOOLS_IMAGE = "pandoks-netbench-tools:local"
 NODE_MTU = 1450
 POD_CGROUPS = "/var/run/cilium/cgroupv2/kubepods"
@@ -42,6 +48,7 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+@functools.cache
 def system_images():
     version, revision = re.findall(
         r"image: rancher/k3s:(v[\d.]+)-(k3s\d+)@", (CONFIGURATION / "k3d.yaml").read_text()
@@ -54,6 +61,10 @@ def system_images():
     return [image for image in images if not re.search("traefik|klipper-lb", image)]
 
 
+def pinned_images(manifest):
+    return sorted(set(re.findall(r'image: "?(\S+@sha256:\w+)', manifest)))
+
+
 def render_cilium(directory):
     chart = directory / "cilium"
     chart.mkdir()
@@ -62,14 +73,24 @@ def render_cilium(directory):
     return run("kustomize", "build", "--enable-helm", str(chart))
 
 
-def save_images(images, archives):
-    # NOTE: K3s starts pods while it imports the last archive, so keep the small pause image last.
-    for index, image in enumerate(images):
-        inspection = ("docker", "image", "inspect", image)
-        if subprocess.run(inspection, check=False, capture_output=True).returncode:
-            run("docker", "pull", "--quiet", image)
+def save_image(image, archives):
+    archive = archives / (re.sub(r"\W", "-", image) + ".tar")
+    if archive.exists():
+        return archive
 
-        run("docker", "save", "--output", str(archives / f"{index:02}.tar"), image)
+    inspection = ("docker", "image", "inspect", image)
+    if subprocess.run(inspection, check=False, capture_output=True).returncode:
+        run("docker", "pull", "--quiet", image)
+
+    name, _, digest = image.partition("@")
+    if digest:
+        # NOTE: Docker saves an image without its name when given a digest, and K3s needs the name.
+        name += "-netbench"
+        run("docker", "tag", image, name)
+
+    run("docker", "save", "--output", str(archive), name)
+
+    return archive
 
 
 def kernel_settings():
@@ -77,6 +98,20 @@ def kernel_settings():
         name: pathlib.Path("/proc/sys/kernel", name).read_text().strip()
         for name in ("timer_migration", "unprivileged_bpf_disabled")
     }
+
+
+def require_private_cluster(name):
+    context, server = run(
+        "kubectl",
+        "config",
+        "view",
+        "--minify",
+        "--output=jsonpath={.current-context} {.clusters[0].cluster.server}",
+    ).split()
+    require(context == f"k3d-{name}", f"kubectl points at another cluster: {context}")
+    require(
+        urllib.parse.urlsplit(server).hostname == "127.0.0.1", f"not a loopback cluster: {server}"
+    )
 
 
 def install_cilium(manifest, nodes):
@@ -208,7 +243,7 @@ def network_evidence(variant, nodes, image):
 
 
 @contextlib.contextmanager
-def create(variant, directory):
+def create(variant, directory, archives=None):
     _, server_arguments = NETWORKS[variant]
     name = f"netbench-{secrets.token_hex(4)}"
     nodes = [f"k3d-{name}-{role}" for role in ("server-0", "agent-0", "agent-1")]
@@ -219,17 +254,19 @@ def create(variant, directory):
     os.environ["KUBECONFIG"] = str(kubeconfig)
     os.environ["KUBECACHEDIR"] = str(directory / "cache")
 
-    images = system_images()
+    images = [image for path in WORKLOADS for image in pinned_images(path.read_text())]
     if variant == "cilium":
         manifest = render_cilium(directory)
-        images = sorted(set(re.findall(r'image: "?(\S+)@sha256', manifest))) + images
+        images += pinned_images(manifest)
+
+    # TODO: `k3d image import` can load a cut-off image: https://github.com/k3d-io/k3d/issues/1756
+    # NOTE: K3s starts pods while it imports the last archive, so keep the small pause image last.
+    saved_images = [
+        save_image(image, archives or directory)
+        for image in (TOOLS_IMAGE, *images, *system_images())
+    ]
 
     with contextlib.ExitStack() as cleanup:
-        archives = directory / "images"
-        archives.mkdir()
-        cleanup.callback(shutil.rmtree, archives)
-        save_images([TOOLS_IMAGE, *images], archives)
-
         run("docker", "network", "create", f"--opt=com.docker.network.driver.mtu={NODE_MTU}", name)
         cleanup.callback(run, "docker", "network", "rm", name)
 
@@ -243,13 +280,17 @@ def create(variant, directory):
             name,
             f"--config={CONFIGURATION / 'k3d.yaml'}",
             f"--network={name}",
-            f"--volume={archives}:/var/lib/rancher/k3s/agent/images@all",
+            *(
+                f"--volume={archive}:/var/lib/rancher/k3s/agent/images/{index:02}.tar@all"
+                for index, archive in enumerate(saved_images)
+            ),
             *(f"--k3s-arg={argument}@server:0" for argument in server_arguments),
             env={**os.environ, "TMPDIR": str(directory)},
         )
 
         kubeconfig.touch(mode=0o600)
         kubeconfig.write_text(run("k3d", "kubeconfig", "get", name))
+        require_private_cluster(name)
 
         if variant == "cilium":
             install_cilium(manifest, nodes)
@@ -276,7 +317,7 @@ def create(variant, directory):
             )
             for node in nodes
         ]
-        busybox = next(image for image in images if "busybox" in image)
+        busybox = next(image for image in system_images() if "busybox" in image)
         evidence = network_evidence(variant, nodes, busybox)
         require(
             kernel_settings() == host_settings, "the cluster changed kernel settings on the host"

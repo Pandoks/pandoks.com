@@ -3,13 +3,12 @@ import json
 import os
 import re
 import subprocess
-import textwrap
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from cluster import require, run
-from probes import TOOLS_IMAGE
+import probes
+from cluster import TOOLS_IMAGE, require, run
 
 HOST = "example.pandoks.com"
 BODY = "Deployment: root-example"
@@ -59,52 +58,52 @@ def create_certificate(directory):
     return certificate
 
 
-def deploy_example(directory):
+def render_example(directory, example=EXAMPLE):
     overlay = directory / "example"
-    overlay.mkdir()
+    overlay.mkdir(exist_ok=True)
     (overlay / "kustomization.yaml").write_text(
         json.dumps(
             {
-                "resources": [os.path.relpath(EXAMPLE, overlay)],
+                "resources": [os.path.relpath(example, overlay)],
                 "patches": [{"path": os.path.relpath(MANIFESTS / "ingress-example.yaml", overlay)}],
             }
         )
     )
-    manifest = run("kustomize", "build", str(overlay), "--load-restrictor", "LoadRestrictionsNone")
-    run("kubectl", "apply", "-f", "-", input=manifest)
+
+    return run("kustomize", "build", str(overlay), "--load-restrictor", "LoadRestrictionsNone")
 
 
-def install_chart(directory, **config):
-    manifest = CHART.read_text()
-    repo, version = (
-        re.findall(rf"^  {key}: (\S+)$", manifest, re.MULTILINE)[0] for key in ("repo", "version")
-    )
-    values = directory / "haproxy-ingress.yaml"
-    values.write_text(textwrap.dedent(manifest.split("valuesContent: |-\n")[1]))
+def deploy_example(directory, example=EXAMPLE):
+    run("kubectl", "apply", "-f", "-", input=render_example(directory, example))
 
+
+def override_chart(**config):
+    controller = {
+        "serviceMonitor": {"enabled": False},
+        "config": {key.replace("_", "-"): value for key, value in config.items()},
+    }
+    override = {
+        "apiVersion": "helm.cattle.io/v1",
+        "kind": "HelmChartConfig",
+        "metadata": {"name": "haproxy-ingress", "namespace": "kube-system"},
+        "spec": {"values": {"controller": controller}},
+    }
+    run("kubectl", "apply", "-f", "-", input=json.dumps(override))
+
+
+def wait_for_release(revision):
+    # NOTE: K3s replaces its finished install Job late, so only Helm's record shows this revision
     run(
-        *("helm", "upgrade", "--install", "haproxy-ingress", "haproxy-ingress"),
-        *("--repo", repo, "--version", version, "--namespace", "ingress-controller"),
-        *("--create-namespace", "--values", str(values)),
-        *("--set", "controller.serviceMonitor.enabled=false"),
-        *(
-            argument
-            for key, value in config.items()
-            for argument in ("--set-string", f"controller.config.{key.replace('_', '-')}={value}")
-        ),
-        env={
-            **os.environ,
-            **{
-                f"HELM_{kind}_HOME": str(directory / "helm") for kind in ("CACHE", "CONFIG", "DATA")
-            },
-        },
+        *("kubectl", "wait", f"secret/sh.helm.release.v1.haproxy-ingress.v{revision}"),
+        *("--namespace=ingress-controller", "--timeout=5m", "--for=create"),
+        "--for=jsonpath={.metadata.labels.status}=deployed",
     )
 
 
 def curl(scheme, address, port, *options):
     return (
-        *("curl", "--silent", "--max-time", "5", "--cacert", "/origin.crt"),
-        *("--connect-to", f"::{address}:{port}", "--write-out", "\n%{http_code}"),
+        *("curl", *probes.CURL, "--cacert", "/origin.crt"),
+        *("--connect-to", f"::{address}:{port}"),
         *options,
         f"{scheme}://{HOST}/",
     )
@@ -114,12 +113,12 @@ def request(relay, *arguments):
     result = subprocess.run(
         ("docker", "exec", relay, *curl(*arguments)), check=False, stdout=subprocess.PIPE, text=True
     )
-    body, status = result.stdout.rsplit("\n", 1)
+    response = probes.parse_response(result.stdout)
 
     return {
-        "curl_exit": result.returncode,
-        "status": int(status),
-        "served": result.returncode == 0 and status == "200" and BODY in body,
+        "curl_exit": response["exit_code"],
+        "status": response["status"],
+        "served": probes.succeeded(response, BODY),
     }
 
 
@@ -246,15 +245,18 @@ def verify_routing(relay, variant, scheme, port):
 
 
 @contextmanager
-def deploy(variant, info, directory):
+def deploy(variant, info, directory, example=EXAMPLE):
     scheme, port, node_port = ("http", 80, 30080) if variant == "http" else ("https", 443, 30443)
     workers = {name: info[f"{name}_ip"] for name in ("worker0", "worker1")}
     relay = f"{info['name']}-relay"
 
     run("kubectl", "create", "namespace", "example")
     certificate = create_certificate(directory)
-    install_chart(directory)
-    deploy_example(directory)
+    # NOTE: Applied before the chart, whose ServiceMonitor needs a CRD the lab doesn't install
+    override_chart()
+    run("kubectl", "apply", "-f", str(CHART))
+    wait_for_release(1)
+    deploy_example(directory, example)
     for namespace, workload in (
         ("ingress-controller", "daemonset/haproxy-ingress"),
         ("example", "deployment/root-example"),
@@ -300,7 +302,8 @@ def deploy(variant, info, directory):
             config["ssl_redirect"] = "false"
         if variant == "reuse":
             config["config_defaults"] = "http-reuse always"
-        install_chart(directory, **config)
+        override_chart(**config)
+        wait_for_release(2)
 
         wait_until(
             "both workers to accept PROXY",

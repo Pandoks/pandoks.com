@@ -6,9 +6,14 @@ import statistics
 import sys
 from pathlib import Path
 
+import run
+
 BASELINE = "baseline"
-VARIANTS = ("baseline", "cilium", "host-gw", "http", "reuse", "pool")
-TRIALS = (1, 2, 3, 4, 5, 6)
+TRIALS = tuple(run.SCHEDULE)
+EXPECTED_CELLS = frozenset(
+    (variant, trial) for trial, variants in run.SCHEDULE.items() for variant in variants
+)
+HTTP_CELLS = frozenset(cell for cell in EXPECTED_CELLS if cell[0] == "http")
 REQUIRED_KEYS = (
     "variant",
     "trial",
@@ -65,7 +70,7 @@ def reject_duplicate_keys(pairs):
 
 
 def require_number(value, label):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if type(value) not in (int, float) or not math.isfinite(value):
         raise ValueError(f"{label} must be a finite number, got {value!r}")
     return float(value)
 
@@ -80,7 +85,9 @@ def extract_failover(failover, label):
     except (KeyError, TypeError) as error:
         raise ValueError(f"{label}: missing failover evidence: {error}") from error
 
-    metrics = {k: require_number(value, f"{label}: failover.{k}") for k, value in values.items()}
+    metrics = {
+        key: require_number(value, f"{label}: failover.{key}") for key, value in values.items()
+    }
     phase_errors = metrics["before_errors"] + metrics["during_errors"] + metrics["after_errors"]
     if (
         metrics["errors"] < 0
@@ -119,13 +126,13 @@ def load_series(path):
         if not isinstance(record, dict) or any(key not in record for key in REQUIRED_KEYS):
             raise ValueError(f"{label}: missing required keys")
         variant, trial = record["variant"], record["trial"]
-        if variant not in VARIANTS or type(trial) is not int or trial not in TRIALS:
+        cell = (variant, trial)
+        if not isinstance(variant, str) or type(trial) is not int or cell not in EXPECTED_CELLS:
             raise ValueError(f"{label}: invalid variant/trial ({variant!r}, {trial!r})")
         cluster = record["cluster"]
         cluster_name = cluster.get("name") if isinstance(cluster, dict) else None
         if not isinstance(cluster_name, str) or not cluster_name.strip():
             raise ValueError(f"{label}: missing cluster.name")
-        cell = (variant, trial)
         if cell in seen_cells or cluster_name in seen_clusters:
             raise ValueError(f"{label}: duplicate run {cell} or cluster {cluster_name!r}")
         seen_cells.add(cell)
@@ -140,12 +147,12 @@ def load_series(path):
         if not isinstance(measurements, dict) or not measurements:
             raise ValueError(f"{label}: measurements must be a non-empty object")
         for workload, metrics in measurements.items():
-            if not isinstance(workload, str) or not workload.strip() or workload == "failover":
+            if not workload.strip() or workload == "failover":
                 raise ValueError(f"{label}: invalid workload {workload!r}")
             if not isinstance(metrics, dict) or not metrics:
                 raise ValueError(f"{label}: invalid metrics object for {workload!r}")
             for metric, value in metrics.items():
-                if not isinstance(metric, str) or not metric.strip():
+                if not metric.strip():
                     raise ValueError(f"{label}: invalid metric name in {workload!r}")
                 series.setdefault((workload, metric), {})[cell] = require_number(
                     value, f"{label}: {workload}.{metric}"
@@ -153,13 +160,11 @@ def load_series(path):
         for metric, value in extract_failover(record["failover"], label).items():
             series.setdefault(("failover", metric), {})[cell] = value
 
-    all_cells = {(variant, trial) for variant in VARIANTS for trial in TRIALS}
-    if missing_runs := sorted(all_cells - seen_cells):
+    if missing_runs := sorted(EXPECTED_CELLS - seen_cells):
         raise ValueError(f"missing {len(missing_runs)} runs: {missing_runs}")
-    http_cells = {("http", trial) for trial in TRIALS}
     for key, values in sorted(series.items()):
-        missing = all_cells - set(values)
-        if missing and not (key in HTTP_OMITTED_METRICS and missing == http_cells):
+        missing = EXPECTED_CELLS - set(values)
+        if missing and not (key in HTTP_OMITTED_METRICS and missing == HTTP_CELLS):
             raise ValueError(
                 f"incomplete coverage for {key[0]}.{key[1]}: missing {sorted(missing)}"
             )
@@ -180,14 +185,14 @@ def summarize(series):
         by_cell = series[(workload, metric)]
         baseline = [by_cell[(BASELINE, trial)] for trial in TRIALS]
         baseline_mean = statistics.mean(baseline)
-        for variant in VARIANTS:
+        for variant in run.VARIANTS:
             if (variant, TRIALS[0]) not in by_cell:
                 continue
             values = [by_cell[(variant, trial)] for trial in TRIALS]
             mean = statistics.mean(values)
             diff = mean - baseline_mean
             pct = None if baseline_mean == 0 else (diff / baseline_mean) * 100
-            deltas = [v - b for v, b in zip(values, baseline, strict=True)]
+            deltas = [value - base for value, base in zip(values, baseline, strict=True)]
             rows.append(
                 (
                     workload,

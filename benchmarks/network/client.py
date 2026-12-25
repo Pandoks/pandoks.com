@@ -4,12 +4,19 @@ import re
 import socket
 import ssl
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+
+IP_MTU_DISCOVER = 10
+IP_PMTUDISC_DO = 2
+IP_RECVERR = 11
+IP_MTU = 14
 
 
 def summarize_us(values_us, prefix=""):
@@ -24,8 +31,6 @@ def summarize_us(values_us, prefix=""):
 
 
 def cmd_handshake(scheme, address, port_text, host, ca_path, samples_text):
-    if scheme not in ("http", "https"):
-        raise ValueError(f"invalid scheme: {scheme}")
     port, samples = int(port_text), int(samples_text)
     ssl_context = None
     if scheme == "https":
@@ -236,10 +241,80 @@ def cmd_clickhouse(host, port_text, concurrency_text, duration_seconds):
     return parse_clickhouse_output(process.stdout)
 
 
-COMMANDS: dict[str, Callable[..., dict[str, int | float]]] = {
+def cmd_tcp_mss(address):
+    with socket.create_connection((address, 8080), timeout=5) as connection:
+        maxseg = connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG)
+        ip_mtu = connection.getsockopt(socket.IPPROTO_IP, IP_MTU)
+    timestamps = int(Path("/proc/sys/net/ipv4/tcp_timestamps").read_text(encoding="utf-8"))
+    return {
+        "maxseg": maxseg,
+        "ip_mtu": ip_mtu,
+        "ts_bytes": 12 if timestamps else 0,
+    }
+
+
+def cmd_df_mtu(address, *sizes):
+    # Unprivileged ping prints no MTU, so read the one the kernel attaches to EMSGSIZE.
+    def reported_mtu(size):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP) as icmp_socket:
+            icmp_socket.setsockopt(socket.IPPROTO_IP, IP_MTU_DISCOVER, IP_PMTUDISC_DO)
+            icmp_socket.setsockopt(socket.IPPROTO_IP, IP_RECVERR, 1)
+            icmp_socket.connect((address, 0))
+            try:
+                icmp_socket.send(b"\x08" + bytes(7 + size))
+            except OSError:
+                control = icmp_socket.recvmsg(1, 512, socket.MSG_ERRQUEUE)[1]
+                return int(struct.unpack_from("I", control[0][2], 8)[0])
+            return 0
+
+    return {size: reported_mtu(int(size)) for size in sizes}
+
+
+def cmd_ping(destination, mode, count, timeout, *sizes):
+    snmp_path = Path("/proc/net/snmp")
+    before = snmp_path.read_text(encoding="utf-8")
+    command = ["ping", "-4", "-n", "-c", count, "-i", "0.1", "-W", timeout, "-M", mode, "-s"]
+    outputs = {
+        size: subprocess.run(
+            [*command, size, destination],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        ).stdout
+        for size in sizes
+    }
+    after = snmp_path.read_text(encoding="utf-8")
+    return {"before": before, "after": after, "out": outputs}
+
+
+def cmd_load(stop, limit_text, interval_text, *command):
+    stop_path = Path(stop)
+    limit, interval = int(limit_text), float(interval_text)
+
+    def request():
+        started_ns = time.time_ns()
+        return started_ns, subprocess.run(
+            command, check=False, stdout=subprocess.PIPE, text=True
+        ).stdout
+
+    with ThreadPoolExecutor(max_workers=128) as executor:
+        futures: list[Future[tuple[int, str]]] = []
+        started = time.monotonic()
+        while len(futures) < limit and not stop_path.exists():
+            futures.append(executor.submit(request))
+            time.sleep(max(0.0, started + len(futures) * interval - time.monotonic()))
+        return [future.result() for future in futures]
+
+
+COMMANDS: dict[str, Callable[..., object]] = {
     "handshake": cmd_handshake,
     "pgbench": cmd_pgbench,
     "clickhouse": cmd_clickhouse,
+    "tcp_mss": cmd_tcp_mss,
+    "df_mtu": cmd_df_mtu,
+    "ping": cmd_ping,
+    "load": cmd_load,
 }
 
 if __name__ == "__main__":

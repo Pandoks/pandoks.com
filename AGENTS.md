@@ -3,8 +3,9 @@
 Personal monorepo. Pulumi (`Pulumi.yaml`, `infra/`) manages all infrastructure: AWS and Cloudflare
 for what needs high availability, rented machines (Hetzner in `infra/vps/`, moving to OVH) for raw
 compute; the cluster is K3s with Kustomize and ArgoCD. `templates/` holds starters that are never
-deployed; `apps/example` is an example app whose `kube/` is in every overlay, prod included. Apps
-import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it, use `#lib`.
+deployed; `apps/example` is an example app whose `kube/` is in every overlay, prod included.
+`benchmarks/` holds Python benchmarks run by hand on throwaway clusters. Apps import
+`packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it, use `#lib`.
 
 ## Principles
 
@@ -100,6 +101,7 @@ checkout.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
+- Python (`benchmarks/`): the commands under "Check the code" in `benchmarks/network/README.md`.
 - Tests: `pnpm --filter "...<package>" test:unit` for `web`, `svelte`, `desktop`, and `mobile`;
   `pnpm --filter <package> test` for `prettier` and `valkey`;
   `go tool ginkgo -p ./packages/<pkg>/e2e` for a package's e2e suite on local k3d

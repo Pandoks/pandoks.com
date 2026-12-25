@@ -208,13 +208,9 @@
       "versioning": "loose"
     },
     {
-      "description": "Docker versioning reads the `-k3s1` build as a fixed suffix, so it would never offer `-k3s2`.",
-      "matchPackageNames": ["rancher/k3s"],
-      "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-k3s(?<build>\\d+)$"
-    },
-    {
-      "description": "Kubernetes can't skip minors, so each k3s minor is its own PR.",
+      "description": "Offer K3s rebuilds (`k3s1` to `k3s2`) as updates, and give each minor its own PR because Kubernetes can't skip minors.",
       "matchPackageNames": ["k3s-io/k3s", "rancher/k3s"],
+      "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)[-+]k3s(?<build>\\d+)$",
       "groupName": "k3s",
       "separateMultipleMinor": true
     },

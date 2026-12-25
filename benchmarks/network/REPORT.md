@@ -1,38 +1,55 @@
 # Network Benchmark Results
 
-**Keep the current network setup, and change how the example app starts and stops.** Cilium and
-Flannel `host-gw` moved traffic between nodes much faster in this lab, but both used direct node
-routes that need every node on one layer 2 network.
-[Hetzner private networks are layer 3](https://docs.hetzner.com/networking/networks/faq/). HAProxy
-connection reuse and a larger PgDog pool gave no dependable gain. Plain HTTP to the origin was
-faster and stays ruled out, because it removes both the encryption and the certificate check between
-Cloudflare and the servers.
+**Keep K3s on Flannel VXLAN with HTTPS to the origin, and run the example app with an init container
+and a 5-second `preStop` drain.** Two studies on 24 December 2026 compared six setups on throwaway
+clusters.
 
-The app change brought a deleted pod's replacement into service in 7.4 seconds on average, down from
-35.9, and ended the nginx restarts at startup. No request failed during those deletions with either
-version. Whether the change affects speed under steady load is
-[not settled](#speed-under-steady-load).
+- **Networking.** Cilium and Flannel `host-gw` moved traffic between nodes faster. As measured, both
+  need every node on one layer 2 network, and
+  [Hetzner private networks are layer 3](https://docs.hetzner.com/networking/networks/faq/). In a
+  [routed lab](#nodes-behind-a-gateway), both lost cross-node traffic until the gateway had a route
+  to each node's pods.
+- **HAProxy and PgDog.** Backend connection reuse and a larger PgDog pool gave no dependable gain.
+- **HTTP to the origin.** It was faster and stays ruled out, because it removes both the encryption
+  and the certificate check between Cloudflare and the servers.
+- **Example app.** After a pod was deleted, three pods were ready again in 7.4 seconds on average,
+  down from 35.9, and nginx stopped restarting at startup. No request failed during those deletions
+  with either version. The effect on speed under steady load is
+  [not settled](#speed-under-steady-load).
+- **Open mismatch.** The repository's load balancer sends PROXY protocol and its HAProxy Ingress
+  does not accept it. HTTPS requests through that pair fail until both sides match.
 
-The gain was smaller on the longer path through the ingress. With Cilium, a small cross-node round
-trip fell from a median of 62.7 to 39.0 µs in the first study, and the rate rose from 14,244 to
-21,936 per second (+54.0%). Keep-alive requests through the ingress rose from 10,887 to 11,695 per
-second (+7.4%), and their p99 did not improve.
+With Cilium, a small cross-node round trip fell from a median of 62.7 to 39.0 µs in the first study,
+and the rate rose from 14,244 to 21,936 per second (+54.0%). The gain was smaller on the longer path
+through the ingress. Keep-alive requests rose from 10,887 to 11,695 per second (+7.4%), and their
+p99 did not improve.
 
 ## What was run
 
-Everything ran on throwaway three-node K3s clusters on one Linux host. The five data sets answer
-different questions, and their measurements are never combined.
+All five data sets ran on 24 December 2026 on three-node K3s clusters on one Linux host. Each one
+answers its own question, and their measurements are never combined.
 
-| Data set              | Clusters | Example app                               | Question                                                           |
-| --------------------- | -------: | ----------------------------------------- | ------------------------------------------------------------------ |
-| First study           |       36 | Original, from commit `c01054b8`          | How do six network setups compare?                                 |
-| Second study          |       36 | Changed                                   | Do the network results repeat, and how fast is recovery?           |
-| Fresh pairs           |       12 | Both, `baseline` only                     | Does the app change matter when the two versions run back to back? |
-| Same-cluster switches |        6 | Both, `baseline` only                     | Does it matter when only the app changes inside a running cluster? |
-| Rolling updates       |        2 | Original, changed and init container only | Do requests survive updates and deletions?                         |
+This report uses two names for the example app.
+
+- The **original app** is the
+  [manifest at `c01054b8`](https://github.com/Pandoks/pandoks.com/blob/c01054b81fed911bca126e48b1eed9bdb29cde65/apps/example/kube/example.yaml).
+- The **updated app** adds an init container and a 5-second drain, as in the
+  [manifest at `85e58bcc`](https://github.com/Pandoks/pandoks.com/blob/85e58bcc98830fa1f2b0205fa5cc48f755a30e2a/apps/example/kube/example.yaml).
+  Tables call it "init + 5 s drain", and the data files call it `initialized` or `candidate`.
+
+| Data set              | Clusters | Example app                                         | Question                                                                  |
+| --------------------- | -------: | --------------------------------------------------- | ------------------------------------------------------------------------- |
+| First study           |       36 | Original                                            | How do six network setups compare?                                        |
+| Second study          |       36 | Init + 5 s drain                                    | Do the network results repeat, and how fast is recovery?                  |
+| Fresh pairs           |       12 | Both, `baseline` only                               | Do the two app configurations differ when run back to back?               |
+| Same-cluster switches |        6 | Both, `baseline` only                               | Do the two app configurations differ when switched inside a live cluster? |
+| Rolling updates       |        2 | Original, init + 5 s drain, and init container only | Do requests survive updates and deletions?                                |
 
 Each study ran every setup once in each of six rounds. All 72 clusters in the two studies and all 12
 in the pairs passed every functional check with no client errors under load.
+
+Later [supplemental checks](#supplemental-checks) compared the labs with the repository's
+deployment. They are pass or fail checks and add nothing to the scored results.
 
 ## Decisions
 
@@ -47,21 +64,122 @@ decisions.
 | `reuse`   | Backend connections for 5,000 requests fell from 5,000 to about 2                   | New-connection rate +0.8% with mean p99 +31.3%, and requests must be safe to retry             | Keep HAProxy's default, `safe`                                                       |
 | `pool`    | Postgres with 96 clients -3.5%, split three rounds each way                         | One user can hold 80 of Postgres's 100 connections, up from 40                                 | Keep 20 per replica                                                                  |
 
-The example app is the only deployed file that changes. Its
-[manifest](../../apps/example/kube/example.yaml) now writes the nginx config in an init container
-and waits 5 seconds before nginx stops. Keep the two parts together, because with the init container
-alone, some requests hung during rolling updates.
+Keep both parts of the updated app together. With the init container alone, some requests hung
+during rolling updates.
 
-One deployment problem surfaced along the way. The repo's
-[load balancer](../../infra/vps/load-balancers.ts) sends PROXY protocol, and its
-[HAProxy Ingress config](../../k3s/bootstrap/core/haproxy-ingress.yaml) does not accept it. All 72
-clusters in the two studies failed the TLS handshake with those settings paired and served requests
-once
+**Fix the PROXY protocol mismatch before sending traffic through the ingress.** At `c01054b8`, the
+[load balancer](https://github.com/Pandoks/pandoks.com/blob/c01054b81fed911bca126e48b1eed9bdb29cde65/infra/vps/load-balancers.ts)
+sends PROXY protocol, and the
+[HAProxy Ingress config](https://github.com/Pandoks/pandoks.com/blob/c01054b81fed911bca126e48b1eed9bdb29cde65/k3s/bootstrap/core/haproxy-ingress.yaml)
+leaves it off. All 72 clusters in the two studies failed the TLS handshake with that pairing and
+served requests once
 [`use-proxy-protocol`](https://haproxy-ingress.github.io/docs/configuration/keys/#proxy-protocol)
-was on. The measurements below use the matched setting. The repo's ingress and load balancer configs
-still have the mismatch, so fix it before sending traffic through them. At base commit `c01054b8`,
-the [infrastructure code](../../infra/vps/vps.ts) requests zero nodes. That describes the code at
-that commit and does not show whether a cluster exists.
+was on. Every measurement uses the matched setting. With it on, HAProxy trusts the client address it
+is told, so only the load balancer may be able to reach those ports.
+
+The
+[infrastructure code](https://github.com/Pandoks/pandoks.com/blob/c01054b81fed911bca126e48b1eed9bdb29cde65/infra/vps/vps.ts)
+at `c01054b8` requests zero nodes. That describes the code and does not show whether a cluster
+exists.
+
+## Parity with the deployment
+
+The reference is the repository at `c01054b8`. No live environment was read, so this compares its
+manifests with the labs. "Scored" means the two studies. "Supplemental" means the
+[later checks](#supplemental-checks). Labs used generated credentials, a local certificate authority
+and disposable storage inside the cluster.
+
+| Area             | Repository                                                                     | Lab                                                                                                 | Result                                                                                       | Not covered                                                                   |
+| ---------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Pod networking   | K3s v1.36.5+k3s1 with Flannel VXLAN, kube-proxy and the K3s policy controller  | The same in `baseline`                                                                              | Services, DNS and policies passed on all six arms                                            | Real servers                                                                  |
+| Node network     | Hetzner private network, routed at layer 3                                     | One software bridge when scored, and a gateway-only lab as a supplement                             | VXLAN worked on both. `host-gw` and Cilium needed pod routes on the gateway                  | Hetzner's gateway, route API, firewall and physical links                     |
+| Control plane    | Embedded etcd with backups                                                     | One server with SQLite, and one supplemental lab with a single etcd member                          | The same workload checks passed on both                                                      | Several servers, etcd backups                                                 |
+| Load balancer    | Hetzner load balancer on 443 to NodePort 30443, with PROXY protocol            | HAProxy relay to the same NodePort                                                                  | Repository pairing fails every HTTPS request. The matched pairing works with PROXY v1 and v2 | The Hetzner load balancer                                                     |
+| Origin TLS       | Cloudflare Full (strict) with a Cloudflare origin certificate                  | A client that trusts only the lab's certificate authority                                           | Trusted certificate accepted. Unknown authority, wrong name and invalid dates refused        | Cloudflare's edge                                                             |
+| Example app      | Two Deployments, three pods each                                               | The same manifest                                                                                   | Original and updated apps gave the same answer to all 220 request pairs                      | Real client traffic                                                           |
+| App updates      | Argo CD syncs `main` onto a cluster that `kubectl` brought up                  | Argo CD v3.4.4 with both tools owning the app                                                       | Upgrade, revert and fresh install work with `Replace=true`                                   | Argo CD's Git source and the repository's render plugin                       |
+| PostgreSQL       | Chart with three Patroni members, two PgDog pods and backups to object storage | One server behind two PgDog pods when scored, and the chart with in-cluster storage as a supplement | 57 of 57 checks on each of VXLAN, Cilium and `host-gw`                                       | Restore into a new cluster, scheduled backups, node loss, real object storage |
+| Valkey           | Chart with one master and no key persistence                                   | One standalone server when scored, and the chart as a supplement                                    | 121 of 121 checks on each of the three networks                                              | Failover, which one instance cannot offer                                     |
+| ClickHouse       | Chart with two replicas, three Keepers and backups                             | One server when scored, and the chart without backups as a supplement                               | 173 of 173 checks on each of the three networks                                              | Backups, node loss                                                            |
+| Secrets and Helm | External Secrets, charts from a registry                                       | Generated Kubernetes Secrets, charts installed from source                                          | Not compared                                                                                 | External Secrets and the chart install path                                   |
+
+The public website on Cloudflare Pages and the API on API Gateway and Lambda do not run on this
+cluster and were not tested.
+
+### The same checks on every arm
+
+| Check                                                               |    `baseline` |      `cilium` |     `host-gw` |        `http` |       `reuse` |        `pool` |
+| ------------------------------------------------------------------- | ------------: | ------------: | ------------: | ------------: | ------------: | ------------: |
+| Benchmark's own checks, both studies                                | 12 of 12 runs | 12 of 12 runs | 12 of 12 runs | 12 of 12 runs | 12 of 12 runs | 12 of 12 runs |
+| [Service checks](#dns-services-and-policies-on-every-arm)           |    321 of 321 |    278 of 278 |    321 of 321 |    319 of 319 |    321 of 321 |    321 of 321 |
+| Pod MTU, and largest ping payload that fits                         |   1400 / 1372 |   1450 / 1422 |   1450 / 1422 |   1400 / 1372 |   1400 / 1372 |   1400 / 1372 |
+| Fragmented pings                                                    |        Arrive |       Dropped |        Arrive |        Arrive |        Arrive |        Arrive |
+| Fragmented UDP                                                      |        Arrive |        Arrive |        Arrive |        Arrive |        Arrive |        Arrive |
+| Traffic a policy denies                                             |      Rejected |     Times out |      Rejected |      Rejected |      Rejected |      Rejected |
+| Certificate check at the origin                                     |        Passes |        Passes |        Passes |        No TLS |        Passes |        Passes |
+| New PgDog pod in service after a deletion                           |        1.81 s |        1.65 s |        1.54 s |        1.68 s |        1.71 s |        1.02 s |
+| [Nodes behind a gateway](#nodes-behind-a-gateway), no added routes  |         Works |         Fails |         Fails |    Not tested |    Not tested |    Not tested |
+| [Nodes behind a gateway](#nodes-behind-a-gateway), pod routes added |    Not needed |         Works |         Works |    Not tested |    Not tested |    Not tested |
+| Database charts, [Postgres](#postgres-chart)                        |      57 of 57 |      57 of 57 |      57 of 57 |    Not tested |    Not tested |    Not tested |
+| Database charts, [Valkey](#valkey-chart)                            |    121 of 121 |    121 of 121 |    121 of 121 |    Not tested |    Not tested |    Not tested |
+| Database charts, [ClickHouse](#clickhouse-chart)                    |    173 of 173 |    173 of 173 |    173 of 173 |    Not tested |    Not tested |    Not tested |
+
+Totals differ because `cilium` needed one DNS client fewer to cover both node positions and `http`
+skips two certificate checks. The PgDog times are single observations and do not rank the arms.
+
+## Edge cases and bugs to avoid
+
+"What happened" is what the labs showed, and "What to do" is the advice that follows from it. The
+example app, its Argo CD option and the benchmark tooling already include their fixes. The other
+rows still apply.
+
+### Ingress and app updates
+
+| Case                                                    | What happened                                                                                                                                                    | What to do                                                                                                          |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| PROXY protocol on one side only                         | Every HTTPS request failed while the relay's TCP health checks stayed green                                                                                      | Turn on both sides together, let only the load balancer reach the ports, and check health with a real HTTPS request |
+| Init container without the drain                        | 72 of 4,230 requests timed out in the published test and 36 of 4,062 in the replay                                                                               | Keep the init container and the `preStop` sleep together                                                            |
+| First update away from the original app                 | One HTTP 502 in 15,216 requests in the replay, with an unknown cause. None in 15,870 in the published run                                                        | Allow for an isolated failed request while the old pods stop                                                        |
+| `kubectl` and Argo CD both own the app                  | Moving `config` was rejected with `Duplicate value: "config"`, and Argo CD's retries kept failing. The old pods kept serving                                     | Keep `Replace=true` on both Deployments, and let Argo CD sync before anyone runs the `kubectl` deploy again         |
+| Renaming the init container to avoid that error         | Argo CD reported Synced and Healthy while the old `config` container still ran beside the new one                                                                | Keep the name                                                                                                       |
+| Manual changes to a Deployment that uses `Replace=true` | The next sync dropped a hand-added label and undid a `rollout restart`                                                                                           | Make changes in Git                                                                                                 |
+| Client sends its own `X-Forwarded-For`                  | HAProxy kept it and appended the real address after it                                                                                                           | Trust only the appended address                                                                                     |
+| Assumptions about example app routes                    | HTTP redirects with 302, `/slug` also answers on plain HTTP, `localhost` returns 404 over HTTPS, and unknown paths return the page with 200. Both versions match | Do not test for a 301 or a 404 there                                                                                |
+
+### Networking
+
+| Case                                                                       | What happened                                                                                                                       | What to do                                                              |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `host-gw` or Cilium native routing where nodes only meet through a gateway | All cross-node pod traffic failed                                                                                                   | Stay on VXLAN, or give the gateway one route per node's pod range first |
+| Node status as a health check                                              | Under Cilium without those routes, every node was `Ready` while cluster DNS was down and worker pods could not reach the API server | Check DNS and the API from a pod on every node                          |
+| Large pings under Cilium                                                   | Cilium 1.20.6 dropped fragmented pings both ways and delivered UDP of the same size                                                 | Test paths with UDP or TCP                                              |
+| Denied traffic                                                             | The K3s controller rejected it at once. Cilium dropped it until the client timed out                                                | Expect slow failures from blocked clients under Cilium                  |
+| Policy without a controller                                                | The API accepted the policy, and the denied pod still got HTTP 200 a minute later                                                   | Test a denied connection, because an accepted policy proves nothing     |
+| Pod and Service with the same name                                         | Inside pod `cross`, the name `cross` led to the pod itself through `/etc/hosts`                                                     | Use the Service's full DNS name                                         |
+
+### Databases
+
+| Case                                         | What happened                                                                                                                                                               | What to do                                                                   |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Postgres chart with `backup.enabled=false`   | The first member refused to start, because its setup always reads the backup repository path                                                                                | Leave backups on                                                             |
+| New or returned Postgres replica             | PgDog sent it no reads for about five minutes, which is its [default `ban_timeout`](https://docs.pgdog.dev/features/load-balancer/healthchecks/). The primary took the load | Allow for that, or restart PgDog after the replicas are ready                |
+| SQL `PREPARE` and `EXECUTE` through PgDog    | Rejected. Prepared statements sent by the driver worked, 600 of 600                                                                                                         | Use the driver's prepared statements                                         |
+| Planned Postgres handoff                     | Idle sessions through PgDog survived. Open uncommitted writes were rolled back and their connections closed                                                                 | Reconnect and run the whole transaction again                                |
+| Connection lost before `COMMIT` is answered  | None of 128 such transactions was stored in this test                                                                                                                       | Treat the result as unknown and look up the row's ID before sending it again |
+| PgDog pool of 40                             | Two full pods used 86 to 87 of Postgres's 100 connections. When 40 clients per pod opened transactions at once, 7 to 19 were refused after 5 seconds                        | Keep 20                                                                      |
+| Deleting a PgDog pod with a long transaction | PgDog allows 60 seconds to drain, and the connection was lost after 31 to 32, close to the pod's 30-second grace period                                                     | Keep transactions under 30 seconds, or align the two settings                |
+| Restarting Valkey                            | Writes through the Service failed for 12 to 13 seconds, and all keys were gone                                                                                              | Treat it as a cache that can empty at any time                               |
+| Valkey client libraries                      | The chart's client user cannot run `PING`, `CLUSTER SLOTS` or `CLUSTER SHARDS`. No client library was tested                                                                | Test the chosen library as that user                                         |
+| ClickHouse write that times out              | 134 of 135 unanswered writes were stored anyway                                                                                                                             | Look the row up before sending it again                                      |
+| ClickHouse without a Keeper majority         | Every pod stayed Ready and reads worked while no write was acknowledged                                                                                                     | Monitor writes or Keeper itself                                              |
+
+### Benchmark tooling
+
+| Case                                | What happened                                                                                                        | What to do                                                                |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `k3d image import`                  | One cluster received an incomplete image, which matches [k3d-io/k3d#1756](https://github.com/k3d-io/k3d/issues/1756) | The harness now preloads images before the nodes start                    |
+| `psql` in the arm64 tools image     | Debian's older `libpq` loaded first, and `psql` stopped with an undefined symbol                                     | Fixed in the [Dockerfile](./Dockerfile) by listing `/usr/local/lib` first |
+| Files extracted under a `077` umask | The relay could not read its config and exited                                                                       | Keep the [documented `022` umask](./README.md#before-you-start)           |
 
 ## Example app
 
@@ -77,15 +195,19 @@ all 36 replacement pods restarted nginx once.
 
 ### What changed
 
-- `config` is now an
+- `config` runs as an
   [init container](https://kubernetes.io/docs/concepts/workloads/pods/init-containers/). Kubernetes
-  starts nginx only after it finishes. Its long `sleep` is gone.
-- nginx has a 5 second
+  starts nginx only after it finishes, and its long `sleep` is removed.
+- nginx runs a 5-second
   [`preStop` sleep](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/). It
-  keeps serving while HAProxy learns that the pod is leaving, and only then gets the stop signal.
-  The sleep counts against the pod's normal grace period.
+  keeps serving while HAProxy learns that the pod is leaving, and only then receives the stop
+  signal. The sleep counts against the pod's normal grace period.
+- Both Deployments in the current [example.yaml](../../apps/example/kube/example.yaml) also carry
+  Argo CD's `Replace=true` option, added after the studies so that
+  [existing clusters can upgrade](#upgrading-the-example-app-with-argo-cd). It leaves the measured
+  pods as they were.
 
-Page content, nginx config, probes, security settings, TLS and networking are the same as before.
+Page content, nginx config, probes, security settings, TLS and networking match the original app.
 
 ### Recovery after losing a pod
 
@@ -94,15 +216,15 @@ starts just before the delete request. It stops when the script, which polls the
 EndpointSlices, sees three ready endpoints without the deleted pod. The deleted pod can still be
 finishing its shutdown at that point.
 
-| Arm        |     Original app |     Changed app |     Change | Failed requests, original | Failed requests, changed | First-start restarts | Replacement restarts |
-| ---------- | ---------------: | --------------: | ---------: | ------------------------: | -----------------------: | -------------------: | -------------------: |
-| `baseline` |     34.5 ± 2.0 s |     7.6 ± 0.2 s |     -78.1% |                0 of 6,549 |               0 of 3,319 |               36 → 0 |                6 → 0 |
-| `cilium`   |     36.2 ± 0.4 s |     7.2 ± 0.5 s |     -80.2% |                0 of 6,758 |               0 of 3,276 |               36 → 0 |                6 → 0 |
-| `host-gw`  |     36.2 ± 0.4 s |     7.2 ± 0.1 s |     -80.2% |                0 of 6,757 |               0 of 3,270 |               36 → 0 |                6 → 0 |
-| `http`     |     36.3 ± 0.3 s |     7.6 ± 0.3 s |     -79.1% |                0 of 6,765 |               0 of 3,321 |               36 → 0 |                6 → 0 |
-| `reuse`    |     36.2 ± 0.3 s |     7.4 ± 0.2 s |     -79.7% |                0 of 6,755 |               0 of 3,296 |               36 → 0 |                6 → 0 |
-| `pool`     |     36.0 ± 1.6 s |     7.5 ± 0.4 s |     -79.1% |                0 of 6,726 |               0 of 3,313 |               36 → 0 |                6 → 0 |
-| **All 36** | **35.9 ± 1.2 s** | **7.4 ± 0.3 s** | **-79.4%** |           **0 of 40,310** |          **0 of 19,795** |          **216 → 0** |           **36 → 0** |
+| Arm        |     Original app | Init + 5 s drain |     Change | Failed requests, original | Failed requests, init + 5 s drain | First-start restarts | Replacement restarts |
+| ---------- | ---------------: | ---------------: | ---------: | ------------------------: | --------------------------------: | -------------------: | -------------------: |
+| `baseline` |     34.5 ± 2.0 s |      7.6 ± 0.2 s |     -78.1% |                0 of 6,549 |                        0 of 3,319 |               36 → 0 |                6 → 0 |
+| `cilium`   |     36.2 ± 0.4 s |      7.2 ± 0.5 s |     -80.2% |                0 of 6,758 |                        0 of 3,276 |               36 → 0 |                6 → 0 |
+| `host-gw`  |     36.2 ± 0.4 s |      7.2 ± 0.1 s |     -80.2% |                0 of 6,757 |                        0 of 3,270 |               36 → 0 |                6 → 0 |
+| `http`     |     36.3 ± 0.3 s |      7.6 ± 0.3 s |     -79.1% |                0 of 6,765 |                        0 of 3,321 |               36 → 0 |                6 → 0 |
+| `reuse`    |     36.2 ± 0.3 s |      7.4 ± 0.2 s |     -79.7% |                0 of 6,755 |                        0 of 3,296 |               36 → 0 |                6 → 0 |
+| `pool`     |     36.0 ± 1.6 s |      7.5 ± 0.4 s |     -79.1% |                0 of 6,726 |                        0 of 3,313 |               36 → 0 |                6 → 0 |
+| **All 36** | **35.9 ± 1.2 s** |  **7.4 ± 0.3 s** | **-79.4%** |           **0 of 40,310** |                   **0 of 19,795** |          **216 → 0** |           **36 → 0** |
 
 The two studies ran hours apart. The six fresh pairs remove that gap by running both versions back
 to back in alternating order, and they show the same drop, from 36.2 ± 0.2 to 6.5 ± 1.8 seconds.
@@ -133,7 +255,7 @@ deletions had requests that hung for about 5 seconds, against 0 of 12 with the s
 other, deleting one pod made 2 of 544 requests time out. These checks led to the sleep. Their
 records are not part of the published data, and their counts are not in any table here.
 
-The full change then went through every operation below. All 82,218 requests succeeded, and none of
+The updated app then went through every operation below. All 82,218 requests succeeded, and none of
 the 120 new pods restarted nginx. The 4,913 requests in the table above are part of that total.
 
 | Operation                                | Count | Requests | Failed | Took 1 s or longer | Slowest request |
@@ -145,31 +267,33 @@ the 120 new pods restarted nginx. The 4,913 requests in the table above are part
 | Replace with the init-container-only app |     4 |    6,581 |      0 |                  0 |           61 ms |
 
 These labs used `baseline` networking and the matched PROXY setting. Clients sent one HTTPS request
-to the root page and one to the slug page every 50 ms, each on a new connection with a 5 second
-limit. A request counted as good only with status 200 and the right page, and every good one also
-matched a line in a pod's access log. Updates used `kubectl apply --server-side`, as the repo's
-deploy does. Five seconds is the only length tested, so the shortest safe sleep is unknown. The
-records are in [rollouts.json](./results/initialized/rollouts.json), where `candidate` means the
-full change.
+to the root page and one to the slug page every 50 ms, each on a new connection with a 5-second
+limit. A request counted as good only with status 200 and the right page, and in this run every good
+request also matched a line in a pod's access log. Updates used `kubectl apply --server-side`,
+matching the repository deploy. Five seconds is the only length tested, so the shortest safe sleep
+is unknown. The records are in [rollouts.json](./results/initialized/rollouts.json).
+
+A later unscored [replay](#released-commands) had one failure on the same scope, an HTTP 502 while
+original pods were stopping. No request failed in either run while drained pods were stopping.
 
 ### Speed under steady load
 
 The evidence conflicts, so this report claims neither a speedup nor equal speed.
 
-| Changed app against original     | Six pairs of fresh clusters | Six clusters, app switched inside each | Same six clusters, first repetition only |
-| -------------------------------- | --------------------------: | -------------------------------------: | ---------------------------------------: |
-| New connections, rate            |    -4.62%, higher in 0 of 6 |               +3.38%, higher in 4 of 6 |                 -1.48%, higher in 3 of 6 |
-| New connections, CPU per request |    +6.08%, higher in 6 of 6 |               -1.85%, higher in 2 of 6 |                 -1.07%, higher in 2 of 6 |
-| New connections, p50             |    +6.16%, higher in 6 of 6 |               -1.88%, higher in 1 of 6 |                 -0.43%, higher in 3 of 6 |
-| Keep-alive, p99                  |    +7.75%, higher in 6 of 6 |               +0.24%, higher in 3 of 6 |                 +4.10%, higher in 4 of 6 |
+| Init + 5 s drain against original | Six pairs of fresh clusters | Six clusters, app switched inside each | Same six clusters, first repetition only |
+| --------------------------------- | --------------------------: | -------------------------------------: | ---------------------------------------: |
+| New connections, rate             |    -4.62%, higher in 0 of 6 |               +3.38%, higher in 4 of 6 |                 -1.48%, higher in 3 of 6 |
+| New connections, CPU per request  |    +6.08%, higher in 6 of 6 |               -1.85%, higher in 2 of 6 |                 -1.07%, higher in 2 of 6 |
+| New connections, p50              |    +6.16%, higher in 6 of 6 |               -1.88%, higher in 1 of 6 |                 -0.43%, higher in 3 of 6 |
+| Keep-alive, p99                   |    +7.75%, higher in 6 of 6 |               +0.24%, higher in 3 of 6 |                 +4.10%, higher in 4 of 6 |
 
-In the fresh pairs, the changed app looked worse on all four measures in all six pairs. Some
+In the fresh pairs, the updated app looked worse on all four measures in all six pairs. Some
 measures that never touch the app also moved one way in all six. For example, same-node round trips
 fell 3.84% and Postgres p99 with 96 clients rose 19.18%. Differences between clusters can therefore
 look like an app effect.
 
 The next test kept each cluster and swapped only the app. Six more `baseline` clusters each ran four
-periods. With A as the original app and B as the changed app, clusters 1, 3 and 5 used the order
+periods. With A as the original app and B as the updated app, clusters 1, 3 and 5 used the order
 ABBA, and clusters 2, 4 and 6 used BAAB. Before every period, both Deployments were deleted, their
 pods and HAProxy targets had to be gone, and the next version was applied, even when the version
 stayed the same. The certificate, HAProxy, relay and client stayed in place. Each period ran the
@@ -179,35 +303,35 @@ with no errors. The differences did not repeat consistently.
 That test has limits of its own.
 
 - Each period began measuring about 60 seconds after its version was applied. That was 21 seconds
-  after the original pods were ready and 50 seconds after the changed ones.
+  after the original pods were ready and 50 seconds after the updated pods were ready.
 - Back-to-back loads slowed down in both versions as retransmits grew, and the cause is unknown. The
   first repetition is closest to how the studies measure. That view was added after the runs, so
   treat it as exploratory.
 - Six clusters cannot rule out a real change of a few percent in either direction.
 
-| Repetition | Rate, original | Rate, changed | Pod retransmits, original | Pod retransmits, changed |
-| ---------- | -------------: | ------------: | ------------------------: | -----------------------: |
-| 1          |     1,613 ± 54 |    1,589 ± 87 |                     7 ± 1 |                    7 ± 1 |
-| 2          |    1,341 ± 162 |   1,485 ± 140 |                    71 ± 6 |                   72 ± 4 |
-| 3          |     1,238 ± 65 |    1,260 ± 33 |                   184 ± 3 |                 190 ± 10 |
+| Repetition | Rate, original | Rate, init + 5 s drain | Pod retransmits, original | Pod retransmits, init + 5 s drain |
+| ---------- | -------------: | ---------------------: | ------------------------: | --------------------------------: |
+| 1          |     1,613 ± 54 |             1,589 ± 87 |                     7 ± 1 |                             7 ± 1 |
+| 2          |    1,341 ± 162 |            1,485 ± 140 |                    71 ± 6 |                            72 ± 4 |
+| 3          |     1,238 ± 65 |             1,260 ± 33 |                   184 ± 3 |                          190 ± 10 |
 
 <details>
 <summary><b>All measures from the fresh pairs</b></summary>
 
-| Measure                                                      | Original app |  Changed app | Change of means | Higher with the change |     95% interval |
-| ------------------------------------------------------------ | -----------: | -----------: | --------------: | ---------------------: | ---------------: |
-| New connections, rate (per second)                           |   1,677 ± 66 |   1,600 ± 94 |          -4.62% |                 0 of 6 |   -8.3% to -1.0% |
-| New connections, p50 (ms)                                    |  8.69 ± 0.35 |  9.23 ± 0.54 |          +6.16% |                 6 of 6 |  +1.8% to +10.5% |
-| New connections, p99 (ms)                                    |   24.4 ± 4.7 |   23.6 ± 2.5 |          -3.48% |                 3 of 6 | -25.7% to +18.7% |
-| New connections, CPU per request (µs)                        |  3,993 ± 115 |  4,236 ± 258 |          +6.08% |                 6 of 6 |  +1.7% to +10.4% |
-| Keep-alive, rate (per second)                                | 11,487 ± 331 | 11,437 ± 467 |          -0.43% |                 4 of 6 |   -6.8% to +6.0% |
-| Keep-alive, p50 (ms)                                         |  1.20 ± 0.03 |  1.18 ± 0.05 |          -1.68% |                 2 of 6 |   -7.1% to +3.7% |
-| Keep-alive, p99 (ms)                                         |  3.94 ± 0.14 |  4.25 ± 0.10 |          +7.75% |                 6 of 6 |  +2.2% to +13.3% |
-| Keep-alive, CPU per request (µs)                             | 590.8 ± 14.0 | 588.9 ± 22.8 |          -0.32% |                 2 of 6 |   -5.7% to +5.1% |
-| TLS handshake only, rate (per second), never reaches the app | 334.8 ± 14.8 | 298.0 ± 58.4 |         -10.97% |                 2 of 6 |  -31.3% to +9.4% |
-| Round trips, same node, rate (per second), no app            | 30,139 ± 681 | 28,981 ± 764 |          -3.84% |                 0 of 6 |   -7.2% to -0.5% |
-| Round trips, cross-node, rate (per second), no app           | 14,739 ± 451 | 14,755 ± 724 |          +0.11% |                 4 of 6 |   -4.2% to +4.5% |
-| Postgres, 96 clients, p99 (ms), no app                       |   35.1 ± 4.0 |   41.9 ± 2.7 |         +19.18% |                 6 of 6 |  +6.4% to +31.9% |
+| Measure                                                      | Original app | Init + 5 s drain | Change of means | Higher with init + 5 s drain |     95% interval |
+| ------------------------------------------------------------ | -----------: | ---------------: | --------------: | ---------------------------: | ---------------: |
+| New connections, rate (per second)                           |   1,677 ± 66 |       1,600 ± 94 |          -4.62% |                       0 of 6 |   -8.3% to -1.0% |
+| New connections, p50 (ms)                                    |  8.69 ± 0.35 |      9.23 ± 0.54 |          +6.16% |                       6 of 6 |  +1.8% to +10.5% |
+| New connections, p99 (ms)                                    |   24.4 ± 4.7 |       23.6 ± 2.5 |          -3.48% |                       3 of 6 | -25.7% to +18.7% |
+| New connections, CPU per request (µs)                        |  3,993 ± 115 |      4,236 ± 258 |          +6.08% |                       6 of 6 |  +1.7% to +10.4% |
+| Keep-alive, rate (per second)                                | 11,487 ± 331 |     11,437 ± 467 |          -0.43% |                       4 of 6 |   -6.8% to +6.0% |
+| Keep-alive, p50 (ms)                                         |  1.20 ± 0.03 |      1.18 ± 0.05 |          -1.68% |                       2 of 6 |   -7.1% to +3.7% |
+| Keep-alive, p99 (ms)                                         |  3.94 ± 0.14 |      4.25 ± 0.10 |          +7.75% |                       6 of 6 |  +2.2% to +13.3% |
+| Keep-alive, CPU per request (µs)                             | 590.8 ± 14.0 |     588.9 ± 22.8 |          -0.32% |                       2 of 6 |   -5.7% to +5.1% |
+| TLS handshake only, rate (per second), never reaches the app | 334.8 ± 14.8 |     298.0 ± 58.4 |         -10.97% |                       2 of 6 |  -31.3% to +9.4% |
+| Round trips, same node, rate (per second), no app            | 30,139 ± 681 |     28,981 ± 764 |          -3.84% |                       0 of 6 |   -7.2% to -0.5% |
+| Round trips, cross-node, rate (per second), no app           | 14,739 ± 451 |     14,755 ± 724 |          +0.11% |                       4 of 6 |   -4.2% to +4.5% |
+| Postgres, 96 clients, p99 (ms), no app                       |   35.1 ± 4.0 |       41.9 ± 2.7 |         +19.18% |                       6 of 6 |  +6.4% to +31.9% |
 
 </details>
 
@@ -216,17 +340,17 @@ That test has limits of its own.
 
 Each value averages three repetitions in each period, then two periods per version in each cluster.
 
-| Measure                                                      | Original app |  Changed app | Change of means | Higher with the change |    95% interval | Repetition 1 only |
-| ------------------------------------------------------------ | -----------: | -----------: | --------------: | ---------------------: | --------------: | ----------------: |
-| New connections, rate (per second)                           |   1,397 ± 63 |   1,445 ± 48 |          +3.38% |                 4 of 6 | -3.6% to +10.3% |            -1.48% |
-| New connections, p50 (ms)                                    |  8.84 ± 0.21 |  8.67 ± 0.20 |          -1.88% |                 1 of 6 |  -6.1% to +2.4% |            -0.43% |
-| New connections, p99 (ms)                                    |   24.1 ± 0.6 |   23.3 ± 1.7 |          -3.14% |                 2 of 6 | -13.1% to +6.8% |            +2.74% |
-| New connections, CPU per request (µs)                        |   4,243 ± 78 |   4,164 ± 93 |          -1.85% |                 2 of 6 |  -5.5% to +1.8% |            -1.07% |
-| Keep-alive, rate (per second)                                | 10,988 ± 119 | 10,970 ± 329 |          -0.16% |                 4 of 6 |  -2.5% to +2.2% |            -0.76% |
-| Keep-alive, p50 (ms)                                         |  1.24 ± 0.02 |  1.25 ± 0.03 |          +0.28% |                 3 of 6 |  -1.4% to +1.9% |            +0.43% |
-| Keep-alive, p99 (ms)                                         |  4.34 ± 0.15 |  4.35 ± 0.31 |          +0.24% |                 3 of 6 |  -5.8% to +6.3% |            +4.10% |
-| Keep-alive, CPU per request (µs)                             |  616.0 ± 5.3 | 613.3 ± 16.8 |          -0.43% |                 2 of 6 |  -2.9% to +2.0% |            +0.43% |
-| TLS handshake only, rate (per second), never reaches the app |  270.8 ± 9.5 | 275.3 ± 21.8 |          +1.68% |                 3 of 6 | -8.6% to +12.0% |            +4.19% |
+| Measure                                                      | Original app | Init + 5 s drain | Change of means | Higher with init + 5 s drain |    95% interval | Repetition 1 only |
+| ------------------------------------------------------------ | -----------: | ---------------: | --------------: | ---------------------------: | --------------: | ----------------: |
+| New connections, rate (per second)                           |   1,397 ± 63 |       1,445 ± 48 |          +3.38% |                       4 of 6 | -3.6% to +10.3% |            -1.48% |
+| New connections, p50 (ms)                                    |  8.84 ± 0.21 |      8.67 ± 0.20 |          -1.88% |                       1 of 6 |  -6.1% to +2.4% |            -0.43% |
+| New connections, p99 (ms)                                    |   24.1 ± 0.6 |       23.3 ± 1.7 |          -3.14% |                       2 of 6 | -13.1% to +6.8% |            +2.74% |
+| New connections, CPU per request (µs)                        |   4,243 ± 78 |       4,164 ± 93 |          -1.85% |                       2 of 6 |  -5.5% to +1.8% |            -1.07% |
+| Keep-alive, rate (per second)                                | 10,988 ± 119 |     10,970 ± 329 |          -0.16% |                       4 of 6 |  -2.5% to +2.2% |            -0.76% |
+| Keep-alive, p50 (ms)                                         |  1.24 ± 0.02 |      1.25 ± 0.03 |          +0.28% |                       3 of 6 |  -1.4% to +1.9% |            +0.43% |
+| Keep-alive, p99 (ms)                                         |  4.34 ± 0.15 |      4.35 ± 0.31 |          +0.24% |                       3 of 6 |  -5.8% to +6.3% |            +4.10% |
+| Keep-alive, CPU per request (µs)                             |  616.0 ± 5.3 |     613.3 ± 16.8 |          -0.43% |                       2 of 6 |  -2.9% to +2.0% |            +0.43% |
+| TLS handshake only, rate (per second), never reaches the app |  270.8 ± 9.5 |     275.3 ± 21.8 |          +1.68% |                       3 of 6 | -8.6% to +12.0% |            +4.19% |
 
 </details>
 
@@ -238,9 +362,9 @@ and do not settle the question.
 ## How to read the network tables
 
 - The next sections, up to the second study, use the first study only.
-- `baseline` models the checked-in setup. It uses Flannel VXLAN, kube-proxy with iptables, the K3s
-  policy controller and HTTPS to the origin. The [README](./README.md#what-is-compared) describes
-  every arm.
+- `baseline` models the 24 December 2026 repository setup. It uses Flannel VXLAN, kube-proxy with
+  iptables, the K3s policy controller and HTTPS to the origin. The
+  [README](./README.md#what-is-compared) describes every arm.
 - Each cell is the mean of six clusters ± the sample standard deviation between them, then the
   change from `baseline`. **Bold** means all six rounds moved the same way.
 - p50 and p99 describe requests inside one load. The tables average those six values and never pool
@@ -524,8 +648,7 @@ that is accepted and never enforced.
 
 ## Losing a live pod
 
-These are the per-arm details from the first study. The app was unchanged from commit `c01054b8`
-except for the one-pod-per-node placement.
+These are the per-arm details from the first study, using the original app with one pod per node.
 
 | Arm        | Requests | Errors | Endpoint removed after | Replacement ready after | Slowest request | Longest gap between requests | Replacement nginx restarts |
 | ---------- | -------: | -----: | ---------------------: | ----------------------: | --------------: | ---------------------------: | -------------------------: |
@@ -538,7 +661,7 @@ except for the one-pod-per-node placement.
 
 ## Second study
 
-The second study repeated every load, check and round with the changed app. Its results are compared
+The second study repeated every load, check and round with the updated app. Its results are compared
 only with its own `baseline`. **Bold** means all six rounds of that study moved the same way.
 
 | Change from `baseline`, first / second study |                `cilium` |               `host-gw` |                    `http` |            `reuse` |             `pool` |
@@ -718,8 +841,286 @@ only with its own `baseline`. **Bold** means all six rounds of that study moved 
 
 </details>
 
+## Supplemental checks
+
+These ran on 25 December 2026, one throwaway three-node cluster at a time. They ask whether things
+work. Times here only place events and are not performance results, and no number here is mixed with
+the studies.
+
+The [released commands](#released-commands) are in this directory. Everything after them used
+one-off drivers that are not published, so each section lists the steps to repeat it. Their setup
+starts from the same cluster code, pinned images and `baseline`, `cilium` or `host-gw` settings.
+Several first attempts failed on mistakes in those drivers. Each mistake was fixed and its lab rerun
+in full, and the check counts below come from the final runs.
+
+### Released commands
+
+The current code ran once from start to finish.
+
+| Command                                               | Ran                                     | Result                                                                                                  |
+| ----------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `run.py`                                              | One round of all six arms               | 150 of 150 timed loads without errors, drops or restarts, in 6 to 7.5 minutes per cluster               |
+| `controls.py fixed`                                   | All six clusters                        | 216 of 216 loads without errors, in about 12 minutes per cluster                                        |
+| `controls.py rollouts`                                | One cluster                             | The table below, in 41 minutes                                                                          |
+| [Policy control](./README.md#policy-negative-control) | One cluster without a policy controller | The denied pod still got HTTP 200 after 60 seconds, and the run failed as intended without writing data |
+
+In `controls.py fixed`, every original pod restarted nginx once in all 12 of its periods and was
+ready after 37.9 to 40.9 seconds. Updated pods never restarted it and were ready after 9.3 to 12.3
+seconds.
+
+| Pods stopping in `controls.py rollouts` | Client limit | Requests | Failed | Took 1 s or longer |
+| --------------------------------------- | -----------: | -------: | -----: | -----------------: |
+| Original app                            |          5 s |   19,228 |      1 |                  0 |
+| Init + 5 s drain                        |          5 s |   61,613 |      0 |                  0 |
+| Init container only                     |          5 s |   10,308 |     36 |                 36 |
+| Init container only                     |         20 s |    1,340 |      0 |                 11 |
+
+- **One request failed with HTTP 502** during the sixth update away from the original app, among
+  15,216 requests in those updates. The cause is unknown. Deleting original pods one at a time
+  failed 0 of 4,012.
+- On the scope of the published 82,218 requests, the replay had 1 failure in 76,829.
+- All 36 timeouts came from the three matched updates that stopped init-container-only pods, 36 of
+  4,062 against 0 of 4,676 with the drain. With the 20 second limit, 11 requests took about 5
+  seconds and then succeeded.
+- None of the 120 updated pods restarted nginx.
+
+The replay does not match requests to pod access logs, and its `rollouts.json` has a simpler layout
+than the published one.
+
+### Upgrading the example app with Argo CD
+
+A cluster set up with `kubectl` and then handed to Argo CD has two owners for the old `config`
+container. [Server-side apply](https://kubernetes.io/docs/reference/using-api/server-side-apply/)
+removes a field only when every owner drops it, so the old container stays and its name collides
+with the new init container.
+
+These steps repeat it with Argo CD v3.4.4 (chart 9.7.1) and `kubectl` v1.37.2.
+
+1. Apply the original app with `kubectl apply --server-side`, then let Argo CD sync the same
+   manifest.
+2. Sync the updated app without the annotation. Both Deployments fail with
+   `initContainers[0].name: Duplicate value: "config"`.
+3. Add `argocd.argoproj.io/sync-options: Replace=true` to both Deployments and sync.
+4. Sync again, run the `kubectl` deploy, revert to the original manifest and upgrade once more.
+5. After each step, compare the live objects with a server-side dry run, and check their UIDs, the
+   ready pods and both routes over verified TLS.
+
+Without the annotation, Argo CD was still failing after about five minutes of retries. The old pods
+kept serving, with 0 of 250 sampled requests failed.
+
+With [`Replace=true`](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/), and no
+`Force`, a stuck cluster recovered. Upgrades, repeated syncs, `kubectl` redeploys, plain reverts and
+fresh installs also worked. All six objects kept their UIDs, both routes returned the right pages
+after each step, and samples about every two seconds never showed fewer than three available pods
+per app.
+
+| Alternative                    | Why it was rejected                                                     |
+| ------------------------------ | ----------------------------------------------------------------------- |
+| Rename the init container      | The old container keeps running, so two containers write the config     |
+| `ServerSideApply=false`        | Same duplicate error                                                    |
+| Hand ownership to Argo CD once | Needs a manual production step, and the next `kubectl` deploy undoes it |
+
+The option has costs.
+
+- A sync overwrites manual changes to these two Deployments.
+- Argo CD can report Synced after a field leaves the manifest while the live object still has it.
+  The next sync that runs removes it.
+- `kubectl` ignores the annotation. If it deploys before Argo CD has synced, both Deployments are
+  rejected, the old pods keep serving, and Argo CD's sync then succeeds.
+
+During these syncs 1 of 612 sampled requests timed out, while pods whose drain the test had removed
+on purpose were being replaced. The missing drain is the likely cause, which was not proven.
+Sampling this sparse cannot show that no other request was dropped.
+
+Argo CD read a small chart inside the cluster. Its Git source, the repository's render plugin and a
+real environment were not tested.
+
+### HTTP, TLS and PROXY behavior
+
+These steps repeat it on `baseline`.
+
+1. Deploy the original app and send a fixed set of requests to both routes. Cover both workers and
+   the relay, HTTP/1.1 and HTTP/2, GET, HEAD, POST and an invalid method, and PROXY v1 and v2.
+2. Send them with the repository's receiver setting and again with PROXY protocol on.
+3. Add certificates from an unknown authority, with a wrong name, expired and not yet valid. The two
+   date cases move the client's verification time.
+4. Deploy the updated app, repeat everything, compare each pair of answers, then roll back.
+5. Make the init container fail, then let it recover.
+
+All 115 checks passed, and all 220 pairs of requests matched on status, HTTP version, headers, page,
+path and client address.
+
+| Case                                           | Both versions                                                                                  |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `/`, `/slug` and paths below them              | The right app and page, with `/slug/foo` reaching nginx as `/foo`                              |
+| Repository receiver setting                    | Direct HTTPS works. With PROXY v1 or v2 it fails, and plain HTTP answered v1 with a 400        |
+| PROXY protocol on                              | v1 and v2 work and carry the client address. Missing or malformed headers close the connection |
+| Untrusted, misnamed or out-of-date certificate | Refused                                                                                        |
+| Failing init container                         | nginx never starts, the pod gets no traffic, and it serves after recovery                      |
+
+The updated app differs where intended. New pods were ready after 6 to 7 seconds, down from 35 to
+37, nginx restarted in none of 12 pods against all 12, and a stopping pod still answered new
+connections.
+
+A follow-up tagged every request and traced it through HAProxy and nginx logs, over three updates
+and one rollback. None of 96,512 requests failed. HAProxy moved 399 requests to another pod while
+undrained pods stopped and none while drained pods stopped. The request rates differed, so compare
+the pattern and leave the counts aside. The earlier 502 did not come back, so its cause stays
+unknown. Another 291 requests took 1 to 4.1 seconds and succeeded. They were delayed before HAProxy
+saw them, including outside the updates, for a reason that was not found.
+
+### DNS, services and policies on every arm
+
+These steps repeat it on a fresh cluster per arm.
+
+1. Resolve Services from pods on the same node as CoreDNS and on other nodes. Use the system
+   resolver and raw A, SRV and missing-name queries over UDP and TCP.
+2. Send pings one byte below, at and above the limit in both directions, then fragmented pings and
+   UDP.
+3. Apply a policy for a same-node and a cross-node target, and probe each by pod IP and Service IP
+   with an allowed pod, a denied pod and an unaffected target. Remove it and probe again.
+4. Check both routes, then write, read, expire and delete Valkey keys, use a ClickHouse table over
+   HTTP and native, and commit, roll back and recover from errors in Postgres through PgDog.
+5. Delete one PgDog pod while querying the other pod and the Service.
+
+All 1,881 checks passed. Each arm denied 8 of 8 policy probes, kept the allowed and unaffected
+traffic working, and restored access afterwards. A replacement PgDog pod was in service after 1.02
+to 1.81 seconds, none of the few queries sent meanwhile failed (at most five per arm), and 20 of 20
+later queries worked.
+
+### Nodes behind a gateway
+
+Hetzner's private networks
+[send traffic between servers through a gateway](https://docs.hetzner.com/networking/networks/technical-concepts/architecture/).
+This lab imitates that path to see which setups depend on a direct one.
+
+These steps repeat it.
+
+1. Give each node a `/32` address inside its own network namespace, with a route to the other nodes
+   through one router container. Turn redirects off on the router.
+2. Confirm that all six node pairs use the router. Packets arrive with their TTL one lower, the
+   router's counters rise, and no node learns another node's address directly.
+3. Start K3s with one setup and test pods on every pair of nodes.
+4. Add one route per node's pod range on the router, change nothing else, and test the same pods
+   again.
+5. Run the benchmark's service checks.
+
+| Setup                                         | Cross-node pods without pod routes                | With pod routes               | Route errors logged before / after the routes |
+| --------------------------------------------- | ------------------------------------------------- | ----------------------------- | --------------------------------------------: |
+| VXLAN                                         | Work                                              | Not needed                    |                                             0 |
+| `host-gw`                                     | Fail                                              | Work, all service checks pass |                                6 / 0 in 134 s |
+| Cilium as measured                            | Fail, and worker pods cannot reach the API server | Work, all service checks pass |                              16 / 30 in 183 s |
+| Cilium with `autoDirectNodeRoutes: false`     | Same failure                                      | Work, all service checks pass |                                             0 |
+| The same, with pod routes added before Cilium | Not applicable                                    | Work from the first attempt   |                                             0 |
+
+- The gateway's routes carried the recovered traffic. With `host-gw`, no node ever had a Flannel
+  route to another node's pods.
+- Cilium as measured kept logging errors while every check passed, so those errors do not show
+  whether traffic works.
+- With routes added first, 123 of 123 DNS and API attempts worked and no system pod restarted. That
+  run also used etcd where the others used SQLite, so the startup times are not comparable.
+
+[Cilium's routing guide](https://docs.cilium.io/en/stable/network/concepts/routing/) states the same
+need. Native routing requires a network that can reach pod addresses, and automatic node routes
+require a shared layer 2 network.
+
+This is a model on one bridge, where the relay reached the workers directly. It says nothing about
+Hetzner's route API, firewall, load balancer or speed. Adding or removing nodes was not tested.
+
+### Postgres chart
+
+These steps repeat it on `baseline`, `cilium` and `host-gw`.
+
+1. Start an S3-compatible mock inside the cluster and confirm that the backup host name resolves
+   only to it.
+2. Install the repository's chart from source with backups on, three members, two PgDog pods and a
+   pool of 20.
+3. Check roles, replication, reads, writes, rollbacks, refused logins and backups.
+4. Write rows with IDs chosen by the client, on a new connection every 0.25 seconds. Delete a
+   replica, hand leadership over and back, delete the leader, delete a PgDog pod, and kill the
+   leader's container six times.
+5. Look up every ID on all three members.
+
+All 57 checks passed on each network, and the network changed no outcome.
+
+| Event                                  | Longest time without a successful write |
+| -------------------------------------- | --------------------------------------: |
+| Handoff, handoff back, leader deletion |                            1.5 to 3.7 s |
+| Leader container killed, 18 times      |                           3.5 to 30.7 s |
+
+- All 9,441 acknowledged rows were on all three members after 34 disruptions. Replication is
+  asynchronous, so a crash can still lose an acknowledged row.
+- Only 3 of the 18 kills moved leadership. Usually the same pod restarted, and repeated kills waited
+  longer, in line with Kubernetes' restart delay.
+- PgDog was restarted between events, because it avoids a new or returned replica for about five
+  minutes. That delay was measured on `baseline` only.
+
+Node loss, network partitions and a restore into a new cluster were not tested.
+
+#### Open sessions and pool size
+
+Two more `baseline` clusters kept `psql` sessions open through a handoff and a PgDog pod deletion,
+with a pool of 20 and then 40. Both passed 32 of 32 checks and behaved the same.
+
+| Session during a handoff            | What the client saw                                                |
+| ----------------------------------- | ------------------------------------------------------------------ |
+| Idle, through PgDog                 | Stayed connected                                                   |
+| Short writes, through PgDog         | One read-only error, then the same session worked after `ROLLBACK` |
+| Open uncommitted write              | Connection closed and the write rolled back. One reconnect worked  |
+| Any session straight to the primary | Connection closed. Reconnects worked after about 2.4 s             |
+
+- All 3,031 acknowledged commits were on all three members.
+- In 128 transactions the connection closed before `COMMIT` was answered, and none was stored. Most
+  sent `COMMIT` after the server had already closed the connection. A crash at the exact moment of a
+  commit was not tested.
+- With both pools full, Postgres had 44 to 47 of its 100 connections in use at a pool of 20, and 86
+  to 87 at 40.
+- PgDog opens a new server connection about every 0.33 seconds under a burst and refuses clients
+  after 5 seconds. When clients opened transactions all at once, 0 of 20 per pod were refused at a
+  pool of 20, and 7 to 19 of 40 at a pool of 40.
+
+### Valkey chart
+
+To repeat it on the same three networks, install the chart from source with one master and no
+persistence, write through the Service and the pod name every 0.2 seconds, and delete the pod. All
+121 checks passed on each network.
+
+| After the pod was deleted                          |  VXLAN | Cilium | `host-gw` |
+| -------------------------------------------------- | -----: | -----: | --------: |
+| Start of the last failed write through the Service | 12.2 s | 13.2 s |    12.6 s |
+
+The replacement kept all 16,384 hash slots, because the slot map is on the volume. The three test
+keys were lost, as expected without persistence.
+
+### ClickHouse chart
+
+To repeat it on the same three networks, install the chart from source with two replicas, three
+Keepers and backups off, and write and read through the Service over HTTP and native. Then delete a
+replica, kill a replica's container, delete the Keeper leader, and scale Keeper to one member for
+about 30 seconds. Look up every row on both replicas. All 173 checks passed on each network.
+
+- All 7,353 acknowledged rows were on both replicas exactly once, over six completed runs.
+- Of 135 writes that got no answer, 134 were stored.
+- Without a Keeper majority, 0 of 10 writes per network were acknowledged, every read worked, and
+  every pod stayed Ready.
+- After a Keeper leader deletion, writes stalled for between 1.5 and 21.2 seconds. Repeating it on
+  VXLAN and Cilium gave no sign that the network mattered.
+
+### Tools image on arm64
+
+`psql` in the tools image stopped with `undefined symbol: PQfullProtocolVersion` on arm64, because
+the loader found Debian's `libpq` 17 before the copied one. The [Dockerfile](./Dockerfile) now lists
+`/usr/local/lib` first. With PostgreSQL 18 and 19, on amd64 and on emulated arm64, SQL over the
+network and 200 of 200 `pgbench` transactions worked. Physical arm64 hardware was not tested.
+
 ## Test conditions
 
+- **Code and manifests.** All published records date from 24 December 2026. Commit
+  [`65be5765`](https://github.com/Pandoks/pandoks.com/tree/65be57659f9890f0b5e0652ceb0a1af484ed3ba0/benchmarks/network)
+  preserves the code of the first study and the original-app pairs. Commit
+  [`85e58bcc`](https://github.com/Pandoks/pandoks.com/tree/85e58bcc98830fa1f2b0205fa5cc48f755a30e2a/benchmarks/network)
+  preserves the code and app of the second study and the updated-app pairs. Both were committed
+  after their runs.
 - **Host.** 8 virtual CPUs, 22 GiB of memory, Linux 7.0.0-28 and Docker 29.8.1. All nodes shared the
   kernel, the CPUs and a software bridge.
 - **Idle host.** Before each study, 60 samples of five seconds showed 3.1 ± 4.2% and 1.6 ± 1.3% CPU
@@ -732,18 +1133,21 @@ only with its own `baseline`. **Bold** means all six rounds of that study moved 
   and 22.0%. No result was removed for it.
 - **First study.** It ran from 07:00:50 to 13:04:56 UTC. Two attempts at round 2 were cut off by a
   30-minute session limit during their fifth cluster. Their eight finished clusters were discarded
-  and the whole round was rerun. From then on each cluster ran as its own command through a new
-  `--variant` option in [run.py](./run.py). Round 1 ran before that option existed. It only selects
-  one planned cluster, and the workloads, data format and order stayed the same.
+  and the whole round was rerun. From then on each cluster ran as its own command through a
+  `--variant` option in [run.py](./run.py). Round 1 ran before that option existed. It selects one
+  planned cluster and leaves the workloads, data format and order unchanged.
 - **Second study.** Its first cluster started at 14:45:06 UTC and its last at 19:47:36. In round 5
   the fifth cluster failed during setup, before any measurement, because the nodes received an
   incomplete tools image. The four finished clusters of that round were discarded and the whole
   round was rerun.
-- **Image loading.** Every published record loaded the tools image with `k3d image import`. The
-  failure above matches an [open k3d bug](https://github.com/k3d-io/k3d/issues/1756), so the scripts
-  now hand the image to K3s before the nodes start. Services can be younger when the first load
-  begins, and the effect on timings was not measured. One full round of six clusters passed every
-  check with the new loading. It is not scored or published.
+- **Harness changes since the studies.** Every published record installed HAProxy Ingress with the
+  `helm` CLI and the repository's chart values, and loaded the tools image with `k3d image import`.
+  The current code installs HAProxy Ingress through K3s's `HelmChart` with a local
+  `HelmChartConfig`, and preloads images before the nodes start, which avoids
+  [k3d-io/k3d#1756](https://github.com/k3d-io/k3d/issues/1756). Services can be younger at the first
+  load, and any effect on timings was not measured. The current code
+  [works from start to finish](#released-commands), and its records never mix with the published
+  studies.
 - **Ingress path.** The client pod sent requests to the relay, which added PROXY protocol and
   forwarded them to NodePort 30443 on the two workers. HAProxy Ingress terminated TLS and connected
   directly to the example pods' IPs on port 8080. The `http` arm used NodePort 30080 without TLS.
@@ -754,8 +1158,10 @@ only with its own `baseline`. **Bold** means all six rounds of that study moved 
 - **Lab-only settings.** HAProxy ran two threads without CPU pinning, the app had one pod per node,
   and every database pod shared one worker while the load client ran on the other.
   [measure.py](./measure.py) lists the exact load settings.
-- **Software.** K3s v1.36.5+k3s1, Cilium 1.20.6, HAProxy 2.8.31 in the ingress and 3.0.11 in the
-  relay, PgDog 0.1.69, Postgres 18.6, Valkey 9.1.3 and ClickHouse 25.12.11.4.
+- **Software.** K3s v1.36.5+k3s1, Cilium 1.20.6, HAProxy 2.8.31 in the ingress and 3.0.11
+  (`3.0.11-1+deb13u5`) in the relay, PgDog 0.1.69, Postgres 18.6, Valkey 9.1.3 and ClickHouse
+  25.12.11.4. APT packages in the tools Dockerfile are unpinned, so later image rebuilds pick up
+  newer Debian revisions such as HAProxy `3.0.11-1+deb13u6`.
 - **Load tools.** `netperf` 2.7.1, `iperf3` 3.18, `qperf` 0.4.11, `oha` 1.17.0, `pgbench` 18.6 and
   `redis-benchmark` 8.0.2.
 
@@ -765,27 +1171,34 @@ only with its own `baseline`. **Bold** means all six rounds of that study moved 
   Cloudflare edge was measured.
 - The public website on Cloudflare Pages and the API on API Gateway and Lambda were not tested.
 - [K3s](https://docs.k3s.io/networking/basic-network-options) requires layer 2 between nodes for
-  `host-gw`. The Cilium setup used
+  `host-gw`. The measured Cilium setup used
   [automatic direct node routes](https://docs.cilium.io/en/stable/network/concepts/routing/), which
-  have the same requirement. Other Cilium routing modes were not tested.
+  have the same requirement. Cilium without them was checked for function only, and its tunnel mode
+  was not tested.
 - BBR was not tested. The host offered only `reno` and `cubic`. The BBR module existed but was not
   loaded, and loading it would have changed a kernel shared with other work.
 - The rolling-update and same-cluster tests used `baseline` networking only.
 - Six clusters per arm can show repeated, large differences. They cannot settle small ones or
   describe rare tail events.
+- The database charts were checked for function only. The scored database loads used one server
+  each.
 
 ## Data
 
-| Data set              | Raw records                                                                                                             | Summary                                                      |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| First study           | [raw.jsonl](./results/raw.jsonl)                                                                                        | [summary.csv](./results/summary.csv)                         |
-| Second study          | [initialized/raw.jsonl](./results/initialized/raw.jsonl)                                                                | [initialized/summary.csv](./results/initialized/summary.csv) |
-| Fresh pairs           | [original](./results/initialized/pairs-original.jsonl) and [changed](./results/initialized/pairs-initialized.jsonl) app | Tables above                                                 |
-| Same-cluster switches | [fixed.jsonl](./results/initialized/fixed.jsonl)                                                                        | Tables above                                                 |
-| Rolling updates       | [rollouts.json](./results/initialized/rollouts.json)                                                                    | Tables above                                                 |
+| Data set              | Raw records                                                                                                                      | Summary                                                      |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| First study           | [raw.jsonl](./results/raw.jsonl)                                                                                                 | [summary.csv](./results/summary.csv)                         |
+| Second study          | [initialized/raw.jsonl](./results/initialized/raw.jsonl)                                                                         | [initialized/summary.csv](./results/initialized/summary.csv) |
+| Fresh pairs           | [original](./results/initialized/pairs-original.jsonl) and [init + 5 s drain](./results/initialized/pairs-initialized.jsonl) app | Tables above                                                 |
+| Same-cluster switches | [fixed.jsonl](./results/initialized/fixed.jsonl)                                                                                 | Tables above                                                 |
+| Rolling updates       | [rollouts.json](./results/initialized/rollouts.json)                                                                             | Tables above                                                 |
 
 Raw study files have one record per cluster. The summaries list every metric with its mean, median,
 p99, standard deviation, change and paired counts. The
-[README](./README.md#check-the-published-results) shows how to rebuild them, recompute the smaller
-tests and rerun either study. The scripts that drove the same-cluster switches and the rolling
-updates are not in the repo, so this report describes their steps.
+[README](./README.md#check-the-published-results) shows how to rebuild them and recompute the
+smaller tests.
+
+The idle CPU samples, same-cluster switches, rolling updates and policy control came from one-off
+scripts that are not published. [controls.py](./controls.py) repeats the switches and the rolling
+updates, and the [README](./README.md) has the steps for the other two. The published rolling-update
+records also hold extra sampling and pod access log checks that `controls.py` leaves out.
