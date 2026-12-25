@@ -1,0 +1,35 @@
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: pgdog
+  namespace: kube-system
+spec:
+  repo: https://helm.pgdog.dev
+  chart: pgdog
+  version: v0.27
+  targetNamespace: main
+  valuesContent: |-
+    image:
+      # renovate: datasource=docker depName=ghcr.io/pgdogdev/pgdog
+      tag: v0.1.69@sha256:09ca303e578b8cf281f6d45fc3acadd37f501ea6bd7112d7a292fa6b6d64a995
+    replicas: 2
+    workers: 2
+    defaultPoolSize: 15
+    lsnCheckDelay: 0
+    lsnCheckInterval: 1000
+    loadBalancingStrategy: least_active_connections
+    readWriteSplit: include_primary_if_replica_banned
+    nodeSelector:
+      kubernetes.io/hostname: ${node}
+    readinessProbe:
+      tcpSocket:
+        port: 6432
+    externalSecrets:
+      enabled: true
+      create: false
+      secretName: postgres
+    databases:
+      - name: main
+        host: postgres.main.svc.cluster.local
+        port: 5432
+        role: auto

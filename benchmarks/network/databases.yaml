@@ -1,0 +1,165 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: main
+spec:
+  clusterIP: None
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: main
+spec:
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: ${node}
+      containers:
+        - name: postgres
+          image: postgres:18-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+          args:
+            - -cshared_preload_libraries=pg_stat_statements
+            - -cpg_stat_statements.track=all
+          env:
+            - name: POSTGRES_USER
+              value: client
+            - name: POSTGRES_DB
+              value: main
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: CLIENT_PASSWORD
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: ADMIN_PASSWORD
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: [pg_isready, --host=127.0.0.1, --username=client, --dbname=main]
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: valkey
+  namespace: main
+spec:
+  selector:
+    app: valkey
+  ports:
+    - port: 6379
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: valkey
+  namespace: main
+spec:
+  selector:
+    matchLabels:
+      app: valkey
+  template:
+    metadata:
+      labels:
+        app: valkey
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: ${node}
+      containers:
+        - name: valkey
+          image: valkey/valkey:9-alpine@sha256:bf09d58e96d6b4524a15396b65b242bbe18beebbcc15a04d8ee75ddac62fae0b
+          args: [valkey-server, --protected-mode, 'no', --save, '']
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command: [valkey-cli, ping]
+          resources:
+            requests:
+              cpu: 1000m
+              memory: 1Gi
+            limits:
+              memory: 1Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+  namespace: main
+spec:
+  selector:
+    app: clickhouse
+  ports:
+    - name: http
+      port: 8123
+    - name: native
+      port: 9000
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clickhouse
+  namespace: main
+spec:
+  selector:
+    matchLabels:
+      app: clickhouse
+  template:
+    metadata:
+      labels:
+        app: clickhouse
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: ${node}
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:25.12-alpine@sha256:7d93fb39bb2bfc8509bd621241db974e41041ac0ae626a5b06e172431fc709f7
+          command:
+            - clickhouse-server
+            - --config=/etc/clickhouse-server/config.yaml
+            - --
+            - --users_config=/etc/clickhouse-server/users.xml
+          securityContext:
+            runAsUser: 101
+            runAsGroup: 101
+          ports:
+            - containerPort: 8123
+            - containerPort: 9000
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8123
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 4Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/clickhouse-server/config.yaml
+              subPath: config.yaml
+      volumes:
+        - name: config
+          configMap:
+            name: clickhouse

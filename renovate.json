@@ -22,7 +22,8 @@
   "kubernetes": {
     "managerFilePatterns": [
       "/^apps/.+/kube/.+\\.ya?ml$/",
-      "/^packages/[^/]+/chart/templates/.+\\.ya?ml$/"
+      "/^packages/[^/]+/chart/templates/.+\\.ya?ml$/",
+      "/^benchmarks/network/.+\\.ya?ml$/"
     ]
   },
   "customManagers": [
@@ -47,7 +48,8 @@
       "managerFilePatterns": [
         "/^k3s/.+\\.ya?ml$/",
         "/^infra/vps/cloud-config\\.yaml$/",
-        "/^packages/[^/]+/chart/templates/.+\\.ya?ml$/"
+        "/^packages/[^/]+/chart/templates/.+\\.ya?ml$/",
+        "/^benchmarks/network/.+\\.ya?ml$/"
       ],
       "matchStrings": [
         "repo: (?<registryUrl>https://\\S+)\\s+chart: (?<depName>[a-z0-9][a-z0-9-]*)\\s+version: (?<currentValue>\\S+)"
@@ -56,7 +58,7 @@
     },
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^k3s/.+\\.ya?ml$/"],
+      "managerFilePatterns": ["/^k3s/.+\\.ya?ml$/", "/^benchmarks/network/.+\\.ya?ml$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+tag: (?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"
       ]
@@ -206,13 +208,18 @@
       "versioning": "loose"
     },
     {
+      "description": "Docker versioning reads the `-k3s1` build as a fixed suffix, so it would never offer `-k3s2`.",
+      "matchPackageNames": ["rancher/k3s"],
+      "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-k3s(?<build>\\d+)$"
+    },
+    {
       "description": "Kubernetes can't skip minors, so each k3s minor is its own PR.",
-      "matchPackageNames": ["k3s-io/k3s"],
+      "matchPackageNames": ["k3s-io/k3s", "rancher/k3s"],
       "groupName": "k3s",
       "separateMultipleMinor": true
     },
     {
-      "matchPackageNames": ["k3s-io/k3s"],
+      "matchPackageNames": ["k3s-io/k3s", "rancher/k3s"],
       "matchUpdateTypes": ["minor", "major"],
       "dependencyDashboardApproval": true,
       "prBodyNotes": [
