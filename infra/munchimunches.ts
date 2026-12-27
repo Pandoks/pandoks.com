@@ -2,7 +2,7 @@ import * as cloudflare from '@pulumi/cloudflare';
 import { isProduction } from '@pandoks.com/infra/stack';
 
 if (isProduction) {
-  const { id: zoneId } = await cloudflare.getZone({ filter: { name: 'munchimunches.com' } });
+  const zoneId = cloudflare.getZoneOutput({ filter: { name: 'munchimunches.com' } }).id;
 
   new cloudflare.UniversalSslSetting('MunchimunchesUniversalSsl', { zoneId, enabled: true });
 

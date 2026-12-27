@@ -130,11 +130,11 @@ Related guides: [Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README
 
 ## Infrastructure
 
-| Stack        | Deployment                                                     |
-| :----------- | :------------------------------------------------------------- |
-| Personal     | Developer · isolated per-stack app API                         |
-| `dev`        | Admin · shared K3s, runners, backups, device login             |
-| `production` | CI on `main` only · site, prod API, Tailscale ACL, GitHub, OVH |
+| Stack        | Deployment                                                                                   |
+| :----------- | :------------------------------------------------------------------------------------------- |
+| Personal     | Developer · isolated per-stack app API                                                       |
+| `dev`        | Admin · shared K3s, runners, backups, device login                                           |
+| `production` | CI on `main` only · `pandoks.com`, `munchimunches.com`, prod API, Tailscale ACL, GitHub, OVH |
 
 - **AWS accounts** — Personal and `dev` use `pandoks-dev`; `production` uses `pandoks-production`.
 - **APIs** — `api.<name>.pandoks.com` (personal), `api.dev.pandoks.com`, and `api.pandoks.com`.
@@ -318,7 +318,7 @@ One-time admin bootstrap provisions AWS, Cloudflare, and GitHub prerequisites, t
 2. **IAM Identity Center (`us-west-1`)** — Enable SSO and assign your user `AdministratorAccess` on
    both accounts.
 3. **Providers** — Ensure GitHub repo admin, Cloudflare R2 + `pandoks.com` and `munchimunches.com`
-   zones, and OpenSSL 3.5+.
+   zones (`CloudflareApiKey` needs access to both), and OpenSSL 3.5+.
 
 Update repo config:
 
@@ -466,7 +466,7 @@ Release or rename conflicting S3 buckets, API domains, and Cloudflare/Hetzner re
 
 | Provider   | Update before switching accounts            |
 | :--------- | :------------------------------------------ |
-| Cloudflare | Domain and Pages project                    |
+| Cloudflare | Domains and Pages project                   |
 | GitHub     | Organization, repo, and GHCR registry       |
 | Tailscale  | Owner, domain, hostnames, and cluster admin |
 | OVH        | Application key and VPS                     |
