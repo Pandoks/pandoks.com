@@ -5,6 +5,7 @@ import { outputs as awsOutputs } from './aws.ts';
 import { outputs as apiOutputs } from './api.ts';
 import { outputs as githubOutputs } from './github.ts';
 import './website.ts';
+import './munchimunches.ts';
 import './dev.ts';
 
 let coreOutputs: Record<string, unknown> = {};
