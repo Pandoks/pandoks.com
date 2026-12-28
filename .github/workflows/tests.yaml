@@ -75,12 +75,17 @@ jobs:
         with:
           cache-provider: basic
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-${{ hashFiles('templates/mobile/package.json') }}
+
       - name: Generate Android project
         run: pnpm --filter @pandoks.com/mobile exec expo prebuild --platform android --no-install
 
       - name: Compile Android release
         working-directory: templates/mobile/android
-        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+        run: ./gradlew assembleRelease --build-cache -PreactNativeArchitectures=arm64-v8a
 
   test-mobile-template-ios:
     if: contains(fromJSON(inputs.jobs), 'mobile-template')
@@ -103,12 +108,23 @@ jobs:
         working-directory: templates/mobile/ios
         run: pod install
 
+      - name: Read Xcode version
+        id: xcode
+        run: echo "build=$(xcodebuild -version | awk '/Build version/ { print $3 }')" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/xcode-compilation
+          key: xcode-compilation-${{ steps.xcode.outputs.build }}-${{ hashFiles('templates/mobile/package.json') }}
+          restore-keys: xcode-compilation-${{ steps.xcode.outputs.build }}-
+
       - name: Compile iOS simulator release
         working-directory: templates/mobile/ios
         run: >-
           xcodebuild build -workspace MobileTemplate.xcworkspace -scheme MobileTemplate
           -configuration Release -destination 'generic/platform=iOS Simulator'
-          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES
+          COMPILATION_CACHE_CAS_PATH="${HOME}/Library/Caches/xcode-compilation"
 
   test-svelte-pkg:
     if: contains(fromJSON(inputs.jobs), 'svelte')
