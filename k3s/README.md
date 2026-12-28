@@ -7,33 +7,104 @@ overhead.
 
 ## Directory Structure
 
-```
-k3s/
-  bootstrap/                 # Helm charts + CRD providers (deploy <env> --bootstrap)
-    core/                    # MetalLB, cert-manager, kube-prometheus-stack, HAProxy ingress
-    local/                   # core
-    dev/                     # core + system-upgrade-controller CRDs
-    prod/                    # core + ArgoCD + system-upgrade-controller CRDs
-  base/                      # Shared resources for every environment
-    core/                    # MetalLB pool, cert-manager issuers, shared ClusterRoles, Tailscale credentials
-    apps/                    # References to apps/*/kube
-    monitoring/              # HAProxy Grafana dashboards
-  overlays/                  # deploy <env> (includes base + bootstrap/<env>)
-    local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, apps/*/kube/dev-patch.yaml
-    cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, etcd endpoints
-    dev/                     # cluster + bootstrap/dev
-    prod/                    # cluster + bootstrap/prod + ArgoCD and node-drainer RBAC
+Keep app resources in `apps/<app>/kube/` and cluster resources in `k3s/`. On a fresh cluster,
+`--bootstrap` installs the controllers and custom resource definitions (CRDs) first. The full
+overlay includes that bootstrap configuration again, plus the resources that use it.
+
+`k3s/base/` holds resources common to all environments. Under `k3s/overlays/`, local imports the
+base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
+
+| Path from the repo root | What goes here                                                                                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `k3s/bootstrap/core/`   | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress.    |
+| `k3s/bootstrap/local/`  | Add k3d prerequisites. Currently imports only the shared controllers.                                                                              |
+| `k3s/bootstrap/dev/`    | Add dev prerequisites, including the system upgrade CRDs.                                                                                          |
+| `k3s/bootstrap/prod/`   | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                      |
+| `k3s/base/core/`        | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
+| `k3s/base/apps/`        | Register apps that run in local, dev and prod.                                                                                                     |
+| `k3s/base/monitoring/`  | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
+| `k3s/overlays/local/`   | Add k3d settings to the base, including the fake secret store, Docker address range and local etcd endpoints.                                      |
+| `k3s/overlays/shared/`  | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
+| `k3s/overlays/dev/`     | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags.                                                                             |
+| `k3s/overlays/prod/`    | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main` and add `node-drainer` RBAC.                      |
+| `apps/<app>/kube/`      | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                    |
+
+To add an app, list its manifests in `apps/<app>/kube/kustomization.yaml` and register the directory
+once in [k3s/base/apps/kustomization.yaml](base/apps/kustomization.yaml).
+
+Only add a patch when an app setting differs. Keep `local-patch.yaml`, `dev-patch.yaml` or
+`prod-patch.yaml` with the app and list it under `patches` in the matching overlay. For example,
+[k3s/overlays/prod/kustomization.yaml](overlays/prod/kustomization.yaml) includes
+[apps/example/kube/prod-patch.yaml](../apps/example/kube/prod-patch.yaml) to set the ClickHouse
+backup bucket to `prod-backups`.
+
+[`pnpm cluster deploy`](../scripts/cluster/README.md) substitutes only the image variables.
+
+## Secrets
+
+Every credential in the cluster is an `ExternalSecret` that
+[External Secrets Operator](https://external-secrets.io) syncs from the `cluster-secrets`
+`ClusterSecretStore`, keeping the `Secret` names and keys the apps read:
+
+```mermaid
+flowchart LR
+  human["Pulumi.{stack}.yaml secrets<br/>(human inputs)"] --> pulumi[Pulumi]
+  generated["Tailscale OAuth client,<br/>origin certificate"] --> pulumi
+  pulumi -->|createClusterSecret| ssm["SSM /kubernetes/{prod or dev}/{Name}"]
+  pulumi -->|"access key: bootstrap cloud-config,<br/>then deploy-infra.yaml in prod"| aws["Secret external-secrets/external-secrets-aws"]
+  ssm --> store[ClusterSecretStore cluster-secrets]
+  aws --> store
+  store --> eso[ExternalSecret] --> secret[Secret]
 ```
 
-Pulumi stack outputs are substituted inline (`${Secret}`) by `pnpm cluster deploy`. See
-[scripts/cluster/README.md](../scripts/cluster/README.md) for the template variables.
+- **dev and prod** (`overlays/shared/cluster-secrets.yaml`): the AWS Parameter Store provider reads
+  `/kubernetes/dev/<Name>` (`/kubernetes/prod/` in prod) as the stack's `external-secrets-<stack>`
+  IAM user, which can only read and decrypt that path.
+- **local** (`overlays/local/cluster-secrets.yaml`): the `fake` provider serves committed
+  placeholders, so k3d needs no AWS login or Pulumi stack.
+
+To add one, write an `ExternalSecret` whose `remoteRef.key` is the name, publish it with
+`createClusterSecret` in `infra/kubernetes.ts`, and add a placeholder to the local store if the
+`local` overlay renders it. A missing key leaves the `ExternalSecret` not Ready and keeps the last
+synced `Secret`.
+
+ExternalSecrets refresh hourly; to sync a changed value now:
+
+```sh
+kubectl --context <context> -n <namespace> annotate externalsecret <name> \
+  force-sync="$(date +%s)" --overwrite
+```
+
+Grafana reads its admin password only when it first creates its database, so change it in Grafana
+too.
+
+### Rotating the External Secrets access key
+
+Only the `initialize` server writes `external-secrets/external-secrets-aws` on first boot, and VMs
+ignore user-data changes in every stage. In **dev**, updating the key does not replace servers, so
+update `external-secrets/external-secrets-aws` in the running cluster after `pulumi up --stack dev`.
+
+In **prod**, renaming `ExternalSecretsAccessKey` fails because
+[`protect`](https://www.pulumi.com/docs/iac/concepts/resources/options/protect/) blocks deletion,
+and [`retainOnDelete`](https://www.pulumi.com/docs/iac/concepts/resources/options/retainondelete/)
+would also leave the old key active in AWS.
+
+1. In `infra/kubernetes.ts`, keep the existing key. For prod only, create a second key for the same
+   IAM user and export it as `externalSecretsAccessKey`. Merge to `main`. After Pulumi runs,
+   `deploy-infra.yaml` uses `tag:ci-production` to update the Secret.
+2. If the workflow logged `No cluster found — skipping key sync`, keep the old key active until a
+   later deploy from `main` applies the Secret. Confirm the apply in the workflow log, then verify
+   ESO synced with the new key before revoking the old one.
+3. Merge `status: 'Inactive'` on the old prod key to revoke it. Verify another sync. The inactive
+   key still counts toward
+   [IAM's two-key limit](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html).
+   Deleting it before the next rotation requires separate approval to change its protections.
 
 ## Local Development
 
 For local development, we use [k3d](https://k3d.io/) to create a local k3s cluster.
 
-To setup the cluster, run the following command from the root of the project (`local` reads shared
-cluster outputs from the `dev` Pulumi stack):
+To setup the cluster, run the following command from the root of the project:
 
 ```sh
 pnpm local:init
@@ -54,13 +125,13 @@ pnpm local:build && pnpm local:push
 # Install base infrastructure (helm charts + CRDs)
 ./scripts/cluster/main.sh deploy local --bootstrap
 
-# Deploy local overlay (MetalLB IP patch + app dev patches; stack outputs substituted inline)
+# Deploy local overlay (placeholder secret store, MetalLB IP patch, local app patches)
 ./scripts/cluster/main.sh deploy local
 ```
 
 ## Cloud Clusters
 
-Pulumi provisions dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/vps.ts`;
+Pulumi provisions dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/vps.ts`, and
 `infra/vps/cloud-config.yaml` installs k3s and Tailscale. A cluster with no nodes creates no
 resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
 `dev-cluster-control-plane-12` (hostname, Kubernetes node, Tailscale device) at `10.0.1.12`.
@@ -87,36 +158,37 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
   the node keys.
 
 Before a stack's first node, attach its Public Cloud project to a vRack, set the project ID, and
-grant OVHcloud VM credentials `securityGroup` IAM permission.
+grant OVHcloud VM credentials `securityGroup` IAM permission. For production, only the owner sets
+`OvhCloudProjectId` on the `production` stack before merging a node change to `main`.
 
 ```sh
 pulumi config set --stack dev OvhCloudProjectId <project-id>
-# Only the owner sets the production project ID
-AWS_PROFILE=pandoks-production pulumi config set --stack production OvhCloudProjectId <project-id>
 ```
 
 Pulumi protects each node, so removing its number or replacing its machine fails the deploy.
-Removing a node takes two deploys, the same in every stage:
+Removing a node takes two deploys, the same in every stage.
 
 1. Add its number to the cluster's `retiring` list (e.g. `retiring: [21]`) and deploy, changing
-   nothing else on the node or its network. The node and its Tailscale key lose protection and the
-   machine gains delete hooks. Never edit a node on this deploy or while it is retiring because a
-   replacement either skips the drain (hooks come from the prior deploy) or triggers the hooks
-   against the replacement's `Node` and Tailscale device.
+   nothing else on the node or its network. The node and its Tailscale key lose `protect` and
+   `retainOnDelete`, and the machine gains delete hooks. Never edit a node on this deploy or while
+   it is retiring because a replacement either skips the drain (hooks come from the prior deploy) or
+   triggers the hooks against the replacement's `Node` and Tailscale device.
 2. Remove the number from its `nodes` row and from `retiring`, and deploy. Through the cluster's API
    proxy, Pulumi drains the node, waiting up to 15 minutes on PodDisruptionBudgets, and deletes its
    `Node`, which makes k3s remove its etcd member. Then it deletes the machine, with any data on its
    local volumes, and its Tailscale device.
 
-The second deploy needs `kubectl` and a tailnet identity that may drain nodes, meaning a cluster
-admin for `pulumi up --stack dev` or the production `main` deploy job as `tag:ci-production` with
-the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`. A failed drain or an unreachable API
-stops the deploy before `Node` and machine deletion with the machine untouched, though a failed
-drain leaves the node cordoned. If the Kubernetes `Node` is still present and you want to abandon
-retirement, restore the node's `nodes` entry, remove its number from `retiring`, and deploy to
-restore protection. On `dev` or local, once the node is healthy and safe for workloads, uncordon it
-on the intended context and confirm `spec.unschedulable` is cleared because `kubectl uncordon` can
-exit `0` on failure (production changes go through `main` only, with no manual writes). If draining
+The second deploy needs `kubectl` and a tailnet identity permitted to drain nodes, meaning a cluster
+admin for `pulumi up --stack dev` or the production `main` deploy job. In production,
+`deploy-infra.yaml` joins the tailnet once as `tag:ci-production` before `pulumi up` so both
+retirement hooks (with the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`) and the
+post-deploy External Secrets key sync share that session. A failed drain or an unreachable API stops
+the deploy before `Node` and machine deletion with the machine untouched, though a failed drain
+leaves the node cordoned. To abandon the retirement while the `Node` still exists, restore its
+`nodes` entry, remove its number from `retiring`, and deploy to restore protection. Once the node is
+healthy and safe for workloads, uncordon it (in production, as a manual fix the owner approves with
+exact command, target, and effect because `main` deploys do not uncordon nodes) and confirm
+`spec.unschedulable` is cleared because `kubectl uncordon` can exit `0` on failure. If draining
 moves the Tailscale operator and breaks the hook's connection, deploy again once it is back. If
 `afterDelete` Tailscale device removal fails, the Kubernetes `Node` and VM are already gone, so
 finish removal rather than rolling back by deleting the devices in the Tailscale admin console and
@@ -124,7 +196,7 @@ deploying again to remove the remaining key.
 
 - **Control-plane nodes:** change one per deploy, adding a replacement before retiring the old
   server so etcd keeps quorum.
-- **A dead node:** retire it normally; a `NotReady` node skips drain and deletes its `Node`
+- **A dead node:** retire it normally, since a `NotReady` node skips drain and deletes its `Node`
   (removing its etcd member) while etcd still has quorum.
 - **A whole cluster or stage:** add every node to `retiring` on deploy 1, then clear `nodes`,
   `retiring`, and `initialize` on deploy 2, deploying normally both times. Never run
@@ -133,23 +205,32 @@ deploying again to remove the remaining key.
   initializer. With no servers left in a cluster, hooks skip its API and remove `<stage>-<cluster>`.
   When no cluster in the stage has a server, they also remove devices tagged both `tag:k8s` and
   `tag:<stage>` (such as Grafana and ArgoCD).
-- **After quorum loss:** the API is down so drain cannot run. On a surviving server, stop `k3s` (and
-  stop any other surviving nodes first), run `k3s server --cluster-reset` with the server flags from
-  `k3s.service` (`--node-ip`, `--advertise-address`, `--tls-san`, plus the S3 flags and
-  `k3s.service.env` token if restoring a snapshot) because `infra/vps/cloud-config.yaml` writes them
-  to the systemd unit rather than `/etc/rancher/k3s/config.yaml`, then start `k3s` normally without
-  `--cluster-reset` ([k3s etcd-snapshot docs](https://docs.k3s.io/cli/etcd-snapshot)). Clear
-  `/var/lib/rancher/k3s/server/db/` on any other surviving server before starting it, then retire
-  the dead servers once the API returns. In production, treat host recovery as a manual exception
-  that the owner approves and runs directly.
+- **After quorum loss:** the API is down so drain cannot run. Stop `k3s` and `k3s-agent` on all
+  surviving nodes first. On one surviving server, load both `K3S_TOKEN` and `K3S_AGENT_TOKEN` from
+  `k3s.service.env` (required even without a snapshot so the normal restart does not fail on newer
+  credentials) and run a one-off `k3s server --cluster-reset` with the flags from `k3s.service`
+  (`--node-ip`, `--advertise-address`, `--tls-san`, plus S3 flags if restoring a snapshot), omitting
+  `--server` because `--cluster-reset` exits `1` when it is set (`cloud-config.yaml` writes flags to
+  the unit rather than `config.yaml`), then start `k3s` normally
+  ([k3s etcd-snapshot docs](https://docs.k3s.io/cli/etcd-snapshot)). On each other surviving server,
+  back up then move aside or remove `/var/lib/rancher/k3s/server/db/`, set
+  `--server=https://<reset-server-ip>:6443` in `k3s.service` (replacing `--cluster-init` or a dead
+  server), reload systemd, and start `k3s`. Point stopped workers' `k3s-agent.service` at a
+  reachable server if needed, reload systemd, start `k3s-agent`, verify recovery, then retire the
+  dead servers. In production, treat host recovery as an owner-approved manual exception (exact
+  command, target, and effect).
 
 OVHcloud VMs use an explicit security group allowing IPv4 and IPv6 UDP `41641` and the vRack private
 CIDR, and host nftables accepts nothing new on the public interface except Tailscale's UDP port and
 ICMPv6, NodePorts included. The API stays reachable on the private network and the tailnet, and the
-Tailscale operator (`<stage>-cluster`) is the supported login path. Host nftables drops forwarded
-pod and non-root IPv4 and IPv6 access to cloud instance metadata, while root on `hostNetwork` keeps
-access because cloud-init runs as root and host-network root is trusted (meaning root `hostNetwork`
-pods can read VM user-data).
+Tailscale operator (`<stage>-cluster`) is the supported login path. Workers receive only the K3s
+agent token, with no server join token, S3 backup keys, Tailscale operator OAuth secret, or External
+Secrets AWS key. Control-plane servers add the server join token and R2 backup keys, and only the
+`initialize` server receives the `external-secrets-aws` and Tailscale operator OAuth keys. Host
+nftables drops forwarded pod and non-root IPv4 and IPv6 access to cloud instance metadata, while
+root on `hostNetwork` keeps access because cloud-init runs as root and host-network root is trusted.
+Root `hostNetwork` pods (such as the MetalLB speaker on every node) can read that node's VM user
+data, including the role-scoped secrets above.
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)
@@ -159,7 +240,7 @@ kubectl --context <tailscale-context> get pods
 # Install base infrastructure (helm charts + CRDs)
 ./scripts/cluster/main.sh deploy prod --bootstrap
 
-# Deploy overlay (tailscale operator + system-upgrade controller; stack outputs substituted inline)
+# Deploy overlay (AWS secret store, tailscale operator, system-upgrade controller)
 ./scripts/cluster/main.sh deploy prod
 ```
 
@@ -168,11 +249,12 @@ For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
 ### ArgoCD (prod)
 
 `bootstrap/prod` installs ArgoCD, and `overlays/prod/argocd.yaml` adds the `prod-cluster`
-Application, its credentials, the `node-drainer` ClusterRole and binding, and a repo-server sidecar
-(`packages/argocd`) that renders kustomize with Pulumi stack outputs. Once the first `deploy prod`
-creates the Application, ArgoCD syncs `k3s/overlays/prod` from `main`. The `deploy-infra.yaml`
-workflow triggers a hard refresh when `k3s/**`, `apps/*/kube/**`, or `scripts/cluster/**` changes,
-and fails unless prod becomes Synced and Healthy at `main` within 10 minutes.
+Application, the `node-drainer` ClusterRole and binding, and a repo-server sidecar
+(`packages/argocd`) that renders kustomize with the image variables. ArgoCD reads the public repo
+anonymously and never sees a secret. Once the first `deploy prod` creates the Application, ArgoCD
+syncs `k3s/overlays/prod` from `main`. The `deploy-infra.yaml` workflow triggers a hard refresh when
+`k3s/**`, `apps/*/kube/**`, or `scripts/cluster/**` changes, and fails unless prod becomes Synced
+and Healthy at `main` within 10 minutes.
 
 ## k9s
 
@@ -264,10 +346,11 @@ patches in its etcd endpoints with a `HelmChartConfig` because they're environme
 ### Structure
 
 ```
-k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, Grafana secret, HelmChart
+k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, HelmChart
 k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig with k3d control plane IPs (172.30.0.4-6)
-k3s/overlays/cluster/prom-etcd-config.yaml     → HelmChartConfig with control plane IPs (10.0.1.10-12)
-k3s/base/core/monitoring.yaml                  → Grafana service exposed via Tailscale (<stage>-grafana)
+k3s/overlays/shared/prom-etcd-config.yaml      → HelmChartConfig with control plane IPs (10.0.1.10-12)
+k3s/base/core/monitoring.yaml                  → Grafana Service and ExternalSecret
+k3s/overlays/<stage>/<stage>-patch.yaml        → Tailscale access to <stage>-grafana (dev and prod)
 k3s/base/monitoring/                           → HAProxy Grafana dashboards
 ```
 

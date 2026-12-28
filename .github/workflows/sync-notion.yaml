@@ -10,6 +10,7 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    environment: production
     env:
       AWS_PROFILE: pandoks-production
     steps:
