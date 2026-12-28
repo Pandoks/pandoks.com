@@ -4,7 +4,8 @@ Shared helpers for the end-to-end suites that test charts and apps on the local 
 with [Ginkgo v2](https://onsi.github.io/ginkgo/) and [Gomega](https://onsi.github.io/gomega/). This
 module has no specs of its own: each package keeps its suite in its own `e2e/` directory, so a
 change to one package only runs that package's suite. CI runs them from `e2e.yaml`, between building
-and publishing the images.
+and publishing the images. A run that built no images skips a suite whose inputs already passed on
+the branch or `main`.
 
 The helpers (`e2e.go`):
 
