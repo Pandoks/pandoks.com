@@ -192,3 +192,5 @@ config:
     pOEISHaClKuvseHlEx8hKUOVmg5VcnrCBRQAAAAAAAAAAAAAAAAAAAAAAAYOGB8k
     Jg==
     -----END CERTIFICATE-----
+  pandoks.com:DeviceLoginDeviceNames:
+    - pandoks-macbook-pro
