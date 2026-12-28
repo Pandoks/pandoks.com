@@ -55,6 +55,14 @@ export const webhookHandler = async (
     const parameterUrl = `https://console.aws.amazon.com/systems-manager/parameters/${encodeURIComponent(
       encodeURIComponent(parameterName)
     )}/description?region=${env.AWS_REGION}`;
+    const domainLabels = env.DOMAIN.split('.');
+    const isProduction = domainLabels.length === 3;
+    const stack = isProduction ? 'production' : domainLabels[1];
+    const commandPrefix = isProduction ? 'mise -E production exec -- ' : '';
+    const actionHeader = isProduction
+      ? '[ACTION] Set the stack secret, then merge Pulumi.production.yaml to main through a PR:'
+      : `[ACTION] Set the stack secret on ${stack}:`;
+
     console.log(
       [
         '=== NOTION WEBHOOK VERIFICATION TOKEN CAPTURED ===',
@@ -62,8 +70,8 @@ export const webhookHandler = async (
         '[URL] Open this in AWS Console:',
         parameterUrl,
         '',
-        '[ACTION] Set the stack secret, then merge Pulumi.production.yaml to main through a PR:',
-        `aws ssm get-parameter --region ${env.AWS_REGION} --name ${parameterName} --with-decryption --query Parameter.Value --output text | pulumi config set --secret --stack production NotionWebhookVerificationToken`,
+        actionHeader,
+        `(token=$(${commandPrefix}aws ssm get-parameter --region ${env.AWS_REGION} --name ${parameterName} --with-decryption --query Parameter.Value --output text) && [ -n "$token" ] && printf '%s' "$token" | ${commandPrefix}pulumi config set --secret --stack ${stack} NotionWebhookVerificationToken)`,
         '',
         '[REMINDER] Delete the temporary SSM parameter after the secret is set.'
       ].join('\n')
