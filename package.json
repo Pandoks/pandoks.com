@@ -20,7 +20,7 @@
     "lint": "./scripts/lint/main.sh",
     "test": "./scripts/test/main.sh",
     "check:infra": "tsc -p .",
-    "check": "pnpm -r --if-present check && pnpm check:infra"
+    "check": "pnpm -r --no-sort --include-workspace-root --if-present '/^check(:infra)?$/'"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261104.1",
