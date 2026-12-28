@@ -318,7 +318,7 @@ One-time admin bootstrap provisions AWS, Cloudflare, and GitHub prerequisites, t
 2. **IAM Identity Center (`us-west-1`)** — Enable SSO and assign your user `AdministratorAccess` on
    both accounts.
 3. **Providers** — Ensure GitHub repo admin, Cloudflare R2 + `pandoks.com` and `munchimunches.com`
-   zones (`CloudflareApiKey` needs access to both), and OpenSSL 3.5+.
+   zones (production's `CloudflareApiKey` needs access to both), and OpenSSL 3.5+.
 
 Update repo config:
 
