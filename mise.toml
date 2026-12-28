@@ -43,27 +43,25 @@ python.uv_venv_auto = "source" # auto-activate uv-created .venvs (uv.lock projec
 [env]
 # uv resolves interpreters from PATH (mise's python) instead of downloading its own
 UV_PYTHON_PREFERENCE = "system"
-AWS_CONFIG_FILE = """
-{%- if env.GITHUB_ACTIONS -%}
-  {{ env.HOME }}/.aws/config
-{%- else -%}
-  {{ config_root }}/.aws/config
-{%- endif -%}
-"""
-AWS_SHARED_CREDENTIALS_FILE = """
-{%- if env.GITHUB_ACTIONS -%}
-  {{ env.HOME }}/.aws/credentials
-{%- else -%}
-  {{ env.HOME }}/.pandoks/device-login/credentials
-{%- endif -%}
-"""
-# default to non-production; CI jobs opt into pandoks-production via env
+AWS_CONFIG_FILE = "{{ env.HOME if env.GITHUB_ACTIONS else config_root }}/.aws/config"
+AWS_SHARED_CREDENTIALS_FILE = "{{ env.HOME }}/{{ '.aws' if env.GITHUB_ACTIONS else '.pandoks/device-login' }}/credentials"
+# default to non-production; `mise -E production` or a CI job's env opts into pandoks-production
 AWS_PROFILE = """
-{%- set_global profile = '' -%}
-{%- if env.AWS_PROFILE and (env.GITHUB_ACTIONS or env.AWS_PROFILE != 'pandoks-production') -%}
-  {%- set_global profile = env.AWS_PROFILE -%}
+{%- if 'production' in mise_env | default(value=[]) -%}
+  pandoks-production
+{%- elif env.AWS_PROFILE and (env.GITHUB_ACTIONS or env.AWS_PROFILE != 'pandoks-production') -%}
+  {{ env.AWS_PROFILE }}
 {%- elif not env.GITHUB_ACTIONS and (env.HOME ~ '/.pandoks/device-login/profile') is file -%}
-  {%- set_global profile = read_file(path=env.HOME ~ '/.pandoks/device-login/profile') | trim -%}
+  {{ read_file(path=env.HOME ~ '/.pandoks/device-login/profile') | trim or 'pandoks-dev' }}
+{%- else -%}
+  pandoks-dev
 {%- endif -%}
-{{- profile or 'pandoks-dev' -}}
+"""
+# NOTE: the else keeps the value CI jobs and bootstrap.sh set; empty means Pulumi.yaml's bucket
+PULUMI_BACKEND_URL = """
+{%- if 'production' in mise_env | default(value=[]) -%}
+  s3://pandoks-pulumi-state?endpoint=3c8d5c4cf3f877d2b7e81dd40485bdc5.r2.cloudflarestorage.com&region=auto&s3ForcePathStyle=true&awssdk=v2&profile=pandoks-pulumi-state
+{%- else -%}
+  {{ env.PULUMI_BACKEND_URL | default(value='') }}
+{%- endif -%}
 """
