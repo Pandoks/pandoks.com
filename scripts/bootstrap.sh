@@ -292,6 +292,8 @@ main() {
   ensure_mise_tools
   ensure_pnpm_dependencies
 
+  unset PULUMI_BACKEND_URL
+
   bootstrap_prod
   bootstrap_dev
 
