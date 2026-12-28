@@ -1,0 +1,37 @@
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: cluster-secrets
+spec:
+  provider:
+    aws:
+      prefix: /kubernetes/dev/
+
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: tailscale
+  namespace: kube-system
+spec:
+  target:
+    template:
+      data:
+        operator-config: |
+          operatorConfig:
+            hostname: "dev-cluster"
+            defaultTags:
+              - tag:k8s-operator
+              - tag:k8s
+              - tag:dev
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kube-prometheus-stack-grafana
+  namespace: monitoring
+  annotations:
+    tailscale.com/expose: 'true'
+    tailscale.com/hostname: dev-grafana
+    tailscale.com/tags: tag:k8s,tag:dev

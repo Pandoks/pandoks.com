@@ -1,4 +1,5 @@
 import { isProduction, STAGE_NAME } from '@pandoks.com/infra/stack';
+import { externalSecretsAccessKey } from '../kubernetes.ts';
 import { secrets } from '../secrets.ts';
 import { backupBucket, s3Endpoint } from '../storage.ts';
 import { kubernetesOperatorOauthClient, tailscaleAcl } from '../tailscale.ts';
@@ -50,6 +51,8 @@ for (const [name, cluster] of Object.entries(CLUSTERS)) {
     providers: PROVIDERS,
     k3sToken: secrets.hetzner.K3sToken,
     environment: {
+      EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID: externalSecretsAccessKey.id,
+      EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY: externalSecretsAccessKey.secret,
       KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: kubernetesOperatorOauthClient?.id,
       KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: kubernetesOperatorOauthClient?.key,
       S3_HOST: s3Endpoint,

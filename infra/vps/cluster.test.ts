@@ -170,24 +170,31 @@ const refusals: [string, () => unknown, RegExp][] = [
     /other hardware on the ovh network/
   ],
   [
-    'a private network that is not a /16',
-    () => plan({ network: { ...NETWORK, cidr: '10.0.1.0/24' }, pools: {} }),
-    /private IPv4 network/
+    'a network overlapping the K3s pods',
+    () => plan({ network: { ...NETWORK, cidr: '10.42.0.0/16' }, pools: {} }),
+    /overlaps/
   ],
   [
-    'a public network that would allow public access to cluster ports',
-    () => plan({ network: { ...NETWORK, cidr: '203.0.0.0/16' }, pools: {} }),
-    /private IPv4 network/
-  ],
-  [
-    'an invalid private address',
-    () => plan({ network: { ...NETWORK, cidr: '10.256.0.0/16' }, pools: {} }),
-    /private IPv4 network/
+    'a network overlapping the K3s services',
+    () => plan({ network: { ...NETWORK, cidr: '10.43.0.0/16' }, pools: {} }),
+    /overlaps/
   ]
 ];
 
 for (const [name, planInvalid, message] of refusals) {
   void test(`planning refuses ${name}`, () => {
     assert.throws(planInvalid, message);
+  });
+}
+
+for (const cidr of [
+  '10.0.1.0/24',
+  '10.256.0.0/16',
+  '203.0.0.0/16',
+  '172.15.0.0/16',
+  '172.32.0.0/16'
+]) {
+  void test(`planning refuses ${cidr} outside private IPv4 /16 networks`, () => {
+    assert.throws(() => plan({ network: { ...NETWORK, cidr }, pools: {} }), /private IPv4 network/);
   });
 }

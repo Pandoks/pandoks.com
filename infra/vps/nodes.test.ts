@@ -62,6 +62,8 @@ async function deploy(createClusters: () => void, config: Record<string, string>
 }
 
 const ENVIRONMENT = {
+  EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID: 'external-access-key',
+  EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY: 'external-secret-key',
   KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: 'client-id',
   KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: 'client-secret',
   S3_HOST: 's3.example.com',
@@ -299,6 +301,8 @@ void test('a second cluster gets its own network, addresses, tokens, snapshots a
       assert.ok(!userData(workerNode).includes(credential));
     }
     for (const credential of [
+      ENVIRONMENT.EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID,
+      ENVIRONMENT.EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY,
       ENVIRONMENT.KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID,
       ENVIRONMENT.KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET
     ]) {
@@ -328,6 +332,9 @@ void test('a second cluster gets its own network, addresses, tokens, snapshots a
       assert.ok(argument, key);
       return parse(argument.slice(prefix.length));
     };
+    assert.ok(initializer.secret.includes('external-secrets-aws'));
+    assert.equal(literal('access-key-id'), ENVIRONMENT.EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID);
+    assert.equal(literal('secret-access-key'), ENVIRONMENT.EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY);
     assert.deepEqual(literal('tailscale-oauth'), {
       oauth: {
         clientId: ENVIRONMENT.KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID,
@@ -379,7 +386,7 @@ case "$url" in
     case " ${answering} " in *" $url "*) ;; *) exit 7 ;; esac ;;
   *) exit 1 ;;
 esac`,
-      kubectl: `if [ "$1 $2" = "create secret" ]; then printf '%s\\0' "$@" > "${directory}/secret"; fi`,
+      kubectl: `if [ "$1 $2" = "create secret" ]; then printf '%s\\0' "$@" >> "${directory}/secret"; fi`,
       sleep: `echo >> "${directory}/sleeps"
 [ "$(wc -l < "${directory}/sleeps")" -lt 3 ] || exit 42`
     };

@@ -106,6 +106,12 @@ export function createCluster<P extends ProviderSpec>({
             ].join(' '),
             TAILSCALE_HOSTNAME: node.hostname,
             REGISTRATION_TAILNET_AUTH_KEY: registrationTailnetAuthKey.key,
+            EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID: node.initialize
+              ? environment.EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID
+              : '',
+            EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY: node.initialize
+              ? environment.EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY
+              : '',
             KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: node.initialize
               ? environment.KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID
               : '',
