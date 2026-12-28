@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import * as cloudflare from '@pulumi/cloudflare';
 import { STAGE_NAME } from '@pandoks.com/infra/stack';
 import { EXAMPLE_DOMAIN } from './dns.ts';
+import { createClusterSecret } from './kubernetes.ts';
 
 // NOTE: a new stage or key needs a new CSR here and its key set as secret HetznerOriginTlsKey:
 // openssl req -new -newkey rsa:2048 -nodes -keyout <key> \
@@ -21,4 +22,4 @@ const hetznerOriginCert = new cloudflare.OriginCaCertificate(
   }
 );
 
-export const outputs = { HetznerOriginTlsCrt: hetznerOriginCert.certificate };
+createClusterSecret({ name: 'HetznerOriginTlsCrt', value: hetznerOriginCert.certificate });
