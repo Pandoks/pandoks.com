@@ -1,5 +1,6 @@
 import * as pulumi from '@pulumi/pulumi';
 import { isProduction, STAGE_NAME } from '@pandoks.com/infra/stack';
+import { externalSecretsAccessKey } from '../kubernetes.ts';
 import { secrets } from '../secrets.ts';
 import { backupBucket, s3Endpoint } from '../storage.ts';
 import { kubernetesOperatorOauthClient, tailscaleAcl, TAILNET_DNS_NAME } from '../tailscale.ts';
@@ -46,8 +47,6 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
       }
     };
 
-export const retiring = Object.values(CLUSTERS).some((cluster) => cluster.retiring?.length);
-
 // NOTE: a delete finds its hooks by name after the node has left CLUSTERS, so these always register
 const retirementHooks = {
   beforeCreate: [
@@ -87,6 +86,8 @@ createClusters({
   providers: PROVIDERS,
   k3sToken: secrets.k8s.K3sToken,
   environment: {
+    EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID: externalSecretsAccessKey.id,
+    EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY: externalSecretsAccessKey.secret,
     KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: kubernetesOperatorOauthClient?.id,
     KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: kubernetesOperatorOauthClient?.key,
     S3_HOST: s3Endpoint,

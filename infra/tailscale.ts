@@ -1,4 +1,3 @@
-import type * as pulumi from '@pulumi/pulumi';
 import * as tailscale from '@pulumi/tailscale';
 import stringify from 'json-stringify-pretty-compact';
 import { isProduction, isCoreStack, STAGE_NAME } from '@pandoks.com/infra/stack';
@@ -74,7 +73,7 @@ if (isProduction) {
             app: {
               'tailscale.com/cap/kubernetes': [
                 {
-                  impersonate: { groups: ['node-drainer'] }
+                  impersonate: { groups: ['external-secrets-aws-writer', 'node-drainer'] }
                 }
               ]
             }
@@ -143,10 +142,3 @@ export const kubernetesOperatorOauthClient = isCoreStack
       { dependsOn: tailscaleAcl }
     )
   : undefined;
-
-export const outputs: Record<string, pulumi.Output<string>> = kubernetesOperatorOauthClient
-  ? {
-      KubernetesTailscaleOauthClientId: kubernetesOperatorOauthClient.id,
-      KubernetesTailscaleOauthClientSecret: kubernetesOperatorOauthClient.key
-    }
-  : {};

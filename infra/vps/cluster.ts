@@ -69,6 +69,9 @@ export function planCluster<P extends Hardware>({
     ) {
       throw new Error('Cluster CIDR ' + cidr + ' must be a private IPv4 network like 10.0.0.0/16');
     }
+    if (cidr === '10.42.0.0/16' || cidr === '10.43.0.0/16') {
+      throw new Error(`Cluster CIDR ${cidr} overlaps the K3s pod or service network`);
+    }
     ipPrefix = cidr.split('.').slice(0, 2).join('.');
   }
   const retiring = cluster.retiring ?? [];

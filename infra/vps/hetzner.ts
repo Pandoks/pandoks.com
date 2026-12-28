@@ -1,3 +1,4 @@
+import * as pulumi from '@pulumi/pulumi';
 import * as hcloud from '@pulumi/hcloud';
 import type { MachineArgs } from './nodes.ts';
 
@@ -5,6 +6,7 @@ type HetznerMachine = { provider: 'hetzner'; serverType: string; location: strin
 export type Hetzner = { machine: HetznerMachine };
 
 const VM_IMAGE = 'ubuntu-24.04';
+const firewallsByMonitor = new WeakMap<object, Map<string, hcloud.Firewall>>();
 
 export function vm({ serverType, location }: Omit<HetznerMachine, 'provider'>): HetznerMachine {
   return { provider: 'hetzner', serverType, location };
@@ -13,6 +15,28 @@ export function vm({ serverType, location }: Omit<HetznerMachine, 'provider'>): 
 export function createMachine({ node, renderUserData, options }: MachineArgs<Hetzner>) {
   const { serverType, location } = node.machine;
 
+  const monitor = pulumi.runtime.getMonitor();
+  let firewalls = monitor && firewallsByMonitor.get(monitor);
+  if (!firewalls) {
+    firewalls = new Map();
+    if (monitor) firewallsByMonitor.set(monitor, firewalls);
+  }
+
+  const [cluster] = node.name.split('-');
+  let firewall = firewalls.get(cluster);
+  if (!firewall) {
+    firewall = new hcloud.Firewall(
+      `${cluster}-firewall`,
+      {
+        rules: [
+          { direction: 'in', protocol: 'udp', port: '41641', sourceIps: ['0.0.0.0/0', '::/0'] }
+        ]
+      },
+      { protect: false, retainOnDelete: false }
+    );
+    firewalls.set(cluster, firewall);
+  }
+
   new hcloud.Server(
     node.name,
     {
@@ -20,6 +44,7 @@ export function createMachine({ node, renderUserData, options }: MachineArgs<Het
       serverType,
       location,
       image: VM_IMAGE,
+      firewallIds: [firewall.id.apply(Number)],
       deleteProtection: options.protect,
       rebuildProtection: options.protect,
       userData: renderUserData()

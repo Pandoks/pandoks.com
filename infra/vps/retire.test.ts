@@ -257,35 +257,42 @@ function stubTailscale(
 ) {
   const deleted: string[] = [];
   const operatorTags = ['tag:k8s-operator', 'tag:k8s', 'tag:dev'];
-  context.mock.method(globalThis, 'fetch', (url: string, { method = 'GET' }: RequestInit = {}) => {
-    if (url.endsWith('/oauth/token')) {
-      appendFileSync(calls, 'tailscale\n\n');
-      return Response.json({ access_token: 'token' }, { status: token });
+  context.mock.method(
+    globalThis,
+    'fetch',
+    (url: string, { method = 'GET', body }: RequestInit = {}) => {
+      if (url.endsWith('/oauth/token')) {
+        assert.ok(body instanceof URLSearchParams);
+        assert.equal(body.get('client_id'), 'id');
+        assert.equal(body.get('client_secret'), 'secret');
+        appendFileSync(calls, 'tailscale\n\n');
+        return Response.json({ access_token: 'token' }, { status: token });
+      }
+      if (method === 'DELETE') {
+        deleted.push(url.slice(url.lastIndexOf('/') + 1));
+        return new Response(undefined, { status: deletion });
+      }
+      return Response.json(
+        {
+          devices: [
+            { nodeId: 'retired', hostname: NODE },
+            { nodeId: 'neighbor', hostname: `${NODE}0`, tags: ['tag:dev'] },
+            { nodeId: 'retired-duplicate', hostname: NODE },
+            { nodeId: 'prefix', hostname: 'dev' },
+            { nodeId: 'predev-node', hostname: 'predev-east-control-plane-2' },
+            { nodeId: 'predev-proxy', hostname: 'predev-east' },
+            { nodeId: 'proxy', hostname: 'dev-east', tags: operatorTags },
+            { nodeId: 'west', hostname: 'dev-west', tags: operatorTags },
+            { nodeId: 'worker', hostname: 'dev-west-worker-2', tags: ['tag:dev'] },
+            { nodeId: 'grafana', hostname: 'dev-grafana', tags: ['tag:k8s', 'tag:dev'] },
+            { nodeId: 'argocd', hostname: 'dev-argocd', tags: ['tag:dev', 'tag:k8s'] },
+            { nodeId: 'prod', hostname: 'prod-grafana', tags: ['tag:k8s', 'tag:prod'] }
+          ]
+        },
+        { status: list }
+      );
     }
-    if (method === 'DELETE') {
-      deleted.push(url.slice(url.lastIndexOf('/') + 1));
-      return new Response(undefined, { status: deletion });
-    }
-    return Response.json(
-      {
-        devices: [
-          { nodeId: 'retired', hostname: NODE },
-          { nodeId: 'neighbor', hostname: `${NODE}0`, tags: ['tag:dev'] },
-          { nodeId: 'retired-duplicate', hostname: NODE },
-          { nodeId: 'prefix', hostname: 'dev' },
-          { nodeId: 'predev-node', hostname: 'predev-east-control-plane-2' },
-          { nodeId: 'predev-proxy', hostname: 'predev-east' },
-          { nodeId: 'proxy', hostname: 'dev-east', tags: operatorTags },
-          { nodeId: 'west', hostname: 'dev-west', tags: operatorTags },
-          { nodeId: 'worker', hostname: 'dev-west-worker-2', tags: ['tag:dev'] },
-          { nodeId: 'grafana', hostname: 'dev-grafana', tags: ['tag:k8s', 'tag:dev'] },
-          { nodeId: 'argocd', hostname: 'dev-argocd', tags: ['tag:dev', 'tag:k8s'] },
-          { nodeId: 'prod', hostname: 'prod-grafana', tags: ['tag:k8s', 'tag:prod'] }
-        ]
-      },
-      { status: list }
-    );
-  });
+  );
   return deleted;
 }
 

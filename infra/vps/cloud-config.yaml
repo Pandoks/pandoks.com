@@ -180,6 +180,13 @@ runcmd:
     )" \
         --dry-run=client -o yaml | kubectl apply --server-side -f -
 
+      kubectl create namespace external-secrets --dry-run=client -o yaml | kubectl apply --server-side -f -
+      kubectl create secret generic external-secrets-aws \
+        --namespace external-secrets \
+        --from-literal=access-key-id="${EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID}" \
+        --from-literal=secret-access-key="${EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY}" \
+        --dry-run=client -o yaml | kubectl apply --server-side -f -
+
       kubectl create namespace tailscale --dry-run=client -o yaml | kubectl apply --server-side -f -
 
       kubectl wait --for=create --for=condition=Established crd/helmcharts.helm.cattle.io --timeout=300s

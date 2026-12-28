@@ -39,6 +39,7 @@ class RecordingMonitor extends MockMonitor {
     request: RegisterResourceRequest,
     callback: (error: unknown, response: unknown) => void
   ) {
+    assert.ok(!this.registrations.has(request.getName()), `duplicate ${request.getName()}`);
     this.registrations.set(request.getName(), {
       type: request.getType(),
       inputs: request.getObject()?.toJavaScript() ?? {},
@@ -79,9 +80,10 @@ async function deploy(
   { config = {}, vnis, images, invokes }: DeployOptions = {}
 ) {
   const imageId = randomUUID();
+  let firewallId = 0;
   const monitor = new RecordingMonitor({
-    newResource: ({ name, inputs }) => ({
-      id: `${name}-id`,
+    newResource: ({ name, type, inputs }) => ({
+      id: type === FIREWALL ? String(++firewallId) : `${name}-id`,
       state: { ...(inputs as Record<string, unknown>), key: `${name}-key` }
     }),
     call: ({ token, inputs }) => {
@@ -132,6 +134,8 @@ async function captureRejections<T>(run: () => Promise<T>) {
 }
 
 const ENVIRONMENT = {
+  EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID: 'external-access-key',
+  EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY: 'external-secret-key',
   KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: 'client-id',
   KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: 'client-secret',
   S3_HOST: 's3.example.com',
@@ -158,6 +162,8 @@ const CLUSTER_DEFAULTS = {
 };
 const STASH = 'pulumi:index:Stash';
 const SECURITY_GROUP = 'ovh:index/cloudSecurityGroup:CloudSecurityGroup';
+const FIREWALL = 'hcloud:index/firewall:Firewall';
+const NON_MACHINE_TYPES = [STASH, SECURITY_GROUP, FIREWALL];
 const SMALL = ovh.vm({ flavor: 'd2-4' });
 const LARGE = ovh.vm({ flavor: 'b2-7' });
 const TAILNET_VM = ovh.vm({ flavor: 'd2-4', region: 'US-WEST-OR-1' });
@@ -238,7 +244,7 @@ function addedNames(before: Map<string, Registration>, after: Map<string, Regist
 }
 
 function machineResources(registrations: Map<string, Registration>) {
-  return [...registrations].filter(([, { type }]) => type !== STASH && type !== SECURITY_GROUP);
+  return [...registrations].filter(([, { type }]) => !NON_MACHINE_TYPES.includes(type));
 }
 
 const DEFAULT_VRACK = ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11, region: 'US-EAST-VA-1' });
@@ -321,6 +327,17 @@ void test('OVH VM catalog is looked up once per project and region in a deployme
     first.get('fleet-server-10')!.inputs.imageId
   );
 
+  for (const [region, nodes] of [
+    ['US-EAST-VA-1', [10, 11]],
+    ['US-WEST-OR-1', [12, 13]]
+  ] as const) {
+    const group = `fleet-${region.toLowerCase()}-security-group`;
+    assert.equal(first.get(group)!.inputs.region, region);
+    for (const node of nodes) {
+      assert.deepEqual(first.get(`fleet-server-${node}`)!.inputs.securityGroupIds, [`${group}-id`]);
+    }
+  }
+
   const secondInvokes: Invoke[] = [];
   const second = await deployOvh(
     { primary: cluster({ servers: [10] }) },
@@ -357,6 +374,7 @@ void test('metal-only OVH clusters skip VM catalog lookups', async () => {
       { token: 'ovh:index/getServer:getServer', serviceName: 'ns2.example.com' }
     ]
   );
+  assert.ok(![...resources.values()].some(({ type }) => type === SECURITY_GROUP));
   assert.ok(resources.has('vrack-server-10'));
   assert.ok(resources.has('vrack-worker-20'));
   assert.ok(resources.has('tailnet-server-10'));
@@ -863,11 +881,14 @@ void test('a second cluster gets its own network, addresses, tokens, snapshots a
       assert.ok(!data.includes(credential));
     }
     for (const credential of [
+      ENVIRONMENT.EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID,
+      ENVIRONMENT.EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY,
       ENVIRONMENT.KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID,
       ENVIRONMENT.KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET
     ]) {
       assert.ok(!userData(joiningNode).includes(credential));
     }
+    assert.ok(initializer.setup.includes('netplan apply'));
     assert.ok(initializer.token);
     assert.equal(server.token, initializer.token);
     assert.ok(initializer.agentToken);
@@ -891,6 +912,9 @@ void test('a second cluster gets its own network, addresses, tokens, snapshots a
       assert.ok(argument, key);
       return parse(argument.slice(prefix.length));
     };
+    assert.ok(initializer.secret.includes('external-secrets-aws'));
+    assert.equal(literal('access-key-id'), ENVIRONMENT.EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID);
+    assert.equal(literal('secret-access-key'), ENVIRONMENT.EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY);
     assert.deepEqual(literal('tailscale-oauth'), {
       oauth: {
         clientId: ENVIRONMENT.KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID,
@@ -914,6 +938,7 @@ void test('a second cluster gets its own network, addresses, tokens, snapshots a
 function cloudConfig(registration: Registration) {
   return parse(userData(registration), { version: '1.1' }) as {
     hostname: string;
+    packages: string[];
     write_files: { path: string; content: string }[];
     runcmd: string[];
   };
@@ -935,8 +960,8 @@ async function installK3s(
   const directory = mkdtempSync(join(tmpdir(), 'k3s-install-'));
   try {
     const stubs = {
-      netplan: '',
-      systemctl: '',
+      netplan: `echo "netplan $*" >> "${directory}/setup"`,
+      systemctl: `echo "systemctl $*" >> "${directory}/setup"`,
       nft: fail === 'nft' ? 'exit 41' : '[ "$*" = "-f /etc/nftables.conf" ]',
       tailscale: `case "$*" in
   "up "*) ${fail === 'login' ? 'exit 44' : `echo "$*" > "${directory}/login"`} ;;
@@ -948,7 +973,7 @@ async function installK3s(
     echo 100.90.3.1 ;;
   "whois --json 100.85.4.7")
     ${fail === 'whois' ? 'exit 45' : ':'}
-    echo '{"Node":{"Name":${JSON.stringify(firstPeerName + '.lab.invalid.')},"Tags":${JSON.stringify(firstPeerTags)}},"UserProfile":{"DisplayName":"tag:control-plane"}}' ;;
+    echo '{"Node":{"Name":${JSON.stringify(firstPeerName + '.lab.invalid.')},"Tags":${JSON.stringify(fail === 'malformed-tags' ? 'tag:dev tag:control-plane' : firstPeerTags)}},"UserProfile":{"DisplayName":"tag:control-plane"}}' ;;
   "whois --json 100.90.3.1")
     echo '{"Node":{"Name":"dev-fleet-server-12.lab.invalid.","Tags":["tag:control-plane","tag:ec2","tag:dev"]}}' ;;
   *) exit 1 ;;
@@ -966,7 +991,7 @@ case "$url" in
     case " ${answering} " in *" $url "*) ;; *) exit 7 ;; esac ;;
   *) exit 1 ;;
 esac`,
-      kubectl: `if [ "$1 $2" = "create secret" ]; then printf '%s\\0' "$@" > "${directory}/secret"; fi`,
+      kubectl: `if [ "$1 $2" = "create secret" ]; then printf '%s\\0' "$@" >> "${directory}/secret"; fi`,
       sleep: `echo >> "${directory}/sleeps"
 [ "$(wc -l < "${directory}/sleeps")" -lt 3 ] || exit 42`
     };
@@ -989,6 +1014,7 @@ esac`,
       token,
       agentToken,
       k3sArguments,
+      setup: readFileSync(join(directory, 'setup'), 'utf8').trim().split('\n'),
       secret: readFileSync(join(directory, 'secret'), { encoding: 'utf8', flag: 'a+' }).split('\0'),
       login: readFileSync(join(directory, 'login'), 'utf8').trim(),
       pings: readFileSync(join(directory, 'pings'), { encoding: 'utf8', flag: 'a+' })
@@ -1288,6 +1314,8 @@ void test('tailnet joins require the requested server name, stage and control-pl
     { firstPeerTags: ['tag:dev', 'tag:control-plane-test'] },
     { firstPeerTags: ['tag:prod', 'tag:control-plane'] },
     { firstPeerTags: [] },
+    { fail: 'malformed-tags' },
+    { firstPeerName: 'dev-fleet-server-10-1' },
     { firstPeerName: 'dev-other-server-10' },
     { fail: 'whois' }
   ];
@@ -1304,6 +1332,45 @@ void test('tailnet joins require the requested server name, stage and control-pl
       ]);
     })
   );
+});
+
+void test('Hetzner VMs share one Tailscale firewall per cluster across locations', async () => {
+  const machine = hetzner.vm({ serverType: 'cx33', location: 'fsn1' });
+  const resources = await deployFleet({
+    neighbors: {
+      other: {
+        network: 'tailnet',
+        pools: {
+          server: { role: 'control-plane', machines: [{ machine, nodes: [10] }] },
+          worker: {
+            role: 'worker',
+            machines: [
+              { machine: hetzner.vm({ serverType: 'cx33', location: 'hel1' }), nodes: [20] }
+            ]
+          }
+        }
+      },
+      empty: {
+        network: 'tailnet',
+        pools: { server: { role: 'control-plane', machines: [{ machine, nodes: [] }] } }
+      }
+    }
+  });
+  const firewalls = [...resources].filter(([, { type }]) => type === FIREWALL);
+  assert.deepEqual(firewalls.map(([name]) => name).sort(), ['fleet-firewall', 'other-firewall']);
+  for (const [, firewall] of firewalls) {
+    assert.deepEqual(firewall.inputs.rules, [
+      { direction: 'in', protocol: 'udp', port: '41641', sourceIps: ['0.0.0.0/0', '::/0'] }
+    ]);
+  }
+  const other = resources.get('other-server-10')!;
+  const worker = resources.get('other-worker-20')!;
+  const fleet = resources.get('fleet-server-10')!;
+  assert.deepEqual(worker.inputs.firewallIds, other.inputs.firewallIds);
+  assert.notDeepEqual(fleet.inputs.firewallIds, other.inputs.firewallIds);
+  assert.ok(other.dependencies.includes('other-firewall'));
+  assert.ok(worker.dependencies.includes('other-firewall'));
+  assert.ok(fleet.dependencies.includes('fleet-firewall'));
 });
 
 void test('VMs and bare metal join one tailnet cluster across providers', async () => {
@@ -1335,10 +1402,15 @@ void test('VMs and bare metal join one tailnet cluster across providers', async 
     rebuildProtection: true,
     name: 'dev-fleet-server-10',
     serverType: 'cx33',
-    location: 'fsn1'
+    location: 'fsn1',
+    firewallIds: [1]
   });
   assert.deepEqual(first.replaceOnChanges, ['serverType']);
-  assert.deepEqual(first.dependencies, ['fleet-10', 'fleet-server-10-tailnet-key']);
+  assert.deepEqual(first.dependencies, [
+    'fleet-10',
+    'fleet-firewall',
+    'fleet-server-10-tailnet-key'
+  ]);
   const vm = grown.get('fleet-server-11')!;
   assert.equal(vm.inputs.region, 'US-WEST-OR-1');
   assert.deepEqual(vm.inputs.networks, [{ autoAssignPublicIp: true }]);
@@ -1398,7 +1470,8 @@ void test('VMs and bare metal join one tailnet cluster across providers', async 
     [first, 'k3s'],
     [latitude, 'k3s-agent']
   ] as const) {
-    const { write_files: files } = cloudConfig(node);
+    const { packages, write_files: files } = cloudConfig(node);
+    assert.ok(packages.includes('jq'));
     const firewall = files.find(({ path }) => path === '/etc/nftables.conf')!.content;
     assert.match(firewall, /iifname { "lo", "cni0", "tailscale0" } accept/);
     assert.doesNotMatch(firewall, /iifname .* ip saddr/);
@@ -1438,6 +1511,7 @@ void test('VMs and bare metal join one tailnet cluster across providers', async 
   ]);
 
   assert.deepEqual(initializer.k3sArguments.slice(0, 2), ['server', '--cluster-init']);
+  assert.ok(initializer.setup.includes('systemctl daemon-reload'));
   for (const { token, k3sArguments } of [vmJoin, instanceJoin]) {
     assert.equal(token, initializer.token);
     assert.deepEqual(k3sArguments.slice(0, 2), ['server', '--server=https://100.85.4.7:6443']);
@@ -1498,13 +1572,13 @@ for (const [retiring, machine] of [
     assert.equal(hetzner.rebuildProtection, retiring !== 10);
     assert.equal(resources.get('fleet-server-12')!.inputs.disableApiTermination, retiring !== 12);
     for (const [name, resource] of resources) {
-      if (resource.type === SECURITY_GROUP) continue;
       const retired =
         name.startsWith(machine) ||
         name === `fleet-${retiring}` ||
         (retiring === 20 && name === 'ovh:ns1.example.com');
-      assert.equal(resource.retainOnDelete, resource.type !== STASH && !retired, name);
-      assert.equal(resource.protect, resource.type !== STASH && !retired, name);
+      const protectedResource = !NON_MACHINE_TYPES.includes(resource.type) && !retired;
+      assert.equal(resource.retainOnDelete, protectedResource, name);
+      assert.equal(resource.protect, protectedResource, name);
       assert.deepEqual(resource.beforeCreate, retired ? ['refuse-create'] : [], name);
       assert.deepEqual(resource.beforeDelete, name === machine ? ['leave-cluster'] : [], name);
     }

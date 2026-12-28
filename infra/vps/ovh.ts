@@ -223,7 +223,8 @@ export function createMachine({ node, network, renderUserData, options }: Machin
               { direction: 'INGRESS', ethernetType: 'IPV4', remoteIpPrefix: network.cidr }
             ]
           : TAILSCALE_RULES
-      }
+      },
+      { protect: false, retainOnDelete: false }
     );
     securityGroups.set(cluster, securityGroup);
   }
