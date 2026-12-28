@@ -66,22 +66,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-node-pnpm
-        with:
-          filter: '@pandoks.com/mobile...'
 
       - &mobile-build-key
         name: Hash everything the native build reads
         id: mobile-build
-        shell: bash
         run: |
           inputs="${RUNNER_TEMP}/mobile-build-inputs"
           {
-            echo "${ImageOS}"
+            echo "${ImageOS} ${ImageVersion}"
             if [[ "${RUNNER_OS}" == macOS ]]; then xcodebuild -version; fi
-            grep -E '^(node|pnpm|java|ruby|cocoapods) = ' mise.toml
+            grep -E '^(node|java|ruby|cocoapods) = ' mise.toml
+            grep '"packageManager"' package.json
             git ls-tree HEAD .github/actions .github/workflows/tests.yaml pnpm-workspace.yaml
             pnpm --filter '@pandoks.com/mobile...' exec git rev-parse HEAD:./
-            pnpm --filter '@pandoks.com/mobile...' list --lockfile-only --depth Infinity --json
+            pnpm --filter '@pandoks.com/mobile...' list --depth Infinity --json
           } > "${inputs}"
           echo "key=mobile-build-${RUNNER_OS}-$(git hash-object "${inputs}")" >> "${GITHUB_OUTPUT}"
 
@@ -130,8 +128,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-node-pnpm
-        with:
-          filter: '@pandoks.com/mobile...'
 
       - *mobile-build-key
 
