@@ -1,7 +1,7 @@
 [tools]
 pnpm = "12.16.1"
 node = "24.22.2"
-go = "1.27.4"
+go = "1.27.5"
 uv = "0.13.6"
 python = "3.15.2"
 aws-cli = "2.39.3"
@@ -27,6 +27,15 @@ ruby = "4.0.9"
 java = "temurin-17.0.21+9"
 cocoapods = "1.17.0"
 maestro = { version = "2.11.0", version_prefix = "cli-" }
+
+[tools."http:aws_signing_helper"]
+# renovate: datasource=github-releases depName=aws/rolesanywhere-credential-helper
+version = "1.8.7"
+url = 'https://rolesanywhere.amazonaws.com/releases/{{ version }}/{{ arch(x64="X86_64", arm64="Aarch64") }}/{{ os(macos="MacOS/Sonoma", linux="Linux/Amzn2023") }}/aws_signing_helper'
+platforms.macos-arm64.checksum = "sha256:d0589f777a744c05c91668d720b8ceeded185ef29f35c97e0915d9c6163681c7"
+platforms.macos-x64.checksum = "sha256:11a23d7d9c02fbf2e01c69309778db075badb1c309838a7e07ec5d264eff2b95"
+platforms.linux-arm64.checksum = "sha256:d2af61935d63be1b3d1d5cb17421b5d7e8ae4d40de01a257620846272cfb6bad"
+platforms.linux-x64.checksum = "sha256:f11193c03ec71aec6f0f7523b734ba8d439f7c85dc09fa77011ea5e67ae33061"
 
 [settings]
 python.uv_venv_auto = "source" # auto-activate uv-created .venvs (uv.lock projects)
