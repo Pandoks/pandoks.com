@@ -8,6 +8,7 @@ import svelte from 'eslint-plugin-svelte';
 import reactHooks from 'eslint-plugin-react-hooks';
 import svelteParser from 'svelte-eslint-parser';
 import globals from 'globals';
+import eslintTsconfig from './tsconfig.eslint.json' with { type: 'json' };
 
 const gitignorePath = fileURLToPath(new URL('.gitignore', import.meta.url));
 
@@ -50,13 +51,7 @@ export default defineConfig([
       sourceType: 'module',
       globals: { ...globals.browser, ...globals.node },
       parserOptions: {
-        project: [
-          './tsconfig.json',
-          './tsconfig.eslint.json',
-          './apps/*/tsconfig.json',
-          './packages/*/tsconfig.json',
-          './templates/*/tsconfig.json'
-        ],
+        project: true,
         // TODO: https://github.com/typescript-eslint/typescript-eslint/issues/9504
         extraFileExtensions: ['.svelte'],
         tsconfigRootDir: import.meta.dirname
@@ -130,6 +125,18 @@ export default defineConfig([
 
       '@typescript-eslint/naming-convention': ['error', ...NAMING_CONVENTIONS]
     }
+  },
+
+  // NOTE: one program per file set; listing them all in `project` builds each one even to lint one file
+  {
+    files: ['packages/infra/**'],
+    languageOptions: {
+      parserOptions: { project: ['./tsconfig.json', './packages/infra/tsconfig.json'] }
+    }
+  },
+  {
+    files: eslintTsconfig.include,
+    languageOptions: { parserOptions: { project: './tsconfig.eslint.json' } }
   },
 
   // SVELTE RULES
