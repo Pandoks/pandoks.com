@@ -16,7 +16,7 @@ runs:
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: ${{ steps.mise-node.outputs.version }}
-        # NOTE: restoring the store on macOS takes longer than downloading it, and its size evicts other caches
+        # NOTE: on macOS restoring the store is no faster than downloading it, and saving it takes over 2 minutes
         cache: ${{ runner.os != 'macOS' && 'pnpm' || '' }}
 
     - name: Install pnpm dependencies
