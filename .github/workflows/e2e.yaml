@@ -28,17 +28,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # NOTE: a run that built images always tests them, since a rebuild can differ for the same source
+      - name: Hash everything the suite reads
+        id: suite-inputs
+        if: inputs.images == '[]'
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          git rev-parse "HEAD:packages/${PACKAGE}" "HEAD:k3s/base/core/${PACKAGE}.yaml" HEAD:packages/e2e \
+            HEAD:scripts/cluster HEAD:scripts/lib HEAD:.github/workflows/e2e.yaml HEAD:.github/actions/setup-mise \
+            HEAD:docker-compose.yaml HEAD:go.work HEAD:go.work.sum HEAD:mise.toml > "${RUNNER_TEMP}/suite-inputs"
+          echo "${ImageOS} ${ImageVersion}" >> "${RUNNER_TEMP}/suite-inputs"
+          echo "key=e2e-${PACKAGE}-$(git hash-object "${RUNNER_TEMP}/suite-inputs")" >> "${GITHUB_OUTPUT}"
+
       - name: Look for a passed suite with the same inputs
         id: passed-suite
         if: inputs.images == '[]'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: docker-compose.yaml
-          key: >-
-            e2e-${{ matrix.package }}-${{ hashFiles(format('packages/{0}/**', matrix.package),
-            format('k3s/base/core/{0}.yaml', matrix.package), 'packages/e2e/**', 'scripts/cluster/**', 'scripts/lib/**',
-            '.github/workflows/e2e.yaml', '.github/actions/setup-mise/**', 'docker-compose.yaml', 'go.work', 'go.work.sum',
-            'mise.toml') }}
+          path: ${{ runner.temp }}/suite-inputs
+          key: ${{ steps.suite-inputs.outputs.key }}
           lookup-only: true
 
       - name: Setup Go
@@ -85,5 +93,5 @@ jobs:
         if: inputs.images == '[]' && steps.passed-suite.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: docker-compose.yaml
-          key: ${{ steps.passed-suite.outputs.cache-primary-key }}
+          path: ${{ runner.temp }}/suite-inputs
+          key: ${{ steps.suite-inputs.outputs.key }}

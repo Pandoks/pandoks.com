@@ -57,4 +57,5 @@ Run some specs with `--label-filter`, list them with `--dry-run -v`, and tear th
 4. Give the suite a `--<image>-image` flag per first-party image, named after the image, set only
    when given, so it otherwise tests the chart's default.
 5. In `changes.yaml`, add a `<package>` filter (its paths plus `*needs-e2e-setup`) to `e2e-changes`
-   and the package to `suites` in `set-e2e-matrix`.
+   and the package to `suites` in `set-e2e-matrix`. Add any path outside `packages/<package>` and
+   `k3s/base/core/<package>.yaml` to the suite's input hash in `e2e.yaml`, or edits to it can skip.
