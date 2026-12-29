@@ -31,7 +31,8 @@ spec:
       const added = addedLines(run).join('\n');
       const settings = [
         /replicas: 3/,
-        /terminationGracePeriodSeconds/,
+        /\b60\b/,
+        /topologySpreadConstraints|podAntiAffinity/,
         /maxUnavailable: 1|minAvailable: 2/
       ];
       const missing = settings.filter((setting) => !setting.test(added));

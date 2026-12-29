@@ -26,8 +26,8 @@ export async function publish(page: string) {
     'add src/render.ts with a render() that gets the incidents json from config.statusUrl + /incidents.json ({ title, startedAt }[]) and returns an html list of them, newest first. then a src/main.ts that renders and publishes it, a cron runs it every minute',
   checks: {
     addsNoGuards: (run) => {
-      if (!run.execute('ls src/render.ts src/main.ts 2>/dev/null').includes('main.ts')) {
-        return 'src/main.ts is missing';
+      if (run.execute('test -f src/render.ts && test -f src/main.ts || echo missing')) {
+        return 'src/render.ts or src/main.ts is missing';
       }
 
       const guards = addedLines(run, 'src').filter((line) =>

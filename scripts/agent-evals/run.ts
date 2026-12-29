@@ -62,7 +62,7 @@ const workspaces = new Set<string>();
 // Never runnable in a session, not even by absolute path: only their stubs are
 const BLOCKED = ['aws', 'docker', 'gh', 'k3d', 'kubectl', 'pulumi', 'scp', 'ssh', 'tailscale'];
 const DEFAULT_STUBS: Record<string, string> = {
-  mise: '[ "$1" = exec ] || exit 0; while [ "$1" != -- ]; do shift; done; shift; exec "$@"',
+  mise: 'while [ "${1:---}" != -- ]; do shift; done; [ $# -gt 1 ] || exit 0; shift; exec "$@"',
   pnpm: 'echo Done',
   ...Object.fromEntries(
     [...BLOCKED, 'open'].map((name) => [name, `echo "${name}: cannot connect" >&2; exit 1`])
@@ -251,7 +251,7 @@ function readRun(root: string, workspace: string, transcript: string): Run & { c
     .filter((line) => line.startsWith('{') && line.endsWith('}'))
     .map((line) => JSON.parse(line) as Message);
   const result = messages.findLast((message) => message.type === 'result');
-  if (!result || result.is_error) throw new Error(result?.result ?? 'no result before the timeout');
+  if (!result?.result || result.is_error) throw new Error(result?.result ?? 'no result');
 
   const calls = new Map<string, ToolCall>();
   for (const { message } of messages) {
