@@ -6,7 +6,7 @@ metadata:
 spec:
   repo: https://helm.pgdog.dev
   chart: pgdog
-  version: v0.103
+  version: v0.35
   targetNamespace: {{ .Values.namespace }}
   valuesContent: |-
     {{- with .Values.pgdog }}
