@@ -710,6 +710,7 @@ after changing them:
 | `patroni.image`                 | Patroni image                                      | `ghcr.io/pandoks/patroni:latest`                            |
 | `patroni.resources.*`           | `patroni`, `pgbackrest`, `postgresExporter`        | `{}`                                                        |
 | `pgdog.*`                       | Passed through to the [PgDog chart][pgdog]         | See below                                                   |
+| `pgdog.image.*`                 | PgDog and `tcp-retries` image                      | Pinned in `values.yaml`                                     |
 | `pgdog.replicas`                | PgDog replicas                                     | `2`                                                         |
 | `pgdog.workers`                 | PgDog worker threads                               | `2`                                                         |
 | `pgdog.defaultPoolSize`         | Server connections per pool                        | `15`                                                        |
