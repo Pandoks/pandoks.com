@@ -11,6 +11,12 @@ on:
         type: string
         default: '{}'
     outputs:
+      previous-release:
+        description: Observed deploy/production revision for the release lease.
+        value: ${{ jobs.detect.outputs.previous-release }}
+      pulumi:
+        description: Whether production Pulumi inputs changed.
+        value: ${{ jobs.detect.outputs.pulumi }}
       checks:
         description: JSON list of the check groups to run.
         value: ${{ jobs.detect.outputs.checks }}
@@ -37,6 +43,8 @@ jobs:
   detect:
     runs-on: ubuntu-latest
     outputs:
+      previous-release: ${{ steps.released.outputs.previous }}
+      pulumi: ${{ steps.checks-changes.outputs.pulumi == 'true' }}
       checks: ${{ steps.set-checks-matrix.outputs.checks }}
       kubernetes-config: ${{ steps.security-changes.outputs.kubernetes == 'true' }}
       go-dependencies: ${{ steps.checks-changes.outputs.go == 'true' }}
@@ -48,10 +56,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Find the released source
+        id: released
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          previous=$(git ls-remote origin refs/heads/deploy/production | cut -f1)
+          if [[ -n "${previous}" ]]; then
+            git fetch --depth=1 origin "${previous}"
+            source=$(git show "${previous}:SOURCE_REVISION")
+          else
+            # NOTE: Compare the first release against an empty commit to select every build and check.
+            source=$(git -c user.name=ci -c user.email=ci@localhost commit-tree "$(git mktree </dev/null)" -m empty)
+          fi
+          printf 'previous=%s\nsource=%s\n' "${previous}" "${source}" >> "${GITHUB_OUTPUT}"
+
       - id: checks-changes
         if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          predicate-quantifier: some-with-excludes
+          base: ${{ steps.released.outputs.source }}
+          ref: ${{ steps.released.outputs.source && github.sha || '' }}
           filters: |
             needs-node-setup: &needs-node-setup
               - '.github/workflows/checks.yaml'
@@ -101,6 +127,7 @@ jobs:
               - *needs-mise-setup
             shell:
               - '**/*.sh'
+              - '.editorconfig'
               - '.shellcheckrc'
               - *needs-mise-setup
             helm:
@@ -125,11 +152,29 @@ jobs:
               - 'Pulumi*.yaml'
               - 'tsconfig.json'
               - *needs-node-setup
+            pulumi:
+              - 'Pulumi.yaml'
+              - 'Pulumi.production.yaml'
+              - '.github/workflows/deploy-infra.yaml'
+              - '.github/actions/setup-node-pnpm/**'
+              - '.github/actions/setup-mise/**'
+              - 'mise.toml'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.json'
+              - 'infra/**'
+              - 'packages/infra/**'
+              - 'apps/**'
+              - '!apps/example/**'
+              - 'packages/svelte/**'
 
       - id: security-changes
         if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          base: ${{ steps.released.outputs.source }}
+          ref: ${{ steps.released.outputs.source && github.sha || '' }}
           filters: |
             kubernetes:
               - 'k3s/**'
@@ -140,6 +185,8 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          base: ${{ steps.released.outputs.source }}
+          ref: ${{ steps.released.outputs.source && github.sha || '' }}
           filters: |
             needs-node-setup: &needs-node-setup
               - '.github/workflows/tests.yaml'
@@ -166,6 +213,18 @@ jobs:
             prettier:
               - 'packages/prettier/**'
               - *needs-node-setup
+            release:
+              - 'scripts/ci/**'
+              - 'scripts/lib/**'
+              - 'apps/example/kube/**'
+              - 'packages/*/chart/Chart.yaml'
+              - 'k3s/components/images/**'
+              - '.github/workflows/changes.yaml'
+              - '.github/workflows/pipeline.yaml'
+              - '.github/workflows/publish.yaml'
+              - '.github/workflows/tests.yaml'
+              - '.github/actions/setup-mise/**'
+              - 'mise.toml'
             valkey-reconciler:
               - 'packages/valkey/reconciler/**'
               - 'packages/valkey/package.json'
@@ -177,6 +236,8 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          base: ${{ steps.released.outputs.source }}
+          ref: ${{ steps.released.outputs.source && github.sha || '' }}
           filters: |
             patroni:
               - 'packages/postgres/patroni/**'
@@ -187,8 +248,6 @@ jobs:
               - 'packages/valkey/entrypoint.sh'
             valkey-reconciler:
               - 'packages/valkey/reconciler/**'
-            argocd-pulumi-plugin:
-              - 'packages/argocd/**'
             clickhouse:
               - 'packages/clickhouse/clickhouse/**'
             clickhouse-keeper:
@@ -200,6 +259,8 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          base: ${{ steps.released.outputs.source }}
+          ref: ${{ steps.released.outputs.source && github.sha || '' }}
           filters: |
             postgres:
               - 'packages/postgres/chart/**'
@@ -212,6 +273,8 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          base: ${{ steps.released.outputs.source }}
+          ref: ${{ steps.released.outputs.source && github.sha || '' }}
           filters: |
             needs-e2e-setup: &needs-e2e-setup
               - '.github/workflows/build.yaml'
@@ -241,7 +304,7 @@ jobs:
 
       - id: set-unit-test-matrix
         run: |
-          all='["web","desktop-template","mobile-template","svelte","prettier","valkey-reconciler"]'
+          all='["web","desktop-template","mobile-template","svelte","prettier","valkey-reconciler","release"]'
           selected='${{ steps.unit-test-changes.outputs.changes || '[]' }}'
           unit_tests=$(jq -c --argjson sel "${selected}" 'map(select(. as $job | $sel | index($job)))' <<<"${all}")
           echo "unit-tests=${unit_tests}" >> "${GITHUB_OUTPUT}"
@@ -255,7 +318,6 @@ jobs:
             {"name":"pgbackrest","package":"postgres","path":"./packages/postgres/pgbackrest/Dockerfile"},
             {"name":"valkey","package":"valkey","path":"./packages/valkey/Dockerfile"},
             {"name":"valkey-reconciler","package":"valkey","path":"./packages/valkey/reconciler/Dockerfile"},
-            {"name":"argocd-pulumi-plugin","package":"argocd","path":"./packages/argocd/Dockerfile"},
             {"name":"clickhouse","package":"clickhouse","path":"./packages/clickhouse/clickhouse/Dockerfile"},
             {"name":"clickhouse-keeper","package":"clickhouse","path":"./packages/clickhouse/keeper/Dockerfile"},
             {"name":"clickhouse-backup","package":"clickhouse","path":"./packages/clickhouse/backup/Dockerfile"}

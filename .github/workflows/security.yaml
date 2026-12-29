@@ -12,6 +12,9 @@ on:
         description: Scan the Kubernetes manifests in k3s/ and apps/.
         type: boolean
         default: false
+      production-revision:
+        description: Commit on deploy/production for the daily manifest audit.
+        type: string
       images:
         description: JSON list of the built images to scan, each {"name","package","path"}, from build.yaml's artifacts.
         type: string
@@ -37,6 +40,8 @@ jobs:
           - apps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.production-revision }}
 
       - name: Scan manifests with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -55,6 +60,8 @@ jobs:
         with:
           sarif_file: trivy-${{ matrix.dir }}.sarif
           category: trivy-${{ matrix.dir }}
+          ref: ${{ inputs.production-revision && 'refs/heads/deploy/production' || github.ref }}
+          sha: ${{ inputs.production-revision || github.sha }}
 
   scan-images:
     if: inputs.images != '[]'

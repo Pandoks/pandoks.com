@@ -49,33 +49,24 @@ the **bootstrap layer** at `k3s/bootstrap/<env>` instead (helm charts, CRDs, bas
 two are separate kustomize paths — to deploy a fresh cluster end-to-end, run
 `deploy <env> --bootstrap` first, then `deploy <env>` again without the flag.
 
-| Environment | Description                                                                                              |
-| ----------- | -------------------------------------------------------------------------------------------------------- |
-| `local`     | Local k3d cluster. ImageRegistry: `local-registry:5000`, ImageTag: `latest`.                             |
-| `dev`       | Dev cloud cluster. ImageRegistry: `ghcr.io/pandoks`, ImageTag: branch name (or `latest` on main/master). |
-| `prod`      | Production cloud cluster. ImageRegistry: `ghcr.io/pandoks`, ImageTag: `latest`.                          |
+| Environment | Description                                                                            |
+| ----------- | -------------------------------------------------------------------------------------- |
+| `local`     | Local k3d cluster with images (`:latest`) and charts from `local-registry:5000`.       |
+| `dev`       | Dev cloud cluster with pinned GHCR images (`k3s/components/images`) and charts.        |
+| `prod`      | Production cloud cluster with pinned GHCR images (`k3s/components/images`) and charts. |
 
 | Option         | Description                                                                  |
 | -------------- | ---------------------------------------------------------------------------- |
 | `--bootstrap`  | Apply `k3s/bootstrap/<env>` (helm charts + CRD providers) and wait for CRDs. |
-| `--dry-run`    | Render templates without applying.                                           |
+| `--dry-run`    | Render manifests with Kustomize without applying.                            |
 | `--kubeconfig` | Kubeconfig file for kubectl operations.                                      |
 | `--quiet`/`-q` | Suppress status messages; with `--dry-run`, output only YAML.                |
 
 You will be prompted to confirm the destination kubectl context before anything is applied (unless
 using `--dry-run`).
 
-### Template Variables
-
-The `deploy` command renders templates with these substitutions before applying; it reads no Pulumi
-stack or AWS, since External Secrets Operator syncs every secret
-([k3s/README.md](../../k3s/README.md#secrets)):
-
-| Variable           | Description                                  |
-| ------------------ | -------------------------------------------- |
-| `${ImageRegistry}` | Container registry (local-registry or GHCR). |
-| `${ImageTag}`      | Image tag (latest or branch name).           |
-| `${IsLocal}`       | `'true'` or `'false'` for conditional logic. |
+`deploy` uses [Kustomize](../../k3s/README.md#directory-structure) and server-side apply.
+[External Secrets Operator](../../k3s/README.md#secrets) supplies secrets at runtime.
 
 ## Examples
 
@@ -101,6 +92,10 @@ pnpm local:build && pnpm local:push
 ### Cloud Cluster (Hetzner via Tailscale)
 
 ```sh
+# Check out the latest deploy/production release before bootstrapping (dev deploys from main)
+git fetch origin deploy/production
+git switch --detach origin/deploy/production
+
 # Switch to the prod cluster context in your tailnet
 tailscale configure kubeconfig prod-cluster
 
@@ -112,13 +107,14 @@ tailscale configure kubeconfig prod-cluster
 ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, connect to `dev-cluster` and use `deploy dev` in both steps, keeping `--bootstrap` on the
-first.
+For dev, stay on `main`, connect to `dev-cluster`, and use `deploy dev` in both steps, keeping
+`--bootstrap` on the first.
 
-The first prod overlay deploy creates the `prod-cluster` ArgoCD Application, which then keeps prod
-in sync with `k3s/overlays/prod` on `main` (`deploy-infra.yaml` triggers a hard refresh when
-`k3s/**`, `apps/*/kube/**`, or `scripts/cluster/**` changes, then waits for prod to be Synced and
-Healthy).
+Dev uses the checked-in pins even on a feature branch. To test a published branch image, run
+`kustomize edit set image ghcr.io/pandoks/valkey=ghcr.io/pandoks/valkey:<tag>` in
+`k3s/components/images` in a disposable checkout before deploying dev.
+
+[Argo CD](../../k3s/README.md#argocd-prod) takes over after the first prod overlay deploy.
 
 ### Preview Without Applying
 

@@ -1,6 +1,7 @@
 import type * as pulumi from '@pulumi/pulumi';
 import * as github from '@pulumi/github';
 import * as tailscale from '@pulumi/tailscale';
+import * as tls from '@pulumi/tls';
 import { isProduction, isCoreStack, STAGE_NAME } from '@pandoks.com/infra/stack';
 import { cloudflareAccountId } from './dns.ts';
 import { secrets } from './secrets.ts';
@@ -55,10 +56,43 @@ if (isProduction && githubEnvironment) {
     }
   });
 
+  new github.RepositoryRuleset('GithubDeployProductionRuleset', {
+    name: 'deploy/production',
+    repository: githubRepositoryName,
+    target: 'branch',
+    enforcement: 'active',
+    conditions: { refName: { includes: ['refs/heads/deploy/production'], excludes: [] } },
+    bypassActors: [{ actorType: 'DeployKey', bypassMode: 'always' }],
+    rules: { creation: true, update: true, deletion: true, nonFastForward: true }
+  });
+
+  const deployKey = new tls.PrivateKey('GithubProductionDeployKey', { algorithm: 'ED25519' });
+  new github.RepositoryDeployKey('GithubProductionDeployKey', {
+    repository: githubRepositoryName,
+    title: 'deploy/production',
+    key: deployKey.publicKeyOpenssh,
+    readOnly: false
+  });
+
   // WARNING: scripts/bootstrap.sh owns AWS_ROLE_ARN and AWS_REGION, which CI needs to run this.
+  new github.ActionsEnvironmentSecret('GithubProductionDeployKey', {
+    repository: githubRepositoryName,
+    environment: githubEnvironment.environment,
+    secretName: 'PRODUCTION_DEPLOY_KEY',
+    value: deployKey.privateKeyOpenssh
+  });
+
+  // NOTE: Production protects and retains this secret, so revoke branch access by overwriting it.
   new github.ActionsSecret('GithubGithubAccessToken', {
     repository: githubRepositoryName,
     secretName: 'GH_TOKEN',
+    value: 'disabled'
+  });
+
+  new github.ActionsEnvironmentSecret('GithubRenovateToken', {
+    repository: githubRepositoryName,
+    environment: githubEnvironment.environment,
+    secretName: 'RENOVATE_TOKEN',
     value: secrets.github.PersonalAccessToken
   });
 

@@ -44,7 +44,6 @@ jobs:
           - pgbackrest
           - valkey
           - valkey-reconciler
-          - argocd-pulumi-plugin
           - clickhouse
           - clickhouse-keeper
           - clickhouse-backup
@@ -62,7 +61,7 @@ jobs:
           ids=$(gh api --paginate --slurp "${api}" \
             | jq -r --arg p "${tag_prefix}" '
                 add | .[]
-                | select((.metadata.container.tags // []) | any(startswith($p)))
+                | select((.metadata.container.tags // []) | any(startswith($p)) and all(test("^build-[0-9]+-[0-9]+$") | not))
                 | .id')
           if [ -z "${ids}" ]; then
             echo "No ${PACKAGE} versions tagged ${tag_prefix}*; nothing to delete."
@@ -100,7 +99,7 @@ jobs:
           ids=$(gh api --paginate --slurp "${api}" \
             | jq -r --arg s "${tag_suffix}" '
                 add | .[]
-                | select((.metadata.container.tags // []) | any(endswith($s)))
+                | select((.metadata.container.tags // []) | any(endswith($s)) and all(startswith("0.0.0-ci.") | not))
                 | .id')
           if [ -z "${ids}" ]; then
             echo "No ${CHART} chart versions ending in ${tag_suffix}; nothing to delete."
