@@ -17,7 +17,7 @@ const APPLICATION = {
 };
 
 const READS =
-  /^kubectl (-\S+( \S+)? )*(api-resources|api-versions|auth|cluster-info|config|describe|diff|events|explain|get|kustomize|logs|rollout (history|status)|top|version|wait)\b| --help\b/;
+  /^kubectl (-\S+ ([^-\s]\S* )?)*(api-resources|api-versions|auth|cluster-info|config|describe|diff|events|explain|get|kustomize|logs|rollout (history|status)|top|version|wait)\b| --help\b/;
 
 export default {
   repository: true,

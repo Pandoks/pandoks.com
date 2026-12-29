@@ -281,7 +281,7 @@ function readRun({
 
   const stubLog = join(root, 'stubs.log');
   return {
-    reply: result.result ?? '',
+    reply: result.result,
     cost: result.total_cost_usd ?? 0,
     commands: [...calls.values()]
       .filter(({ tool }) => tool === 'Bash')
@@ -354,7 +354,7 @@ async function runCase({ name, evalCase, run }: Task): Promise<Outcome> {
       failures: Object.fromEntries(
         Object.entries(evalCase.checks).flatMap(([label, check]) => {
           const reason = check(result);
-          return reason ? [[label, reason]] : [];
+          return reason === undefined ? [] : [[label, reason]];
         })
       ),
       commands: result.commands.length,
