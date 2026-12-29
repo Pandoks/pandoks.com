@@ -42,6 +42,7 @@ completed_backups() {
   rclone_cmd lsf --recursive --files-only --include "/*/.backup" "${backup_root}/$1/"
 }
 
+base_backup_url=""
 settings=""
 if [ "${BACKUP_TYPE}" != "full" ]; then
   echo "Getting backup base for ${BACKUP_TYPE} backup..."
@@ -56,7 +57,7 @@ if [ "${BACKUP_TYPE}" != "full" ]; then
   if [ -n "${base_backup}" ]; then
     base_backup_url="${base_url}/${base_backup_type}/${base_backup%/.backup}"
     echo "Found ${base_backup_type} base backup at ${base_backup_url}"
-    settings="SETTINGS base_backup = S3('${base_backup_url}', '${S3_ACCESS_KEY}', '${S3_SECRET_KEY}'),
+    settings="SETTINGS base_backup = S3({base_backup_url:String}, {s3_access_key:String}, {s3_secret_key:String}),
                 use_same_password_for_base_backup = 1"
   else
     echo "No ${base_backup_type} base backup exists yet; running full backup instead"
@@ -69,9 +70,13 @@ clickhouse-client \
   --host "${clickhouse_host}" \
   --user user \
   --password "${CLICKHOUSE_CLIENT_PASSWORD}" \
+  --param_backup_url="${base_url}/${BACKUP_TYPE}/${timestamp}" \
+  --param_base_backup_url="${base_backup_url}" \
+  --param_s3_access_key="${S3_ACCESS_KEY}" \
+  --param_s3_secret_key="${S3_SECRET_KEY}" \
   --query "BACKUP ALL EXCEPT DATABASES system, INFORMATION_SCHEMA, information_schema
                ON CLUSTER '${CLUSTER_NAME}'
-               TO S3('${base_url}/${BACKUP_TYPE}/${timestamp}', '${S3_ACCESS_KEY}', '${S3_SECRET_KEY}')
+               TO S3({backup_url:String}, {s3_access_key:String}, {s3_secret_key:String})
            ${settings}"
 echo "✓ Backup complete"
 
@@ -84,7 +89,7 @@ if ! completed=$(completed_backups "${BACKUP_TYPE}") \
 fi
 
 oldest_kept=$(printf '%s\n' "${completed}" | sort -r | sed -n "${RETENTION}s#/.backup##p")
-printf '%s\n' "${entries}" | awk -v oldest_kept="${oldest_kept}" 'NF && $0 < oldest_kept' | while read -r entry; do
+printf '%s\n' "${entries}" | awk -v oldest_kept="${oldest_kept}" 'NF && $0 < oldest_kept' | while IFS= read -r entry; do
   victim="${BACKUP_TYPE}/${entry%/}"
   case "${dependents}" in
     *"/${victim}"*)
