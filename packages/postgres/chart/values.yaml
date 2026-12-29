@@ -53,6 +53,9 @@ tolerations: ~
 
 # https://github.com/pgdogdev/helm/blob/main/values.yaml
 pgdog:
+  image:
+    repository: ghcr.io/pgdogdev/pgdog
+    tag: v0.1.69@sha256:09ca303e578b8cf281f6d45fc3acadd37f501ea6bd7112d7a292fa6b6d64a995
   replicas: 2
   workers: 2
   defaultPoolSize: 15
@@ -60,3 +63,13 @@ pgdog:
   lsnCheckInterval: 1000
   loadBalancingStrategy: least_active_connections
   readWriteSplit: include_primary_if_replica_banned
+  tcpTime: 5000
+  tcpInterval: 5000
+  tcpRetries: 3
+  extraInitContainers:
+    # NOTE: tcpUserTimeout would also drop live clients that pause reading for that long
+    - name: tcp-retries
+      image: ghcr.io/pgdogdev/pgdog:v0.1.69@sha256:09ca303e578b8cf281f6d45fc3acadd37f501ea6bd7112d7a292fa6b6d64a995
+      command: ['sh', '-c', 'echo 6 > /proc/sys/net/ipv4/tcp_retries2']
+      securityContext:
+        privileged: true

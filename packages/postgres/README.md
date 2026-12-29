@@ -205,7 +205,7 @@ metadata:
   namespace: kube-system
 spec:
   chart: oci://${ImageRegistry}/charts/postgres
-  version: 0.1.5
+  version: 0.1.6
   targetNamespace: &namespace myapp
   createNamespace: true
   failurePolicy: abort
@@ -715,6 +715,9 @@ after changing them:
 | `pgdog.defaultPoolSize`         | Server connections per pool                        | `15`                                                        |
 | `pgdog.loadBalancingStrategy`   | Load balancing                                     | `least_active_connections`                                  |
 | `pgdog.readWriteSplit`          | Read/write routing                                 | `include_primary_if_replica_banned`                         |
+| `pgdog.tcpTime`, `tcpInterval`  | Idle time before, and between, keepalive probes    | `5000` (ms)                                                 |
+| `pgdog.tcpRetries`              | Failed keepalive probes before dropping            | `3`                                                         |
+| `pgdog.extraInitContainers`     | Drops a peer that acknowledges nothing for ~25 s   | `tcp-retries` (privileged)                                  |
 
 [pgdog]: https://github.com/pgdogdev/helm/blob/main/values.yaml
 
