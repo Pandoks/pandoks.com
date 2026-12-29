@@ -17,7 +17,7 @@ base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 | Path from the repo root | What goes here                                                                                                                                     |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `k3s/bootstrap/core/`   | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress.    |
-| `k3s/bootstrap/local/`  | Add k3d prerequisites. Currently imports only the shared controllers.                                                                              |
+| `k3s/bootstrap/local/`  | Add k3d prerequisites and set HAProxy ingress to `LoadBalancer` for MetalLB.                                                                       |
 | `k3s/bootstrap/dev/`    | Add dev prerequisites, including the system upgrade CRDs.                                                                                          |
 | `k3s/bootstrap/prod/`   | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                      |
 | `k3s/base/core/`        | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
@@ -235,9 +235,10 @@ kubectl --context <tailscale-context> get pods
 
 ### HAProxy Ingress Controller
 
-`bootstrap/core/haproxy-ingress.yaml` installs the HAProxy ingress controller and exposes HTTP and
-HTTPS on node ports `30080` and `30443`. Cloud nodes answer those only on the private network and
-the tailnet.
+HAProxy exposes HTTP and HTTPS on node ports `30080` and `30443`. Dev and prod use `NodePort`
+because [OpenStack port security](https://metallb.io/installation/clouds/#metallb-on-openstack) can
+block MetalLB's Layer 2 announcements on OVHcloud VMs. Use the private network or Tailscale to reach
+those ports. Local k3d keeps `LoadBalancer` with MetalLB.
 
 Example `Ingress` resource:
 
