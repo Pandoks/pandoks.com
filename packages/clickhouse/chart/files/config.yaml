@@ -22,6 +22,9 @@ users_config: /etc/clickhouse-server/users.yaml
 distributed_ddl:
   path: /clickhouse/task_queue/ddl # default
 
+merge_tree:
+  initialization_retry_period: 5 # default: 60 (each retry logs a stack trace per table)
+
 prometheus:
   endpoint: /metrics
   port: 9363
