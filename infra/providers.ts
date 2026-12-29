@@ -27,6 +27,7 @@ const providers: Record<string, pulumi.ProviderResource> = {
 
 if (secrets.digitalocean.ApiKey) {
   providers.digitalocean = new digitalocean.Provider('DigitalOcean', {
+    apiEndpoint: 'https://api.digitalocean.com',
     token: secrets.digitalocean.ApiKey
   });
 }

@@ -7,13 +7,21 @@ export type DigitalOcean = { machine: DigitalOceanMachine };
 
 const VM_IMAGE = 'ubuntu-24-04-x64';
 const ALL_ADDRESSES = ['0.0.0.0/0', '::/0'];
-const firewallsByMonitor = new WeakMap<object, Map<string, digitalocean.Firewall>>();
+const firewallsByMonitor = new WeakMap<
+  object,
+  Map<string, { tag: digitalocean.Tag; firewall?: digitalocean.Firewall }>
+>();
 
 export function vm({ size, region }: Omit<DigitalOceanMachine, 'provider'>): DigitalOceanMachine {
   return { provider: 'digitalocean', size, region };
 }
 
-export function createMachine({ node, renderUserData, options }: MachineArgs<DigitalOcean>) {
+export function createMachine({
+  partial,
+  node,
+  renderUserData,
+  options
+}: MachineArgs<DigitalOcean>) {
   const { size, region } = node.machine;
 
   const monitor = pulumi.runtime.getMonitor();
@@ -24,27 +32,37 @@ export function createMachine({ node, renderUserData, options }: MachineArgs<Dig
   }
 
   const [cluster] = node.name.split('-');
-  let firewall = firewalls.get(cluster);
-  if (!firewall) {
-    const sharedOptions = { protect: options.protect, retainOnDelete: options.retainOnDelete };
-    const tag = new digitalocean.Tag(`${cluster}-digitalocean-tag`, {}, sharedOptions);
-    firewall = new digitalocean.Firewall(
-      `${cluster}-digitalocean-firewall`,
-      {
-        tags: [tag.id],
-        inboundRules: [{ protocol: 'udp', portRange: '41641', sourceAddresses: ALL_ADDRESSES }],
-        outboundRules: [
-          { protocol: 'tcp', portRange: '1-65535', destinationAddresses: ALL_ADDRESSES },
-          { protocol: 'udp', portRange: '1-65535', destinationAddresses: ALL_ADDRESSES },
-          { protocol: 'icmp', destinationAddresses: ALL_ADDRESSES }
-        ]
-      },
-      sharedOptions
-    );
-    firewalls.set(cluster, firewall);
+  const tagName = `${cluster}-digitalocean-tag`;
+  const firewallName = `${cluster}-digitalocean-firewall`;
+  if (partial && !partial.resources.has(tagName)) return partial.release();
+  const sharedOptions = { protect: options.protect, retainOnDelete: options.retainOnDelete };
+  let shared = firewalls.get(cluster);
+  if (!shared) {
+    shared = {
+      tag: new digitalocean.Tag(tagName, {}, { ...sharedOptions, dependsOn: options.dependsOn })
+    };
+    firewalls.set(cluster, shared);
   }
+  if (partial && !partial.resources.has(firewallName)) {
+    return partial.release({ dependsOn: shared.tag });
+  }
+  const firewall = (shared.firewall ??= new digitalocean.Firewall(
+    firewallName,
+    {
+      tags: [shared.tag.id],
+      inboundRules: [{ protocol: 'udp', portRange: '41641', sourceAddresses: ALL_ADDRESSES }],
+      outboundRules: [
+        { protocol: 'tcp', portRange: '1-65535', destinationAddresses: ALL_ADDRESSES },
+        { protocol: 'udp', portRange: '1-65535', destinationAddresses: ALL_ADDRESSES },
+        { protocol: 'icmp', destinationAddresses: ALL_ADDRESSES }
+      ]
+    },
+    sharedOptions
+  ));
 
-  new digitalocean.Droplet(
+  if (partial) return partial.release({ dependsOn: firewall });
+
+  return new digitalocean.Droplet(
     node.name,
     {
       name: node.hostname,
