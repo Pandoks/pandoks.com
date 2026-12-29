@@ -5,24 +5,26 @@
   import { resolve } from '$app/paths';
   import { onMount } from 'svelte';
   import { setVimState } from '#lib/vim.svelte.js';
-  import { FONTS, type FontKey } from '#lib/fonts.js';
+  import { FONTS, FONT_FAMILIES, type FontKey } from '#lib/fonts.js';
   import type { LayoutProps } from './$types';
 
   const { children }: LayoutProps = $props();
 
-  onMount(async () => {
+  onMount(() => {
     const criticalFonts = [
       ...document.querySelectorAll<HTMLStyleElement>('style[data-critical-font]')
-    ];
-    await Promise.all(
-      criticalFonts.map((criticalFont) => {
-        const { file, family, weight, style } = FONTS[criticalFont.dataset.criticalFont as FontKey];
-        return new FontFace(family, `url(/fonts/${file})`, { weight, style }).load();
-      })
-    );
+    ].map((element) => ({ element, ...FONTS[element.dataset.criticalFont as FontKey] }));
 
-    // NOTE: remove together, a lone italic subset would render its family's upright text in italics
-    for (const criticalFont of criticalFonts) criticalFont.remove();
+    for (const family of Object.keys(FONT_FAMILIES)) {
+      const familyFonts = criticalFonts.filter((font) => font.family === family);
+
+      // NOTE: remove a family's subsets together, a lone italic one renders upright text in italics
+      void Promise.all(
+        familyFonts.map(({ style }) => document.fonts.load(`${style} 1em "${family}"`))
+      ).then(() => {
+        for (const { element } of familyFonts) element.remove();
+      });
+    }
   });
 
   const navLinks = [

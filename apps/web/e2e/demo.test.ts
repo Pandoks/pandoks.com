@@ -46,3 +46,21 @@ test('the wallet spotlight turns on only near the wallets', async ({ page }) => 
   await page.mouse.move(box.x + 20, box.y - 200);
   await expect(wallet).toHaveCSS('background-image', 'none');
 });
+
+test('a post keeps its inlined fonts until its whole font family has loaded', async ({ page }) => {
+  let releaseItalic = () => {};
+  const italicReleased = new Promise<void>((resolve) => (releaseItalic = resolve));
+  await page.route('**/fonts/EBGaramond-Italic.woff2', async (route) => {
+    await italicReleased;
+    await route.continue();
+  });
+
+  await page.goto('/blog/the-human-experience', { waitUntil: 'commit' });
+  const inlinedGaramond = page.locator('style[data-critical-font^="garamond"]');
+  await expect(page.locator('style[data-critical-font="inter"]')).toHaveCount(0);
+  await page.evaluate(() => document.fonts.load('1em "EB Garamond"'));
+  await expect(inlinedGaramond).toHaveCount(2);
+
+  releaseItalic();
+  await expect(inlinedGaramond).toHaveCount(0);
+});

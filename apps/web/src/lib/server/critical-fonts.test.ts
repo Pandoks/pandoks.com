@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { parse, type HTMLElement } from 'node-html-parser';
 import { collectFontData, fontFromHtmlElement, injectCriticalFonts } from './critical-fonts';
-import { FONTS, type FontKey } from '#lib/fonts.js';
+import { FONTS } from '#lib/fonts.js';
 
 const element = (html: string): HTMLElement =>
   parse(`<body>${html}</body>`).querySelector('body')!.firstChild as HTMLElement;
@@ -239,13 +239,11 @@ describe('injectCriticalFonts inline → woff2 switch contract', () => {
     });
   });
 
-  it('every injected inline face is removable by the client per-key selector', async () => {
+  it('every injected inline face is removable by the client selector', async () => {
     const dom = parse(await injectCriticalFonts(blogish));
     expect(dom.querySelectorAll('style[data-critical-font]').length).toBeGreaterThan(0);
 
-    for (const key of Object.keys(FONTS) as FontKey[]) {
-      dom.querySelector(`style[data-critical-font="${key}"]`)?.remove();
-    }
+    for (const style of dom.querySelectorAll('style[data-critical-font]')) style.remove();
 
     const survivors = dom
       .querySelectorAll('style')
