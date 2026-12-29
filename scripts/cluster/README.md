@@ -10,16 +10,17 @@ scripts—no Bash-specific features are required.
 ./scripts/cluster/main.sh <command> [subcommand] [options]
 ```
 
-Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, or `deploy` to view
-detailed options. Package scripts in `package.json` are wired directly to
+Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, `deploy`, or `scale` to
+view detailed options. Package scripts in `package.json` are wired directly to
 `./scripts/cluster/main.sh`, so you can invoke everything via `pnpm` as well.
 
 ## Top-Level Commands
 
-| Command  | Description                                       |
-| -------- | ------------------------------------------------- |
-| `k3d`    | Manage the local k3d cluster and dependencies.    |
-| `deploy` | Deploy environment overlay (local, dev, or prod). |
+| Command  | Description                                                   |
+| -------- | ------------------------------------------------------------- |
+| `k3d`    | Manage the local k3d cluster and dependencies.                |
+| `deploy` | Deploy environment overlay (local, dev, or prod).             |
+| `scale`  | Update the dev stack and finish any pending node retirements. |
 
 ## k3d Subcommands
 
@@ -76,6 +77,23 @@ stack or AWS, since External Secrets Operator syncs every secret
 | `${ImageRegistry}` | Container registry (local-registry or GHCR). |
 | `${ImageTag}`      | Image tag (latest or branch name).           |
 | `${IsLocal}`       | `'true'` or `'false'` for conditional logic. |
+
+## scale
+
+Update the full `dev` Pulumi stack and run a second pass automatically when node counts shrink or
+replace existing machines.
+
+```sh
+./scripts/cluster/main.sh scale dev
+```
+
+Only `dev` is accepted. Production scales only through `main` in
+`.github/workflows/deploy-infra.yaml`.
+
+Each pass runs `pulumi up --refresh --run-program --stack dev` with normal interactive Pulumi
+approvals, then checks `VpsPendingRetirements` through `scripts/cluster/pending-retirements.sh`.
+Pass 1 stops when `VpsPendingRetirements` is empty. When retiring nodes are pending, pass 2 drains,
+deletes, and finishes cleanup, failing if any retirements remain pending after the second update.
 
 ## Examples
 
