@@ -11,5 +11,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["infra", "scripts/lib"]
+  "include": ["infra", "scripts/agent-evals", "scripts/lib"]
 }

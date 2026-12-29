@@ -112,6 +112,8 @@ checkout.
   files with the file-level tools and `pnpm --filter <package> --if-present check`.
 - Render without a cluster:
   `kustomize build k3s/overlays/<local|dev|prod> --load-restrictor LoadRestrictionsNone`.
+- `node scripts/agent-evals/run.ts [<case>...]` scores instruction, skill, and shell setup changes
+  on real Claude Code sessions (`scripts/agent-evals/README.md`).
 - Local cluster: `pnpm cluster k3d deps up`, `pnpm cluster k3d up` (hazard 4),
   `pnpm local:build && pnpm local:push`, then hazard 4's deploy, once with `--bootstrap` on a fresh
   cluster and again without. `pnpm local:destroy` tears it down. See `scripts/cluster/README.md` and

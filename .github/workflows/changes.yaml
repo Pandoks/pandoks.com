@@ -121,6 +121,7 @@ jobs:
               - 'infra/**'
               - 'packages/infra/**'
               - 'apps/functions/src/**'
+              - 'scripts/agent-evals/**'
               - 'scripts/lib/**'
               - 'Pulumi*.yaml'
               - 'tsconfig.json'
