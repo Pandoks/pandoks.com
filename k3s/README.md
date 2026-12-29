@@ -80,9 +80,10 @@ too.
 
 ### Rotating the External Secrets access key
 
-Only the `initialize` server writes `external-secrets/external-secrets-aws` on first boot, and nodes
-ignore user-data changes in every stage. In **dev**, updating the key does not replace servers, so
-update `external-secrets/external-secrets-aws` in the running cluster after `pulumi up --stack dev`.
+Only the bootstrap control-plane server writes `external-secrets/external-secrets-aws` on first
+boot, and nodes ignore user-data changes in every stage. In **dev**, updating the key does not
+replace servers, so update `external-secrets/external-secrets-aws` in the running cluster after
+`pnpm cluster scale dev`.
 
 In **prod**, renaming `ExternalSecretsAccessKey` fails because
 [`protect`](https://www.pulumi.com/docs/iac/concepts/resources/options/protect/) blocks deletion,
@@ -133,21 +134,32 @@ pnpm local:build && pnpm local:push
 
 Pulumi provisions dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/vps.ts`, and
 `infra/vps/cloud-config.yaml` installs k3s and Tailscale. A cluster with no nodes creates no
-resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
-`dev-cluster-control-plane-12` (hostname, Kubernetes node, Tailscale device) at `10.0.1.12`.
+resources, and `CLUSTERS` ships with `count: 0` everywhere. On `dev`, slot `2` in the
+`control-plane` pool of `cluster` is `dev-cluster-control-plane-2` (hostname, Kubernetes node,
+Tailscale device) at `10.0.1.2`.
 
-- **Add a node:** add a number from 2 to 99 to a row's `octetIds` (MetalLB owns `.100-.200`). Each
-  number must be unique in the cluster and denotes one node, setting the last octet of its private
-  IP so `[20, 21]` on `10.0.0.0/16` gets `10.0.1.20` and `10.0.1.21`.
-- **Start a cluster:** set its `initialize` to its only control-plane number and deploy, then remove
-  `initialize` in the change that adds more servers. Every other node waits for a server to answer.
-- **Change hardware:** add a row to `machines` with a new `machine` (e.g.
-  `ovh.vm({ flavor: 'b2-7' })`) and new numbers. Keep the row's `machine` unchanged while it has
-  nodes.
-- **Add bare metal:** order a server in the OVHcloud console first. Use Vint Hill (`vin`) for
+- **Add, scale, or start nodes** — set `{ machine, count }` rows under `pools`, using `count: 0` to
+  disable a row. Pulumi reads existing slots and `Release` receipts from `pulumi stack export`.
+  Growing or replacing picks the lowest free slot numbers from 2 to 99, giving each cluster a
+  98-node limit. Active, retiring, and released slots stay reserved until deletion finishes, so
+  growth and replacements need spare capacity. Each slot sets the last octet of the vRack private
+  IP, while MetalLB owns `.100-.200`. When a row shrinks, Pulumi trims unfinished reservations first
+  and then retires the highest slot numbers in that pool, role, and machine row. Counts cannot
+  target an individual host. Stored node identities stay bound to their slot regardless of row
+  order, and duplicate machine rows in one pool are rejected. On a new cluster, Pulumi bootstraps
+  the lowest control-plane slot automatically, even when starting several servers or pools at once.
+  It never auto-bootstraps while any provisioned control-plane server exists, and it blocks a fresh
+  bootstrap until all released servers finish removal at zero counts.
+- **Change hardware** — add a new `{ machine, count }` row for the replacement, verify it is ready,
+  then lower the old row's `count` to `0`. Never change a cluster's `network` in place while nodes
+  remain.
+- **Add bare metal** — order a server in the OVHcloud console first. Use Vint Hill (`vin`) for
   `US-EAST-VA-1` or Hillsboro (`hil`) for `US-WEST-OR-1`. Choose a plan with Bring Your Own Image
-  support and one enabled single-NIC vRack interface. Put its service name and a single node number
-  in a row such as `{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), octetIds: [40] }`.
+  support and one enabled single-NIC vRack interface. Put its service name in a row such as
+  `{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), count: 1 }`. Each dedicated server
+  allows `count` at most `1`, with `0` disabling the row. Pulumi rejects duplicate `serviceName`
+  ownership across all pools and clusters, including active, retiring, and released slots, so finish
+  removing a server before reassigning it.
 
   Pulumi attaches the interface and installs Canonical's Ubuntu 24.04 cloud image on one disk
   without software RAID. Check both NICs before ordering. The image includes `igb`, `ixgbe`, `i40e`,
@@ -164,21 +176,22 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
   - Under the linked vRack `/vrack/<serviceName>`, POST `/dedicatedServerInterface`, GET and DELETE
     `/dedicatedServerInterface/*`, and GET `/task/*`.
 
-  If install fails or times out, check the OVHcloud task before redeploying because Pulumi has no
-  install in state, so any deploy (even after a late finish or when marking the node `retiring`)
-  reinstalls the server and reuses its single-use 90-minute Tailscale key. A spent or expired key
-  stops cloud-init before k3s. Pulumi protects both `<node>-tailnet-key` and `<node>-vrack`, so
-  retire and re-add the node for a fresh key (production changes go through `main` only), and wipe
-  or reinstall the server if a late install succeeded before reusing or terminating it.
+  If an install fails or times out, check the OVHcloud task first. Retrying with `count: 1` can
+  reinstall after a late success and reuse the single-use 90-minute Tailscale key, which stops
+  cloud-init before k3s if spent or expired. To clean up without reinstalling, set `count: 0` and
+  run `pnpm cluster scale dev`, or merge to `main` in production. Pass 1 unprotects any surviving
+  vRack attachment and Tailscale key without creating the install resource, and pass 2 removes them.
+  Delete hooks skip a missing install, so inspect the host along with any stale Tailscale or
+  Kubernetes `Node` entries. Wipe or reinstall the server if a late install succeeded before you
+  reuse or terminate it.
 
-- **Add a pool:** add a key under `pools` with its `role`, `machines` (rows of
-  `{ machine, octetIds }`), and optional `labels` and `taints`, which apply when a node first
-  registers.
-- **Add a cluster:** add a one-word key in `CLUSTERS` with
-  `network: ovh.vrack({ cidr, vlan, region })`. A cluster's nodes share one region. Give each
-  cluster its own VLAN and private `/16` outside the k3s ranges (`10.42` and `10.43`). It gets its
-  own join token, etcd snapshots (`kubernetes/<cluster>/etcd`), and API proxy (`<stage>-<cluster>`).
-- **Add a provider:** follow `infra/vps/ovh.ts` for the machine and network constructors,
+- **Add a pool** — add a key under `pools` with its `role`, `machines` (rows of
+  `{ machine, count }`), and optional `labels` and `taints` applied when a node first registers.
+- **Add a cluster** — add a one-word key in `CLUSTERS` with
+  `network: ovh.vrack({ cidr, vlan, region })`. A cluster's nodes share one region, and each cluster
+  needs its own VLAN and private `/16` outside `10.42` and `10.43`. Each cluster gets its own join
+  token, etcd snapshots (`kubernetes/<cluster>/etcd`), and API proxy (`<stage>-<cluster>`).
+- **Add a provider** — follow `infra/vps/ovh.ts` for the machine and network constructors,
   `createNetwork`, and `createMachine`. In `infra/vps/vps.ts`, add its type to the `Provider` union
   and its module to `PROVIDERS`. Register the explicit Pulumi provider in `infra/providers.ts`, add
   its credentials to `infra/secrets.ts`, and list it under `pulumi:disable-default-providers` in
@@ -193,57 +206,82 @@ grant OVHcloud VM credentials `securityGroup` IAM permission. For production, on
 pulumi config set --stack dev OvhCloudProjectId <project-id>
 ```
 
-Pulumi protects each node, so removing its number or replacing its machine fails the deploy.
-Removing a node takes two deploys, the same in every stage.
+Active machines, Tailscale keys, and vRack attachments stay protected in Pulumi. Two internal
+unprotected `pulumi.Stash` records also pin existing assignments and reject `beforeUpdate` even in
+preview. One record per cluster slot pins the node's name, pool, machine, role, and network. A
+second record per dedicated server (`provider` and `physicalId`) pins its node name.
 
-1. Add its number to the cluster's `retiring` list (e.g. `retiring: [21]`) and deploy, changing
-   nothing else on the node or its network. The machine, `<node>-tailnet-key`, and any
-   `<node>-vrack` attachment lose `protect` and `retainOnDelete`, and the machine gains delete
-   hooks. Never edit a node on this deploy or while it is retiring because a replacement either
-   skips the drain (hooks come from the prior deploy) or triggers the hooks against the
-   replacement's `Node` and Tailscale device.
-2. Remove the number from its row's `octetIds` and from `retiring`, and deploy. Through the
-   cluster's API proxy, Pulumi drains the node, waiting up to 15 minutes on PodDisruptionBudgets,
-   and deletes its `Node`, which makes k3s remove its etcd member. On a VM, Pulumi deletes the
-   instance (and its local data) and its Tailscale device. On bare metal, deleting the install
-   resource is a no-op, so Pulumi removes the Tailscale device and detaches the vRack interface
-   while the server stays installed and billed with cluster secrets on disk. After this deploy
-   succeeds, wipe or reinstall the server to clear secrets on disk, and terminate it in the OVHcloud
-   console if you want to stop billing.
+Scaling down or replacing nodes uses counts alone, with no manual unprotect step or flag. In dev,
+run `pnpm cluster scale dev`, where normal interactive Pulumi approvals still apply on each pass. In
+production, merge to `main` so `deploy-infra.yaml` runs the passes. When removals are needed, the
+command runs two internal Pulumi updates automatically.
 
-The second deploy needs `kubectl` and a tailnet identity permitted to drain nodes, meaning a cluster
-admin for `pulumi up --stack dev` or the production `main` deploy job. In production,
+1. Pass 1 runs any new additions first and leaves existing machines protected if an addition fails
+   before provisioning. For slots retiring below the new counts, it clears `protect` and
+   `retainOnDelete` on the machines, Tailscale keys, and any vRack attachments, blocks creates or
+   replacements with `beforeCreate`, and attaches `beforeDelete` to each retiring machine. Once each
+   retiring node finishes updating, pass 1 records its `Release` receipt and exports
+   `VpsPendingRetirements`.
+2. Pass 2 omits released nodes so Pulumi runs each machine's `beforeDelete` hook before provider
+   deletion. Through the cluster API proxy, the hook checks every planned survivor, including both
+   existing nodes and replacements. Surviving control-plane nodes must carry both
+   `node-role.kubernetes.io/control-plane=true` and `node-role.kubernetes.io/etcd=true`. The hook
+   waits up to 15 minutes in parallel for unready survivors, even when the retiring node is
+   `NotReady` or absent. If the retiring node is `Ready`, it drains the node with up to a 15-minute
+   wait for PodDisruptionBudgets and rechecks planned survivors after drain. It then deletes the
+   Kubernetes `Node`, tolerating a missing `Node` and removing its etcd member when present, and
+   removes the Tailscale device. Only then does Pulumi run provider deletion, removing a VM and its
+   local disk or treating a bare metal install delete as a no-op before detaching its vRack
+   interface. Because the dedicated server stays installed and billed with cluster secrets on disk,
+   wipe or reinstall it after the deploy succeeds, and terminate it in the OVHcloud console if you
+   want to stop billing.
+
+The second pass needs `kubectl` and a tailnet identity permitted to drain nodes, meaning a cluster
+admin for `pnpm cluster scale dev` or the production `main` deploy job. In production,
 `deploy-infra.yaml` joins the tailnet once as `tag:ci-production` before `pulumi up` so both
 retirement hooks (with the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`) and the
-post-deploy External Secrets key sync share that session. A failed drain or an unreachable API stops
-the deploy before `Node` and machine deletion with the machine untouched, though a failed drain
-leaves the node cordoned. To abandon the retirement while the `Node` still exists, restore its
-`octetIds` entry, remove its number from `retiring`, and deploy to restore protection. Once the node
-is healthy and safe for workloads, uncordon it (in production, as a manual fix the owner approves
-with exact command, target, and effect because `main` deploys do not uncordon nodes) and confirm
-`spec.unschedulable` is cleared because `kubectl uncordon` can exit `0` on failure. If draining
-moves the Tailscale operator and breaks the hook's connection, deploy again once it is back. If
-`afterDelete` Tailscale device removal fails, the Kubernetes `Node` is already gone, so finish
-removal rather than rolling back. A VM is already deleted, while on bare metal only the install
-resource left Pulumi state and the server keeps running on the tailnet with its vRack attached.
-Delete the devices in the Tailscale admin console and deploy again to remove the remaining key (and,
-on bare metal, detach the vRack interface before wiping or reinstalling the server).
+post-deploy External Secrets key sync share that session.
 
-- **Control-plane nodes:** change one per deploy, adding a replacement before retiring the old
-  server so etcd keeps quorum.
-- **A dead node:** retire it normally, since a `NotReady` node skips drain and deletes its `Node`
-  (removing its etcd member) while etcd still has quorum. Retire a metal node before the server
-  expires or is terminated, because every deploy looks up each configured metal server, so a missing
-  server breaks every deploy (including retirement) while `protect` blocks removing the row, leaving
-  only manual state edits.
-- **A whole cluster or stage:** add every node to `retiring` on deploy 1, then clear `octetIds`,
-  `retiring`, and `initialize` on deploy 2, deploying normally both times. Never run
-  `pulumi destroy` for this because it still sees the configured servers and the last server cannot
-  leave its own etcd cluster. Empty a cluster this way before replacing its only server with a new
-  initializer. With no servers left in a cluster, hooks skip its API and remove `<stage>-<cluster>`.
-  When no cluster in the stage has a server, they also remove devices tagged both `tag:k8s` and
-  `tag:<stage>` (such as Grafana and ArgoCD).
-- **After quorum loss:** the API is down so drain cannot run. Stop `k3s` and `k3s-agent` on all
+- **Pre-deletion failure** — an unreachable API, unready planned survivor, or failed drain stops
+  before `Node` and provider deletion with state records intact. A failed drain can still leave the
+  node cordoned. Resolve the cause and re-run with unchanged counts to finish removal without
+  reusing slot numbers or names.
+- **Confirmed releases survive failed updates and count increases** — once pass 1 records a node's
+  `Release` receipt, a later failure in that update still leaves earlier releases confirmed. Raising
+  `count` allocates a new slot instead of canceling retirement. Fix any blocker and re-run unchanged
+  to finish removal, or keep the higher count so the replacement joins while the released node
+  retires.
+- **Failed-install retry vs cleanup** — if a create fails partway through and leaves a slot record,
+  Tailscale key, or vRack attachment without the machine, keeping `count` unchanged retries the
+  install. Lowering `count` trims unprovisioned reservations before provisioned machines and cleans
+  up leftover resources without creating or reinstalling the machine.
+- **Tailscale operator moved during drain** — if draining moves the operator and drops the hook
+  connection, re-run with unchanged counts once it is back.
+- **Tailscale failure inside `beforeDelete`** — happens after Kubernetes `Node` deletion and etcd
+  member removal, before provider deletion. Resolve the error or delete the stale device in
+  Tailscale, then re-run unchanged.
+- **Provider deletion refused after `beforeDelete`** — the Kubernetes `Node` and Tailscale access
+  are already gone while Pulumi still tracks the machine, key, and any vRack attachment. Resolve the
+  refusal and re-run unchanged.
+- **Control-plane nodes** — add replacement servers first and confirm they are `Ready` with etcd
+  before lowering the old row's count so etcd keeps quorum.
+- **A dead node** — shrinking removes unfinished reservations first, then the highest slot numbers
+  in that machine row. Counts cannot select a particular dead machine. If an offline member is
+  selected to stay, retirement blocks until it recovers. Any offline member among the selected
+  removals skips drain as long as etcd keeps membership and quorum and planned survivors stay
+  `Ready`. For example, with slots `2`, `3`, and `4`, lowering `count` to `2` keeps `3`, so if `3`
+  is down you must recover it first. Lowering `count` to `1` selects both `3` and `4` to retire
+  without needing explicit IDs. Retire bare metal before the server expires or is terminated,
+  because vRack deploys and refreshes look up each configured server and `protect` blocks removing a
+  missing one.
+- **A whole cluster or stage** — set every row's `count` to `0` or remove the cluster definition
+  from `CLUSTERS`, then run `pnpm cluster scale dev` or merge to `main` in production. Never run
+  `pulumi destroy` for this, because it still sees configured servers and the last server cannot
+  leave its own etcd cluster. Total teardown skips cluster API access, survivor checks, drain, and
+  Kubernetes `Node` deletion. It deletes `<stage>-<cluster>`, and when no cluster in the stage has a
+  server it also deletes devices tagged both `tag:k8s` and `tag:<stage>`. Finish removing released
+  control-plane servers at zero counts before creating a new cluster.
+- **After quorum loss** — the API is down so drain cannot run. Stop `k3s` and `k3s-agent` on all
   surviving nodes first. On one surviving server, load both `K3S_TOKEN` and `K3S_AGENT_TOKEN` from
   `k3s.service.env` (required even without a snapshot so the normal restart does not fail on newer
   credentials) and run a one-off `k3s server --cluster-reset` with the flags from `k3s.service`
@@ -254,8 +292,11 @@ on bare metal, detach the vRack interface before wiping or reinstalling the serv
   back up then move aside or remove `/var/lib/rancher/k3s/server/db/`, set
   `--server=https://<reset-server-ip>:6443` in `k3s.service` (replacing `--cluster-init` or a dead
   server), reload systemd, and start `k3s`. Point stopped workers' `k3s-agent.service` at a
-  reachable server if needed, reload systemd, start `k3s-agent`, verify recovery, then retire the
-  dead servers. In production, treat host recovery as an owner-approved manual exception (exact
+  reachable server if needed, reload systemd, start `k3s-agent`, and verify recovery. Before
+  lowering any `count`, check the **A dead node** rule for that pool and machine row and recover any
+  dead slot the lower `count` would keep first. For example, if slot `4` is the only survivor of
+  slots `2`, `3`, and `4`, lowering `count` to `1` would keep dead slot `2` and select survivor `4`
+  to retire. In production, treat host recovery as an owner-approved manual exception (exact
   command, target, and effect).
 
 OVHcloud VMs use an explicit security group allowing IPv4 and IPv6 UDP `41641` and the vRack private
@@ -264,11 +305,11 @@ ICMPv6, NodePorts included. The API stays reachable on the private network and t
 Tailscale operator (`<stage>-cluster`) is the supported login path. Workers receive only the K3s
 agent token, with no server join token, S3 backup keys, Tailscale operator OAuth secret, or External
 Secrets AWS key. Control-plane servers add the server join token and R2 backup keys, and only the
-`initialize` server receives the `external-secrets-aws` and Tailscale operator OAuth keys. Host
-nftables drops forwarded pod and non-root IPv4 and IPv6 access to cloud instance metadata, while
-root on `hostNetwork` keeps access because cloud-init runs as root and host-network root is trusted.
-Root `hostNetwork` pods (such as the MetalLB speaker on every node) can read that node's VM user
-data, including the role-scoped secrets above.
+bootstrap control-plane server receives the `external-secrets-aws` and Tailscale operator OAuth
+keys. Host nftables drops forwarded pod and non-root IPv4 and IPv6 access to cloud instance
+metadata, while root on `hostNetwork` keeps access because cloud-init runs as root and host-network
+root is trusted. Root `hostNetwork` pods (such as the MetalLB speaker on every node) can read that
+node's VM user data, including the role-scoped secrets above.
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)
