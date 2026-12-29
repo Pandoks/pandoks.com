@@ -16,6 +16,7 @@ jobs:
     if: >-
       ${{
         !github.event.pull_request.draft &&
+        !startsWith(github.head_ref, 'renovate/') &&
         (github.event.pull_request.user.type != 'Bot' ||
           github.event.pull_request.user.login == 'pandoks-grok[bot]')
       }}
