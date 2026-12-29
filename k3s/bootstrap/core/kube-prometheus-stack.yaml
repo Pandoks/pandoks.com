@@ -37,6 +37,14 @@ spec:
     kubeProxy:
       enabled: false
 
+    # NOTE: K3s repeats control plane metrics here; the csi and storage half is the chart default
+    kubelet:
+      serviceMonitor:
+        metricRelabelings:
+          - action: drop
+            sourceLabels: [__name__, le]
+            regex: (apiserver|etcd|scheduler)_.*|(csi_operations|storage_operation_duration)_seconds_bucket;(0.25|2.5|15|25|120|600)(\.0)?
+
     prometheus:
       prometheusSpec:
         serviceMonitorSelectorNilUsesHelmValues: false
