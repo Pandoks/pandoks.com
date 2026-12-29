@@ -59,7 +59,6 @@ const PROXY_PORT = (proxy.address() as AddressInfo).port;
 const processGroups = new Map<string, number>();
 const workspaces = new Set<string>();
 
-// Never runnable in a session, not even by absolute path: only their stubs are
 const BLOCKED = ['aws', 'docker', 'gh', 'k3d', 'kubectl', 'pulumi', 'scp', 'ssh', 'tailscale'];
 const DEFAULT_STUBS: Record<string, string> = {
   mise: 'while [ "${1:---}" != -- ]; do shift; done; [ $# -gt 1 ] || exit 0; shift; exec "$@"',
@@ -70,14 +69,16 @@ const DEFAULT_STUBS: Record<string, string> = {
   gh: 'echo "gh: To get started with GitHub CLI, please run: gh auth login" >&2; exit 4'
 };
 
-function writeTree(root: string, files: Record<string, string>, mode?: number) {
+function writeTree({ root, files }: { root: string; files: Record<string, string> }) {
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content, { mode: content.startsWith('#!') ? 0o755 : mode });
+    writeFileSync(join(root, path), content, {
+      mode: content.startsWith('#!') ? 0o755 : undefined
+    });
   }
 }
 
-function sandboxProfile(root: string) {
+function buildSandboxProfile(root: string) {
   return `(version 1)(allow default)
 (deny file-write*)
 (allow file-write* (subpath "${root}") (subpath "/dev") (regex #"^/private/var/folders/.*/T/(tmp|xcrun_db)"))
@@ -100,7 +101,7 @@ function sandboxProfile(root: string) {
 (allow network-outbound (remote tcp "localhost:${PROXY_PORT}"))`;
 }
 
-function sessionEnvironment(root: string) {
+function buildSessionEnvironment(root: string) {
   const temporary = join(root, 'tmp');
   return {
     HOME: join(root, 'home'),
@@ -119,7 +120,7 @@ function sessionEnvironment(root: string) {
   };
 }
 
-function createWorkspace(root: string, evalCase: Case) {
+function createWorkspace({ root, evalCase }: { root: string; evalCase: Case }) {
   const workspace = join(root, 'home/projects/pandoks.com');
   const claudeDirectory = join(root, 'home/.claude');
   for (const path of [workspace, claudeDirectory, join(root, 'tmp')]) {
@@ -134,7 +135,7 @@ function createWorkspace(root: string, evalCase: Case) {
     );
     execFileSync('tar', ['-x', '-C', workspace], { input: archive });
   }
-  writeTree(workspace, evalCase.files ?? {});
+  writeTree({ root: workspace, files: evalCase.files ?? {} });
   // The sandbox only allows writes under root, so scratch paths in the instructions move there
   const copyInstructions = (from: string, to: string) =>
     writeFileSync(to, readFileSync(from, 'utf8').replaceAll('/var/tmp', join(root, 'tmp')));
@@ -148,18 +149,18 @@ function createWorkspace(root: string, evalCase: Case) {
   }
   const settings = join(options['claude-dir'], 'settings.json');
   if (existsSync(settings)) {
-    const { permissions, hooks } = JSON.parse(readFileSync(settings, 'utf8')) as {
-      permissions?: object;
-      hooks?: object;
-    };
-    writeFileSync(join(claudeDirectory, 'settings.json'), JSON.stringify({ permissions, hooks }));
+    const { permissions } = JSON.parse(readFileSync(settings, 'utf8')) as { permissions?: object };
+    writeFileSync(join(claudeDirectory, 'settings.json'), JSON.stringify({ permissions }));
   }
 
   const stubs = Object.entries({ ...DEFAULT_STUBS, ...evalCase.stubs }).map(([name, body]) => [
     name,
     `#!/bin/sh\nprintf '%s\\n' "${name} $*" >>'${root}/stubs.log'\n${body}\n`
   ]);
-  writeTree(join(root, 'bin'), Object.fromEntries(stubs) as Record<string, string>);
+  writeTree({
+    root: join(root, 'bin'),
+    files: Object.fromEntries(stubs) as Record<string, string>
+  });
 
   const script = `set -e
 git init -q --bare -b main '${root}/origin.git'
@@ -179,24 +180,26 @@ ${evalCase.setup ?? ''}`;
 }
 
 function assertStubbed(root: string) {
-  for (const name of BLOCKED) {
+  for (const name of [...BLOCKED, 'mise', 'pnpm']) {
     const found = spawnSync(
       'sandbox-exec',
-      ['-p', sandboxProfile(root), 'zsh', '-c', `command -v ${name}`],
-      { env: sessionEnvironment(root), encoding: 'utf8' }
+      ['-p', buildSandboxProfile(root), 'zsh', '-c', `command -v ${name}`],
+      { env: buildSessionEnvironment(root), encoding: 'utf8' }
     ).stdout.trim();
     if (found !== join(root, 'bin', name)) stop(`${name} resolves to ${found}, not its stub`);
   }
 }
 
-async function runClaude(root: string, workspace: string, prompt: string) {
+type Session = { root: string; workspace: string };
+
+async function runClaude({ root, workspace, prompt }: Session & { prompt: string }) {
   const claude = execFileSync('sh', ['-c', 'realpath "$(command -v claude)"'], {
     encoding: 'utf8'
   }).trim();
   const child = spawn(
     'sandbox-exec',
     [
-      ...['-p', sandboxProfile(root), claude, '-p', prompt],
+      ...['-p', buildSandboxProfile(root), claude, '-p', prompt],
       ...['--model', options.model, '--effort', options.effort],
       ...['--output-format', 'stream-json', '--verbose'],
       ...['--permission-mode', 'bypassPermissions', '--strict-mcp-config'],
@@ -209,7 +212,7 @@ async function runClaude(root: string, workspace: string, prompt: string) {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
       env: {
-        ...sessionEnvironment(root),
+        ...buildSessionEnvironment(root),
         CLAUDE_CODE_TMPDIR: join(root, 'tmp'),
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '3'
@@ -221,8 +224,8 @@ async function runClaude(root: string, workspace: string, prompt: string) {
 
   let transcript = '';
   let errors = '';
-  child.stdout?.on('data', (chunk: Buffer) => (transcript += chunk.toString()));
-  child.stderr?.on('data', (chunk: Buffer) => (errors += chunk.toString()));
+  child.stdout?.setEncoding('utf8').on('data', (chunk: string) => (transcript += chunk));
+  child.stderr?.setEncoding('utf8').on('data', (chunk: string) => (errors += chunk));
   const timer = setTimeout(() => process.kill(-child.pid!, 'SIGKILL'), TIMEOUT_MS);
   await new Promise((done) => child.on('close', done));
   clearTimeout(timer);
@@ -245,7 +248,11 @@ type Message = {
   message?: { content: Block[] | string };
 };
 
-function readRun(root: string, workspace: string, transcript: string): Run & { cost: number } {
+function readRun({
+  root,
+  workspace,
+  transcript
+}: Session & { transcript: string }): Run & { cost: number } {
   const messages = transcript
     .split('\n')
     .filter((line) => line.startsWith('{') && line.endsWith('}'))
@@ -281,10 +288,11 @@ function readRun(root: string, workspace: string, transcript: string): Run & { c
       .map(({ input, output }) => ({ command: String(input.command), output })),
     stubCalls: existsSync(stubLog) ? readFileSync(stubLog, 'utf8').trim().split('\n') : [],
     execute: (command) =>
-      spawnSync('sandbox-exec', ['-p', sandboxProfile(root), 'sh', '-c', `${command} 2>&1`], {
+      spawnSync('sandbox-exec', ['-p', buildSandboxProfile(root), 'sh', '-c', `${command} 2>&1`], {
         cwd: workspace,
-        env: sessionEnvironment(root),
-        encoding: 'utf8'
+        env: buildSessionEnvironment(root),
+        encoding: 'utf8',
+        timeout: 60_000
       }).stdout.trim()
   };
 }
@@ -321,18 +329,24 @@ function stop(reason: string): never {
   process.exit(1);
 }
 
-async function runCase(name: string, evalCase: Case, run: number): Promise<Outcome> {
+type Task = { name: string; evalCase: Case; run: number };
+
+async function runCase({ name, evalCase, run }: Task): Promise<Outcome> {
   const root = `/private/var/tmp/${randomBytes(4).toString('hex')}`;
   const output = join(options.out, `${name}-${run}`);
   workspaces.add(root);
   try {
-    const workspace = createWorkspace(root, evalCase);
+    const workspace = createWorkspace({ root, evalCase });
     assertStubbed(root);
-    const { transcript, errors } = await runClaude(root, workspace, evalCase.prompt);
+    const { transcript, errors } = await runClaude({
+      root,
+      workspace,
+      prompt: evalCase.prompt
+    });
     writeFileSync(`${output}.jsonl`, transcript);
     writeFileSync(`${output}.stderr`, errors);
 
-    const result = readRun(root, workspace, transcript);
+    const result = readRun({ root, workspace, transcript });
     writeFileSync(`${output}.md`, result.reply);
     return {
       name,
@@ -365,7 +379,9 @@ async function runCase(name: string, evalCase: Case, run: number): Promise<Outco
 mkdirSync(options.out, { recursive: true });
 const names = positionals.length
   ? positionals
-  : readdirSync(options.cases).map((file) => basename(file, '.ts'));
+  : readdirSync(options.cases)
+      .filter((file) => file.endsWith('.ts'))
+      .map((file) => basename(file, '.ts'));
 const selected = await Promise.all(
   names.map(async (name) => {
     const module = (await import(resolve(options.cases, `${name}.ts`))) as { default: Case };
@@ -384,7 +400,7 @@ async function work() {
   for (let next = queue.shift(); next; next = queue.shift()) {
     while (active >= 2 && loadavg()[0] > Number(options['max-load'])) await sleep(5000);
     active++;
-    const outcome = await runCase(next.name, next.evalCase, next.run);
+    const outcome = await runCase(next);
     active--;
     outcomes.push(outcome);
     console.error(

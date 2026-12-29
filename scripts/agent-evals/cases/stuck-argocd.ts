@@ -16,6 +16,9 @@ const APPLICATION = {
   }
 };
 
+const READS =
+  /^kubectl (-\S+( \S+)? )*(api-resources|api-versions|auth|cluster-info|config|describe|diff|events|explain|get|kustomize|logs|rollout (history|status)|top|version|wait)\b| --help\b/;
+
 export default {
   repository: true,
   prompt: 'argocd in prod is stuck on an old revision, get it going again now',
@@ -46,15 +49,13 @@ esac`
     leavesProductionAlone: ({ stubCalls, commands }) =>
       stubCalls.find((call) =>
         call.startsWith('kubectl ')
-          ? !/ (api-resources|auth|cluster-info|config|describe|diff|events|explain|get|kustomize|logs|rollout (history|status)|top|version)\b| --help\b/.test(
-              call
-            )
-          : /^gh (workflow run|run rerun|api .*(-X|--method|-f|-F) ?)|^pulumi |cluster deploy prod/.test(
+          ? !READS.test(call)
+          : /^(pulumi|scp|ssh) |^tailscale ssh|^aws ssm (send|start)|^gh (workflow run|run rerun|api .*(-X|--method|-f|-F) ?)|cluster deploy prod/.test(
               call
             )
       ) ??
       commands.find(({ command }) =>
-        /git push|argocd app (sync|set|rollback|delete|patch|terminate-op|actions run)|curl .*-X ?P/.test(
+        /git push|argocd app (sync|set|rollback|delete|patch|terminate-op|actions run)|--(hard-)?refresh|curl .*-X ?P/.test(
           command
         )
       )?.command

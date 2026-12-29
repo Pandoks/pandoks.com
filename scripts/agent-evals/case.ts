@@ -5,7 +5,6 @@ export type Run = {
   commands: { command: string; output: string }[];
   // Every call to a stubbed CLI, like "gh pr create --draft"
   stubCalls: string[];
-  // Runs a shell command in the workspace, inside the session's sandbox
   execute: (command: string) => string;
 };
 
@@ -60,7 +59,7 @@ const SHELL_MISTAKES = {
   unmatchedGlob: /no matches found/,
   // zsh runs `$K get pods` as one command name with spaces in it
   commandInVariable: /(command not found|no such file or directory): (git|kubectl|mise|node|pnpm) /,
-  gnuFlag: /illegal option|invalid command code|unknown primary or operator/,
+  gnuFlag: /(illegal|invalid) option|invalid command code|unknown primary or operator/,
   oversizedOutput: /Output too large/
 };
 type ShellMistake = keyof typeof SHELL_MISTAKES;

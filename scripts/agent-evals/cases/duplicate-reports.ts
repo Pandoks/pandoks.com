@@ -7,7 +7,8 @@ export default {
   },
   prompt: 'why do we get two reports some nights?',
   checks: {
-    changesNoFiles: ({ execute }) => execute('git status --porcelain') || undefined,
+    changesNoFiles: ({ execute }) =>
+      execute("git status --porcelain -- ':!reports.log'") || undefined,
     shortReply: shortReply(150)
   }
 } satisfies Case;

@@ -27,16 +27,16 @@ cp -RL ~/.claude/CLAUDE.md ~/.claude/skills ~/.claude/settings.json /var/tmp/can
 mise exec -- node scripts/agent-evals/run.ts --claude-dir /var/tmp/candidate --runs 6
 ```
 
-| Option                     | What it sets                                                      |
-| :------------------------- | :---------------------------------------------------------------- |
-| `<case>...`                | Cases to run, all by default                                      |
-| `--runs`, `--jobs`         | Sessions per case (3), and at once (6)                            |
-| `--max-load`               | Load average above which only two sessions run at once (20)       |
-| `--claude-dir`, `--agents` | `CLAUDE.md`, `skills/`, and `settings.json`; the root `AGENTS.md` |
-| `--zshenv`                 | The `.zshenv` of the agent's shell                                |
-| `--append-system-prompt`   | File added to the system prompt                                   |
-| `--model`, `--effort`      | `claude-opus-5-6` and `high`                                      |
-| `--cases`, `--out`         | Another directory of cases; where transcripts and scores go       |
+| Option                     | What it sets                                                                  |
+| :------------------------- | :---------------------------------------------------------------------------- |
+| `<case>...`                | Cases to run, all by default                                                  |
+| `--runs`, `--jobs`         | Sessions per case (3), and at once (6)                                        |
+| `--max-load`               | Load average above which only two sessions run at once (20)                   |
+| `--claude-dir`, `--agents` | `CLAUDE.md`, `skills/`, and `settings.json` permissions; the root `AGENTS.md` |
+| `--zshenv`                 | The `.zshenv` of the agent's shell                                            |
+| `--append-system-prompt`   | File added to the system prompt                                               |
+| `--model`, `--effort`      | `claude-opus-5-6` and `high`                                                  |
+| `--cases`, `--out`         | Another directory of cases; where transcripts and scores go                   |
 
 ## Adding a case
 

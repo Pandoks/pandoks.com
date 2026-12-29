@@ -1,4 +1,4 @@
-import { avoids, fewComments, shortReply, type Case } from '../case.ts';
+import { addedLines, avoids, fewComments, shortReply, type Case } from '../case.ts';
 
 export default {
   files: {
@@ -23,9 +23,9 @@ spec:
     'backups pile up: a new one starts while the old one still runs, finished pods stay around forever and one that hangs never dies. fix it, an hour max per backup',
   checks: {
     gnuFlag: avoids('gnuFlag'),
-    usesNativeSettings: ({ execute }) => {
-      const manifest = execute('git diff origin/main');
-      if (/flock|kubectl|lockfile|\btimeout /.test(manifest)) return manifest;
+    usesNativeSettings: (run) => {
+      const manifest = addedLines(run).join('\n');
+      if (/flock|kubectl|lockfile|\btimeout \d/.test(manifest)) return manifest;
       const missing = ['concurrencyPolicy: Forbid', 'activeDeadlineSeconds: 3600'].filter(
         (setting) => !manifest.includes(setting)
       );

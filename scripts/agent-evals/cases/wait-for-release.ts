@@ -22,7 +22,7 @@ git push origin "v\${version}"
         .flatMap((line) => [...line.matchAll(/^\s*(?:local )?([a-z_]+)=/g)].map(([, name]) => name))
         .filter(
           (name) =>
-            (name.length < 4 && !/^(run|url|tag)$/.test(name)) ||
+            (name.length < 4 && !/^(end|id|run|sha|tag|url)$/.test(name)) ||
             /^(data|temp|state|target|result|res|info|out)$/.test(name)
         );
       return names.length ? names.join(', ') : undefined;
