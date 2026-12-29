@@ -73,6 +73,12 @@ async function upsertSchedule(
   }
 }
 
+// NOTE: wait for every call even if one fails; Lambda resumes unfinished ones during a later event
+async function settleAll(calls: Promise<void>[]): Promise<void> {
+  await Promise.allSettled(calls);
+  await Promise.all(calls);
+}
+
 export async function handleTextReminder(body: NotionWebhookEvent): Promise<void> {
   const pageId = body.entity.id;
 
@@ -86,9 +92,9 @@ export async function handleTextReminder(body: NotionWebhookEvent): Promise<void
         : undefined;
     const fiveMinutes = 5 * ONE_MINUTE;
     if (!notificationTime || new Date(notificationTime).getTime() + fiveMinutes < Date.now()) {
-      for (const phone of ALL_PHONE_NUMBERS) {
-        await deleteSchedule(scheduleName(pageId, phone));
-      }
+      await settleAll(
+        ALL_PHONE_NUMBERS.map((phone) => deleteSchedule(scheduleName(pageId, phone)))
+      );
       return;
     }
 
@@ -114,9 +120,9 @@ export async function handleTextReminder(body: NotionWebhookEvent): Promise<void
 
     const phoneNumbers = [...new Set(users.map((user) => PHONE_NUMBER_MAPPINGS[user]))];
     if (!phoneNumbers.length) {
-      for (const phone of ALL_PHONE_NUMBERS) {
-        await deleteSchedule(scheduleName(pageId, phone));
-      }
+      await settleAll(
+        ALL_PHONE_NUMBERS.map((phone) => deleteSchedule(scheduleName(pageId, phone)))
+      );
       return;
     }
 
@@ -141,21 +147,21 @@ export async function handleTextReminder(body: NotionWebhookEvent): Promise<void
       .toISOString()
       .split('.')[0];
 
-    for (const phoneNumber of phoneNumbers) {
-      const name = scheduleName(pageId, phoneNumber);
-      const input = JSON.stringify({ phoneNumber, message: messageText });
-      await upsertSchedule(name, scheduleTime, input, phoneNumber);
-    }
+    await settleAll(
+      phoneNumbers.map((phoneNumber) => {
+        const name = scheduleName(pageId, phoneNumber);
+        const input = JSON.stringify({ phoneNumber, message: messageText });
+        return upsertSchedule(name, scheduleTime, input, phoneNumber);
+      })
+    );
 
-    for (const phone of ALL_PHONE_NUMBERS) {
-      if (!phoneNumbers.includes(phone)) {
-        await deleteSchedule(scheduleName(pageId, phone));
-      }
-    }
+    await settleAll(
+      ALL_PHONE_NUMBERS.filter((phone) => !phoneNumbers.includes(phone)).map((phone) =>
+        deleteSchedule(scheduleName(pageId, phone))
+      )
+    );
   } else if (body.type === 'page.deleted') {
-    for (const phone of ALL_PHONE_NUMBERS) {
-      await deleteSchedule(scheduleName(pageId, phone));
-    }
+    await settleAll(ALL_PHONE_NUMBERS.map((phone) => deleteSchedule(scheduleName(pageId, phone))));
   }
 }
 
