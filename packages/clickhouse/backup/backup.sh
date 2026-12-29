@@ -84,7 +84,7 @@ if ! completed=$(completed_backups "${BACKUP_TYPE}") \
 fi
 
 oldest_kept=$(printf '%s\n' "${completed}" | sort -r | sed -n "${RETENTION}s#/.backup##p")
-printf '%s\n' "${entries}" | sort | sed "/^${oldest_kept}/,\$d" | while read -r entry; do
+printf '%s\n' "${entries}" | awk -v oldest_kept="${oldest_kept}" 'NF && $0 < oldest_kept' | while read -r entry; do
   victim="${BACKUP_TYPE}/${entry%/}"
   case "${dependents}" in
     *"/${victim}"*)
