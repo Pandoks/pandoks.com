@@ -62,6 +62,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       EXPO_NO_TELEMETRY: 1
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: pch_defines,time_macros
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -79,6 +82,14 @@ jobs:
         with:
           path: ~/.gradle/caches/build-cache-1
           key: gradle-build-${{ hashFiles('templates/mobile/package.json') }}
+          restore-keys: gradle-build-
+
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
+        with:
+          key: android-${{ hashFiles('templates/mobile/package.json') }}
+          restore-keys: android-
+          append-timestamp: false
+          install: binary
 
       - name: Generate Android project
         run: pnpm --filter @pandoks.com/mobile exec expo prebuild --platform android --no-install
@@ -125,6 +136,7 @@ jobs:
           -configuration Release -destination 'generic/platform=iOS Simulator'
           ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES
           COMPILATION_CACHE_CAS_PATH="${HOME}/Library/Caches/xcode-compilation"
+          COMPILATION_CACHE_LIMIT_SIZE=1G
 
   test-svelte-pkg:
     if: contains(fromJSON(inputs.jobs), 'svelte')
