@@ -13,14 +13,14 @@ function plan(
   return planCluster({ stage: 'dev', name: 'cluster', cluster: { network: NETWORK, ...cluster } });
 }
 
-const servers = (nodes: number[]) => ({
+const servers = (octetIds: number[]) => ({
   role: 'control-plane' as const,
-  machines: [{ machine: SMALL, nodes }]
+  machines: [{ machine: SMALL, octetIds }]
 });
 
-const workers = (nodes: number[]) => ({
+const workers = (octetIds: number[]) => ({
   role: 'worker' as const,
-  machines: [{ machine: SMALL, nodes }]
+  machines: [{ machine: SMALL, octetIds }]
 });
 
 void test('a node takes its name, address and join list from its number', () => {
@@ -33,8 +33,8 @@ void test('a node takes its name, address and join list from its number', () => 
         labels: { role: 'db' },
         taints: ['role=db:NoSchedule'],
         machines: [
-          { machine: SMALL, nodes: [30] },
-          { machine: LARGE, nodes: [41] }
+          { machine: SMALL, octetIds: [30] },
+          { machine: LARGE, octetIds: [41] }
         ]
       }
     }
@@ -83,12 +83,12 @@ void test('tailnet peers use hostnames in server number order and exclude the no
   const nodes = plan({
     network: 'tailnet',
     pools: {
-      server: { role: 'control-plane', machines: [{ machine, nodes: [12, 10] }] },
+      server: { role: 'control-plane', machines: [{ machine, octetIds: [12, 10] }] },
       worker: {
         role: 'worker',
         machines: [
-          { machine, nodes: [20] },
-          { machine: { provider: 'other' }, nodes: [21] }
+          { machine, octetIds: [20] },
+          { machine: { provider: 'other' }, octetIds: [21] }
         ]
       }
     }
@@ -118,8 +118,8 @@ void test('pool order, row order and other nodes never change a node', () => {
       worker: {
         role: 'worker',
         machines: [
-          { machine: LARGE, nodes: [35] },
-          { machine: SMALL, nodes: [22] }
+          { machine: LARGE, octetIds: [35] },
+          { machine: SMALL, octetIds: [22] }
         ]
       },
       'control-plane': servers([11, 10])
@@ -208,7 +208,7 @@ const refusals: [string, () => unknown, RegExp][] = [
         pools: {
           server: {
             role: 'control-plane',
-            machines: [{ machine: { provider: 'other' }, nodes: [10] }]
+            machines: [{ machine: { provider: 'other' }, octetIds: [10] }]
           }
         }
       }),

@@ -194,7 +194,7 @@ function cluster({
         role: 'control-plane',
         labels: { role: 'server' },
         taints: ['role=server:NoSchedule'],
-        machines: [{ machine: SMALL, nodes: servers }]
+        machines: [{ machine: SMALL, octetIds: servers }]
       },
       worker: {
         role: 'worker',
@@ -276,7 +276,7 @@ void test('OVH VMs require a region on the tailnet and inherit it on a vRack', a
     /needs a region on the tailnet/
   );
   await assert.rejects(
-    deployCluster({ servers: [10], workers: [{ machine: TAILNET_VM, nodes: [20] }] }),
+    deployCluster({ servers: [10], workers: [{ machine: TAILNET_VM, octetIds: [20] }] }),
     /takes its region from the vRack/
   );
 });
@@ -295,12 +295,12 @@ void test('OVH VM catalog is looked up once per project and region in a deployme
           network: ovh.vrack({ cidr: '10.1.0.0/16', vlan: 12, region: 'US-EAST-VA-1' })
         }),
         fleet: ovhServers([
-          { machine: eastVm, nodes: [10, 11] },
-          { machine: TAILNET_VM, nodes: [12, 13] }
+          { machine: eastVm, octetIds: [10, 11] },
+          { machine: TAILNET_VM, octetIds: [12, 13] }
         ])
       });
       pulumi.runtime.setAllConfig({ 'project:OvhCloudProjectId': 'p2' });
-      register({ other: ovhServers([{ machine: eastVm, nodes: [10, 11] }]) });
+      register({ other: ovhServers([{ machine: eastVm, octetIds: [10, 11] }]) });
     },
     { config: OVH_PROJECT_CONFIG, invokes: firstInvokes }
   );
@@ -357,11 +357,13 @@ void test('metal-only OVH clusters skip VM catalog lookups', async () => {
       vrack: {
         network: DEFAULT_VRACK,
         pools: {
-          server: { role: 'control-plane', machines: [{ machine: METAL, nodes: [10] }] },
-          worker: { role: 'worker', machines: [{ machine: OTHER_METAL, nodes: [20] }] }
+          server: { role: 'control-plane', machines: [{ machine: METAL, octetIds: [10] }] },
+          worker: { role: 'worker', machines: [{ machine: OTHER_METAL, octetIds: [20] }] }
         }
       },
-      tailnet: ovhServers([{ machine: ovh.metal({ serviceName: 'ns3.example.com' }), nodes: [10] }])
+      tailnet: ovhServers([
+        { machine: ovh.metal({ serviceName: 'ns3.example.com' }), octetIds: [10] }
+      ])
     },
     { config: OVH_PROJECT_CONFIG, invokes }
   );
@@ -386,7 +388,7 @@ for (const [label, machine, options, expected] of [
 ] as [string, ovh.Ovh['machine'], DeployOptions, RegExp][]) {
   void test(`OVH VM rejects a missing ${label} without registering the instance`, async () => {
     const { result: resources, errors } = await captureRejections(() =>
-      deployOvh({ east: ovhServers([{ machine, nodes: [10] }], DEFAULT_VRACK) }, options)
+      deployOvh({ east: ovhServers([{ machine, octetIds: [10] }], DEFAULT_VRACK) }, options)
     );
 
     assert.ok(errors.length > 0);
@@ -398,7 +400,7 @@ for (const [label, machine, options, expected] of [
 void test('every resource of a node is protected', async () => {
   const registrations = await deployCluster({
     servers: [10],
-    workers: [{ machine: SMALL, nodes: [20] }]
+    workers: [{ machine: SMALL, octetIds: [20] }]
   });
   const nodeResources = [...registrations].filter(
     ([name]) => name.startsWith('cluster-control-plane-10') || name.startsWith('cluster-worker-20')
@@ -418,7 +420,7 @@ for (const [number, name] of [
   [11, 'cluster-control-plane-11']
 ] as const) {
   void test(`retiring ${name} only unprotects it and binds its retirement hooks`, async () => {
-    const nodes = { servers: [10, 11], workers: [{ machine: SMALL, nodes: [20, 21] }] };
+    const nodes = { servers: [10, 11], workers: [{ machine: SMALL, octetIds: [20, 21] }] };
     const options = { images: [{ name: 'Ubuntu 24.04', id: 'image-id' }] };
     const before = await deployCluster(nodes, options);
     const after = await deployCluster({ ...nodes, retiring: [number] }, options);
@@ -465,11 +467,11 @@ void test('adding a server registers only that server and changes nothing the en
 void test('removing a node from the middle of a row leaves its neighbors untouched', async () => {
   const before = await deployCluster({
     servers: [10],
-    workers: [{ machine: SMALL, nodes: [20, 21, 22] }]
+    workers: [{ machine: SMALL, octetIds: [20, 21, 22] }]
   });
   const after = await deployCluster({
     servers: [10],
-    workers: [{ machine: SMALL, nodes: [20, 22] }]
+    workers: [{ machine: SMALL, octetIds: [20, 22] }]
   });
 
   assert.deepEqual(addedNames(after, before), [
@@ -483,18 +485,18 @@ void test('removing a node from the middle of a row leaves its neighbors untouch
 void test('new hardware is a new row; editing a row in place is a replacement', async () => {
   const before = await deployCluster({
     servers: [10],
-    workers: [{ machine: SMALL, nodes: [20] }]
+    workers: [{ machine: SMALL, octetIds: [20] }]
   });
   const added = await deployCluster({
     servers: [10],
     workers: [
-      { machine: SMALL, nodes: [20] },
-      { machine: LARGE, nodes: [21] }
+      { machine: SMALL, octetIds: [20] },
+      { machine: LARGE, octetIds: [21] }
     ]
   });
   const edited = await deployCluster({
     servers: [10],
-    workers: [{ machine: LARGE, nodes: [20] }]
+    workers: [{ machine: LARGE, octetIds: [20] }]
   });
 
   assert.deepEqual(addedNames(before, added), [
@@ -526,7 +528,7 @@ for (const [reason, vnis] of Object.entries({
   void test(`metal refuses a server with ${reason}`, async () => {
     const { result: resources, errors } = await captureRejections(() =>
       deployOvh(
-        { east: cluster({ servers: [10], workers: [{ machine: METAL, nodes: [40] }] }) },
+        { east: cluster({ servers: [10], workers: [{ machine: METAL, octetIds: [40] }] }) },
         { config: OVH_PROJECT_CONFIG, vnis }
       )
     );
@@ -555,9 +557,9 @@ void test('metal joins its VM pool on the same VLAN using the enabled private NI
             network,
             servers: [10],
             workers: [
-              { machine: SMALL, nodes: [30] },
-              { machine: METAL, nodes: [] },
-              { machine: METAL, nodes: [40] }
+              { machine: SMALL, octetIds: [30] },
+              { machine: METAL, octetIds: [] },
+              { machine: METAL, octetIds: [40] }
             ]
           })
         }
@@ -624,13 +626,17 @@ void test('metal joins its VM pool on the same VLAN using the enabled private NI
 
 for (const [scenario, clusters] of Object.entries<Record<string, Cluster<ovh.Ovh>>>({
   'one row': {
-    east: cluster({ servers: [10], workers: [{ machine: METAL, nodes: [20, 21] }] })
+    east: cluster({ servers: [10], workers: [{ machine: METAL, octetIds: [20, 21] }] })
   },
   'two clusters during retirement': {
-    east: cluster({ servers: [10], workers: [{ machine: METAL, nodes: [20] }], retiring: [20] }),
+    east: cluster({
+      servers: [10],
+      workers: [{ machine: METAL, octetIds: [20] }],
+      retiring: [20]
+    }),
     west: cluster({
       servers: [10],
-      workers: [{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), nodes: [21] }]
+      workers: [{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), octetIds: [21] }]
     })
   }
 })) {
@@ -652,7 +658,7 @@ for (const [move, deployMove, assignment, owner, assignments] of [
     (moved: boolean, retiring: boolean) =>
       deployCluster({
         servers: [10],
-        workers: [{ machine: moved ? LARGE : SMALL, nodes: [20] }],
+        workers: [{ machine: moved ? LARGE : SMALL, octetIds: [20] }],
         retiring: retiring ? [20] : []
       }),
     'cluster-20',
@@ -676,7 +682,7 @@ for (const [move, deployMove, assignment, owner, assignments] of [
     (moved: boolean, retiring: boolean) =>
       deployCluster({
         servers: moved ? [10, 20] : [10],
-        workers: [{ machine: SMALL, nodes: moved ? [] : [20] }],
+        workers: [{ machine: SMALL, octetIds: moved ? [] : [20] }],
         retiring: retiring ? [20] : []
       }),
     'cluster-20',
@@ -689,7 +695,7 @@ for (const [move, deployMove, assignment, owner, assignments] of [
       deployCluster(
         {
           servers: [10],
-          workers: [{ machine: METAL, nodes: [moved ? 41 : 40] }],
+          workers: [{ machine: METAL, octetIds: [moved ? 41 : 40] }],
           retiring: retiring ? [moved ? 41 : 40] : []
         },
         { config: OVH_PROJECT_CONFIG }
@@ -741,7 +747,7 @@ for (const [move, deployMove, assignment, owner, assignments] of [
 
 void test('assignments record only what makes a node the same machine in the same place', async () => {
   const network = ovh.vrack({ cidr: '10.7.0.0/16', vlan: 17, region: 'US-EAST-VA-1' });
-  const nodes = { network, servers: [10], workers: [{ machine: METAL, nodes: [40] }] };
+  const nodes = { network, servers: [10], workers: [{ machine: METAL, octetIds: [40] }] };
   const before = await deployOvh(
     { east: cluster({ ...nodes, initialize: 10 }) },
     { config: OVH_PROJECT_CONFIG }
@@ -761,7 +767,7 @@ void test('assignments record only what makes a node the same machine in the sam
 });
 
 void test('metal ignores install changes and refuses a service name change', async () => {
-  const workers = [{ machine: METAL, nodes: [40] }];
+  const workers = [{ machine: METAL, octetIds: [40] }];
   const before = await deployCluster({ servers: [10], workers }, { config: OVH_PROJECT_CONFIG });
   const grown = await deployCluster({ servers: [10, 11], workers }, { config: OVH_PROJECT_CONFIG });
   const install = before.get('cluster-worker-40')!;
@@ -771,7 +777,7 @@ void test('metal ignores install changes and refuses a service name change', asy
   assert.ok(install.ignoreChanges.includes('customizations'));
 
   const edited = await deployCluster(
-    { servers: [10], workers: [{ machine: OTHER_METAL, nodes: [40] }] },
+    { servers: [10], workers: [{ machine: OTHER_METAL, octetIds: [40] }] },
     { config: OVH_PROJECT_CONFIG }
   );
   for (const [name, input] of [
@@ -789,8 +795,8 @@ void test('retiring metal drains before removing its key and detaching the vRack
     {
       servers: [10],
       workers: [
-        { machine: METAL, nodes: [40] },
-        { machine: OTHER_METAL, nodes: [41] }
+        { machine: METAL, octetIds: [40] },
+        { machine: OTHER_METAL, octetIds: [41] }
       ],
       retiring: [40]
     },
@@ -817,7 +823,7 @@ void test('a second cluster gets its own network, addresses, tokens, snapshots a
     cluster: first,
     east: cluster({ servers: [10], initialize: 10, network })
   });
-  const workers = [{ machine: SMALL, nodes: [20] }];
+  const workers = [{ machine: SMALL, octetIds: [20] }];
   const grown = await deployOvh({
     cluster: cluster({ servers: [10, 11], workers }),
     east: cluster({ servers: [10, 11], network, workers })
@@ -1036,7 +1042,7 @@ void test('cloud-init rejects a missing template variable', () => {
 void test('a lone server without initialize waits instead of starting a cluster', async () => {
   const registrations = await deployOvh({
     cluster: cluster({ servers: [10] }),
-    fleet: ovhServers([{ machine: TAILNET_VM, nodes: [10] }])
+    fleet: ovhServers([{ machine: TAILNET_VM, octetIds: [10] }])
   });
 
   await Promise.all([
@@ -1073,7 +1079,7 @@ void test('a failed K3s download stops cloud-init on every role', async () => {
   const initial = await deployCluster({ servers: [10], initialize: 10 });
   const grown = await deployCluster({
     servers: [10, 11],
-    workers: [{ machine: SMALL, nodes: [20] }]
+    workers: [{ machine: SMALL, octetIds: [20] }]
   });
   await Promise.all(
     [
@@ -1093,7 +1099,7 @@ void test('only the initializing node starts a cluster; the rest join the first 
   const initial = await deployCluster({ servers: [10], initialize: 10 });
   const grown = await deployCluster({
     servers: [10, 11, 12],
-    workers: [{ machine: SMALL, nodes: [20] }]
+    workers: [{ machine: SMALL, octetIds: [20] }]
   });
   const instance = grown.get('cluster-worker-20')!;
   const [initializer, server, worker] = await Promise.all([
@@ -1263,9 +1269,9 @@ function createFleet({
       server: {
         role: 'control-plane',
         machines: [
-          { machine: hetzner.vm({ serverType: 'cx33', location: 'fsn1' }), nodes: [10] },
-          { machine: TAILNET_VM, nodes: initialize ? [] : [11] },
-          { machine: INSTANCE, nodes: initialize ? [] : [12] }
+          { machine: hetzner.vm({ serverType: 'cx33', location: 'fsn1' }), octetIds: [10] },
+          { machine: TAILNET_VM, octetIds: initialize ? [] : [11] },
+          { machine: INSTANCE, octetIds: initialize ? [] : [12] }
         ]
       },
       database: {
@@ -1273,15 +1279,15 @@ function createFleet({
         labels: { role: 'db' },
         taints: ['role=db:NoSchedule'],
         machines: [
-          { machine: METAL, nodes: [20] },
+          { machine: METAL, octetIds: [20] },
           {
             machine: { provider: 'latitude', plan: 'm4-metal-medium', site: 'ASH' },
-            nodes: latitude
+            octetIds: latitude
           },
-          { machine: INSTANCE, nodes: instances },
+          { machine: INSTANCE, octetIds: instances },
           {
             machine: { provider: 'vultr', kind: 'metal', plan: 'vbm-4c-32gb', region: 'ewr' },
-            nodes: [23]
+            octetIds: [23]
           }
         ]
       },
@@ -1290,15 +1296,15 @@ function createFleet({
         machines: [
           {
             machine: { provider: 'digitalocean', size: 's-2vcpu-4gb', region: 'nyc3' },
-            nodes: droplets
+            octetIds: droplets
           },
           {
             machine: { provider: 'vultr', kind: 'vm', plan: 'vc2-1c-2gb', region: 'sea' },
-            nodes: [31]
+            octetIds: [31]
           },
           {
             machine: { provider: 'linode', type: 'g6-standard-2', region: 'us-east' },
-            nodes: linodes
+            octetIds: linodes
           }
         ]
       }
@@ -1341,18 +1347,18 @@ void test('Hetzner VMs share one Tailscale firewall per cluster across locations
       other: {
         network: 'tailnet',
         pools: {
-          server: { role: 'control-plane', machines: [{ machine, nodes: [10] }] },
+          server: { role: 'control-plane', machines: [{ machine, octetIds: [10] }] },
           worker: {
             role: 'worker',
             machines: [
-              { machine: hetzner.vm({ serverType: 'cx33', location: 'hel1' }), nodes: [20] }
+              { machine: hetzner.vm({ serverType: 'cx33', location: 'hel1' }), octetIds: [20] }
             ]
           }
         }
       },
       empty: {
         network: 'tailnet',
-        pools: { server: { role: 'control-plane', machines: [{ machine, nodes: [] }] } }
+        pools: { server: { role: 'control-plane', machines: [{ machine, octetIds: [] }] } }
       }
     }
   });
@@ -1677,7 +1683,7 @@ void test('a provider outside this repository gets its nodes through the same cl
   const pools: Cluster<Fake>['pools'] = {
     server: {
       role: 'control-plane',
-      machines: [{ machine: { provider: 'fake', size: 'small' }, nodes: [10] }]
+      machines: [{ machine: { provider: 'fake', size: 'small' }, octetIds: [10] }]
     }
   };
   const registrations = await deploy(() =>

@@ -9,7 +9,7 @@ const run = promisify(execFile);
 function hasServers(cluster?: Cluster<Hardware>) {
   return Object.values(cluster?.pools ?? {}).some(
     ({ role, machines }) =>
-      role === 'control-plane' && machines.some(({ nodes }) => nodes.length > 0)
+      role === 'control-plane' && machines.some(({ octetIds }) => octetIds.length > 0)
   );
 }
 

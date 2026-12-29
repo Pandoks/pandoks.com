@@ -24,7 +24,10 @@ type ClusterConfig<M, Network> = {
       role: Role;
       labels?: Record<string, string>;
       taints?: `${string}:${'NoSchedule' | 'PreferNoSchedule' | 'NoExecute'}`[];
-      machines: { machine: M; nodes: number[] }[];
+      machines: ({ machine: M } & {
+        /** One ID per node (2–99), unique per cluster. It sets the last IP octet only on vRack. */
+        octetIds: number[];
+      })[];
     }
   >;
 };
@@ -78,8 +81,8 @@ export function planCluster<P extends Hardware>({
   const numbers = new Set<number>();
 
   const nodes = Object.entries(cluster.pools).flatMap(([poolName, pool]) =>
-    pool.machines.flatMap(({ machine, nodes }) =>
-      nodes.map((number) => {
+    pool.machines.flatMap(({ machine, octetIds }) =>
+      octetIds.map((number) => {
         const nodeName = `${name}-${poolName}-${number}`;
         if (!Number.isInteger(number) || number < 2 || number > 99) {
           throw new Error(`${nodeName}'s number must be a whole number from 2 to 99`);

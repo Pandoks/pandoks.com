@@ -138,8 +138,11 @@ installs k3s and Tailscale. A cluster with no nodes creates no resources. On `de
 Tailscale device), using `10.0.1.12` on a `10.0.0.0/16` vRack or its `tailscale ip -4` address on
 `tailnet`.
 
-- **Add a node:** add an unused number from 2 to 99 to a row's `nodes` (on vRack, MetalLB owns
-  `.100-.200`). Normal grow and add-first changes leave existing nodes untouched.
+- **Add a node:** add a number from 2 to 99 to a row's `octetIds` (on vRack, MetalLB owns
+  `.100-.200`). Each number must be unique in the cluster and denotes one node. On vRack it sets the
+  last octet of the private IP, so `[20, 21]` on `10.0.0.0/16` gets `10.0.1.20` and `10.0.1.21`. On
+  `tailnet`, those numbers act as stable node IDs and Tailscale assigns IPs independently. Normal
+  grow and add-first changes leave existing nodes untouched.
 - **Start a cluster:** set `initialize` to its only control-plane number and deploy, then remove
   `initialize` in the change that adds more servers. Every other node waits for a server to answer.
 - **Change hardware or mix providers:** keep each active node's pool, role, network, and `machine`
@@ -165,14 +168,14 @@ Tailscale device), using `10.0.1.12` on a `10.0.0.0/16` vRack or its `tailscale 
       'control-plane': {
         role: 'control-plane',
         machines: [
-          { machine: ovh.vm({ flavor: 'd2-4', region: 'US-EAST-VA-1' }), nodes: [10, 11, 12] }
+          { machine: ovh.vm({ flavor: 'd2-4', region: 'US-EAST-VA-1' }), octetIds: [10, 11, 12] }
         ]
       },
       worker: {
         role: 'worker',
         machines: [
-          { machine: hetzner.vm({ serverType: 'cx33', location: 'fsn1' }), nodes: [20] },
-          { machine: ovh.metal({ serviceName: 'ns1.example.com' }), nodes: [21] },
+          { machine: hetzner.vm({ serverType: 'cx33', location: 'fsn1' }), octetIds: [20] },
+          { machine: ovh.metal({ serviceName: 'ns1.example.com' }), octetIds: [21] },
           {
             machine: ec2.vm({
               instanceType: 't3.medium',
@@ -180,7 +183,7 @@ Tailscale device), using `10.0.1.12` on a `10.0.0.0/16` vRack or its `tailscale 
               subnetId: 'subnet-123',
               securityGroupIds: ['sg-123']
             }),
-            nodes: [22]
+            octetIds: [22]
           }
         ]
       }
@@ -198,7 +201,7 @@ Tailscale device), using `10.0.1.12` on a `10.0.0.0/16` vRack or its `tailscale 
 - **Add bare metal:** order a server in the OVHcloud console with Bring Your Own Image support. On
   `ovh.vrack`, use Vint Hill (`vin`) for `US-EAST-VA-1` or Hillsboro (`hil`) for `US-WEST-OR-1` and
   one enabled single-NIC vRack interface. Put the server's service name and one node number in a row
-  such as `{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), nodes: [40] }`. Duplicate
+  such as `{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), octetIds: [40] }`. Duplicate
   `serviceName` assignments across pools or clusters are rejected, and reassigning a server requires
   completing its retirement deploy first.
 
@@ -225,8 +228,8 @@ Tailscale device), using `10.0.1.12` on a `10.0.0.0/16` vRack or its `tailscale 
   reinstalling, mark the node `retiring` with its original settings and deploy (through `main` in
   production). That first deploy is expected to fail at `beforeCreate` after unprotecting the
   Tailscale key and any vRack attachment, blocking creation of the missing install. Confirm those
-  resources are unprotected in state, then remove the node from `nodes` and `retiring` on the next
-  deploy. Because delete hooks and Tailscale cleanup skip a missing install, check the host,
+  resources are unprotected in state, then remove the node from `octetIds` and `retiring` on the
+  next deploy. Because delete hooks and Tailscale cleanup skip a missing install, check the host,
   storage, and any stale Tailscale or Kubernetes `Node` entries before reuse, wiping or reinstalling
   the server if a late install succeeded before reusing or terminating it.
 
@@ -271,7 +274,7 @@ in production). Complete the retirement deploy before reusing an old number or d
    original pool, role, network, and `machine` unchanged. The machine, Tailscale key, and any vRack
    attachment lose `protect` and `retainOnDelete`, and `beforeCreate` blocks creating or replacing
    retiring resources (including a missing install) while the machine gains its `beforeDelete` hook.
-2. Remove the number from `nodes` and `retiring`, then deploy (through `main` in production). The
+2. Remove the number from `octetIds` and `retiring`, then deploy (through `main` in production). The
    machine's `beforeDelete` hook checks the cluster API for K3s `local-path` PVs
    (`local.path.provisioner/selected-node`) and refuses retirement if any exist, even when the node
    is `NotReady` or missing. On a `Ready` node only, it cordons with a merge patch
@@ -293,10 +296,10 @@ in `overlays/prod/argocd.yaml`) and the post-deploy External Secrets key sync sh
 - **Pre-deletion failure:** a refused PV check, failed cordon patch, failed drain, or unreachable
   API stops before `Node` and provider deletion with the old state records intact, though a
   post-cordon failure can leave the node cordoned. To finish removal, remedy the cause, undo any
-  attempted reuse of the number or server (leaving the node out of `nodes` and `retiring`),
+  attempted reuse of the number or server (leaving the node out of `octetIds` and `retiring`),
   redeploy, and verify the node is gone before reusing the number or hardware.
 - **Abandoning retirement:** only if the Kubernetes `Node` still exists, restore the original
-  `nodes` entry with its unchanged settings, remove the number from `retiring`, and deploy to
+  `octetIds` entry with its unchanged settings, remove the number from `retiring`, and deploy to
   restore protection. Once the node is healthy and safe for workloads, uncordon it (in production,
   as an owner-approved manual fix with exact command, target, and effect because `main` deploys do
   not uncordon nodes) and confirm `spec.unschedulable` is cleared because `kubectl uncordon` can
@@ -331,7 +334,7 @@ in `overlays/prod/argocd.yaml`) and the post-deploy External Secrets key sync sh
   member when present while etcd keeps quorum). Retire bare metal before the server expires or is
   terminated, because vRack deploys and refreshes look up each configured server and `protect`
   blocks removing a missing one.
-- **A whole cluster or stage:** add every node to `retiring` on deploy 1, then clear `nodes`,
+- **A whole cluster or stage:** add every node to `retiring` on deploy 1, then clear `octetIds`,
   `retiring`, and `initialize` on deploy 2, deploying normally both times. Never run
   `pulumi destroy` for this because it still sees the configured servers and the last server cannot
   leave its own etcd cluster. Empty a cluster this way before replacing its only server with a new

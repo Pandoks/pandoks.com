@@ -22,11 +22,11 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
         pools: {
           'control-plane': {
             role: 'control-plane',
-            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), nodes: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), octetIds: [] }]
           },
           worker: {
             role: 'worker',
-            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), nodes: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), octetIds: [] }]
           }
         }
       }
@@ -37,11 +37,11 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
         pools: {
           'control-plane': {
             role: 'control-plane',
-            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), nodes: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), octetIds: [] }]
           },
           worker: {
             role: 'worker',
-            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), nodes: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), octetIds: [] }]
           }
         }
       }
