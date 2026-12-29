@@ -1,6 +1,8 @@
+# WARNING: Pages joins Cache-Control from every matching rule, so adding one under /* stops all caching
 /_app/immutable/*
   Cache-Control: max-age=31536000,public,immutable
 
+# WARNING: fonts and favicons are not hashed, so give a changed file a new name
 /fonts/*
   Cache-Control: max-age=31536000,public,immutable
 
