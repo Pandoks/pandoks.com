@@ -81,7 +81,8 @@ jobs:
             pnpm --filter '@pandoks.com/mobile...' exec git rev-parse HEAD:./
             pnpm --filter '@pandoks.com/mobile...' list --depth Infinity --json
           } > "${inputs}"
-          echo "key=mobile-build-${RUNNER_OS}-$(git hash-object "${inputs}")" >> "${GITHUB_OUTPUT}"
+          inputs_hash=$(git hash-object "${inputs}")
+          echo "key=mobile-build-${RUNNER_OS}-${inputs_hash}" >> "${GITHUB_OUTPUT}"
 
       - &mobile-build-passed
         name: Look for a passed build of the same inputs
