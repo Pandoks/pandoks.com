@@ -132,11 +132,11 @@ pnpm local:build && pnpm local:push
 ## Cloud Clusters
 
 Pulumi provisions dev and prod nodes from `CLUSTERS` in `infra/vps/vps.ts` over OVHcloud vRack or
-`network: 'tailnet'` (OVHcloud, Hetzner Cloud, and AWS EC2), and `infra/vps/cloud-config.yaml`
-installs k3s and Tailscale. A cluster with no nodes creates no resources. On `dev`, node `12` in the
-`control-plane` pool of `cluster` is `dev-cluster-control-plane-12` (hostname, Kubernetes node,
-Tailscale device), using `10.0.1.12` on a `10.0.0.0/16` vRack or its `tailscale ip -4` address on
-`tailnet`.
+`network: 'tailnet'` (OVHcloud, Hetzner Cloud, AWS EC2, and DigitalOcean), and
+`infra/vps/cloud-config.yaml` installs k3s and Tailscale. A cluster with no nodes creates no
+resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
+`dev-cluster-control-plane-12` (hostname, Kubernetes node, Tailscale device), using `10.0.1.12` on a
+`10.0.0.0/16` vRack or its `tailscale ip -4` address on `tailnet`.
 
 - **Add a node:** add a number from 2 to 99 to a row's `octetIds` (on vRack, MetalLB owns
   `.100-.200`). Each number must be unique in the cluster and denotes one node. On vRack it sets the
@@ -160,6 +160,7 @@ Tailscale device), using `10.0.1.12` on a `10.0.0.0/16` vRack or its `tailscale 
   - `hetzner.vm({ serverType, location })`
   - `ec2.vm({ instanceType, ami, subnetId, securityGroupIds })` (Ubuntu AMI, existing subnet, and
     non-empty `securityGroupIds` in the stack's AWS region with outbound internet egress)
+  - `digitalocean.vm({ size, region })` (plain Ubuntu 24.04 cloud-init Droplet on `tailnet`)
 
   ```ts
   cluster: {
@@ -184,7 +185,8 @@ Tailscale device), using `10.0.1.12` on a `10.0.0.0/16` vRack or its `tailscale 
               securityGroupIds: ['sg-123']
             }),
             octetIds: [22]
-          }
+          },
+          { machine: digitalocean.vm({ size: 's-2vcpu-4gb', region: 'nyc3' }), octetIds: [23] }
         ]
       }
     }
@@ -256,6 +258,16 @@ change to `main`.
 
 ```sh
 pulumi config set --stack dev OvhCloudProjectId <project-id>
+```
+
+Before a stack's first DigitalOcean node, ensure `main` has deployed `tag:digitalocean` in the
+Tailscale ACL and set `DigitalOceanApiKey` (for production, only the owner sets it on `production`
+before merging a node change to `main`). `Pulumi.yaml` disables the default `digitalocean` provider,
+so stacks without DigitalOcean nodes need no token and nodes without the key fail instead of using
+ambient credentials. Keep `DigitalOceanApiKey` set until the last DigitalOcean resource is deleted.
+
+```sh
+pulumi config set --secret --stack dev DigitalOceanApiKey
 ```
 
 Active machines, Tailscale keys, and vRack attachments stay protected in Pulumi, so removing a node
@@ -361,17 +373,19 @@ in `overlays/prod/argocd.yaml`) and the post-deploy External Secrets key sync sh
 
 OVHcloud VMs use an explicit security group allowing IPv4 and IPv6 UDP `41641` (plus the private
 CIDR on `ovh.vrack`), Hetzner Cloud VMs attach a per-cluster cloud firewall allowing IPv4 and IPv6
-UDP `41641`, and AWS EC2 VMs require explicit `securityGroupIds` and use encrypted root disks with
-IMDSv2. Host nftables accepts nothing new on the public interface except Tailscale's UDP port and
-ICMPv6, NodePorts included. The cluster API stays reachable on the private network (on `ovh.vrack`)
-and the shared tailnet, and the Tailscale operator (`<stage>-cluster`) is the supported login path.
-Workers receive only the K3s agent token, with no server join token, S3 backup keys, Tailscale
-operator OAuth secret, or External Secrets AWS key. Control-plane servers add the server join token
-and R2 backup keys, and only the `initialize` server receives the `external-secrets-aws` and
-Tailscale operator OAuth keys. Host nftables drops forwarded pod and non-root IPv4 and IPv6 access
-to cloud instance metadata, while root on `hostNetwork` keeps access because cloud-init runs as root
-and host-network root is trusted. Root `hostNetwork` pods (such as the MetalLB speaker on every
-node) can read that node's VM user data, including the role-scoped secrets above.
+UDP `41641`, DigitalOcean Droplets use a per-cluster cloud firewall targeted by a DigitalOcean tag
+(inbound IPv4 and IPv6 UDP `41641` with TCP, UDP, and ICMP egress), and AWS EC2 VMs require explicit
+`securityGroupIds` and use encrypted root disks with IMDSv2. Host nftables accepts nothing new on
+the public interface except Tailscale's UDP port and ICMPv6, NodePorts included. The cluster API
+stays reachable on the private network (on `ovh.vrack`) and the shared tailnet, and the Tailscale
+operator (`<stage>-cluster`) is the supported login path. Workers receive only the K3s agent token,
+with no server join token, S3 backup keys, Tailscale operator OAuth secret, or External Secrets AWS
+key. Control-plane servers add the server join token and R2 backup keys, and only the `initialize`
+server receives the `external-secrets-aws` and Tailscale operator OAuth keys. Host nftables drops
+forwarded pod and non-root IPv4 and IPv6 access to cloud instance metadata, while root on
+`hostNetwork` keeps access because cloud-init runs as root and host-network root is trusted. Root
+`hostNetwork` pods (such as the MetalLB speaker on every node) can read that node's VM user data,
+including the role-scoped secrets above.
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)

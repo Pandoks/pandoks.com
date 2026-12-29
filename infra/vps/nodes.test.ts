@@ -14,6 +14,7 @@ import { MockMonitor } from '@pulumi/pulumi/runtime/mocks.js';
 import { parse } from 'yaml';
 import { renderCloudInit } from '@pandoks.com/infra/cloud-init';
 import type { Cluster } from './cluster.ts';
+import * as digitalocean from './digitalocean.ts';
 import * as ec2 from './ec2.ts';
 import * as hetzner from './hetzner.ts';
 import { createClusters, type Providers } from './nodes.ts';
@@ -163,7 +164,15 @@ const CLUSTER_DEFAULTS = {
 const STASH = 'pulumi:index:Stash';
 const SECURITY_GROUP = 'ovh:index/cloudSecurityGroup:CloudSecurityGroup';
 const FIREWALL = 'hcloud:index/firewall:Firewall';
-const NON_MACHINE_TYPES = [STASH, SECURITY_GROUP, FIREWALL];
+const DIGITALOCEAN_TAG = 'digitalocean:index/tag:Tag';
+const DIGITALOCEAN_FIREWALL = 'digitalocean:index/firewall:Firewall';
+const NON_MACHINE_TYPES = [
+  STASH,
+  SECURITY_GROUP,
+  FIREWALL,
+  DIGITALOCEAN_TAG,
+  DIGITALOCEAN_FIREWALL
+];
 const SMALL = ovh.vm({ flavor: 'd2-4' });
 const LARGE = ovh.vm({ flavor: 'b2-7' });
 const TAILNET_VM = ovh.vm({ flavor: 'd2-4', region: 'US-WEST-OR-1' });
@@ -1146,31 +1155,15 @@ void test('only the initializing node starts a cluster; the rest join the first 
 class StubResource extends pulumi.CustomResource {}
 
 type Latitude = { machine: { provider: 'latitude'; plan: string; site: string } };
-type DigitalOcean = { machine: { provider: 'digitalocean'; size: string; region: string } };
 type Vultr = { machine: { provider: 'vultr'; kind: 'vm' | 'metal'; plan: string; region: string } };
 type Linode = { machine: { provider: 'linode'; type: string; region: string } };
-type Fleet = ovh.Ovh | hetzner.Hetzner | ec2.Ec2 | Latitude | DigitalOcean | Vultr | Linode;
+type Fleet =
+  ovh.Ovh | hetzner.Hetzner | ec2.Ec2 | digitalocean.DigitalOcean | Latitude | Vultr | Linode;
 const providers: Providers<Fleet> = {
   ovh,
   hetzner,
   ec2,
-  digitalocean: {
-    createMachine({ node, renderUserData, options }) {
-      const { size, region } = node.machine;
-      new StubResource(
-        'digitalocean:index/droplet:Droplet',
-        node.name,
-        {
-          name: node.hostname,
-          image: 'ubuntu-24-04-x64',
-          size,
-          region,
-          userData: renderUserData()
-        },
-        { ...options, ignoreChanges: ['userData', 'image'], replaceOnChanges: ['size'] }
-      );
-    }
-  },
+  digitalocean,
   vultr: {
     createMachine({ node, renderUserData, options }) {
       const { kind, plan, region } = node.machine;
@@ -1243,6 +1236,7 @@ const INSTANCE = ec2.vm({
   subnetId: 'subnet-123',
   securityGroupIds: ['sg-123']
 });
+const DROPLET = digitalocean.vm({ size: 's-2vcpu-4gb', region: 'nyc3' });
 
 function createFleet({
   initialize,
@@ -1294,10 +1288,7 @@ function createFleet({
       worker: {
         role: 'worker',
         machines: [
-          {
-            machine: { provider: 'digitalocean', size: 's-2vcpu-4gb', region: 'nyc3' },
-            octetIds: droplets
-          },
+          { machine: DROPLET, octetIds: droplets },
           {
             machine: { provider: 'vultr', kind: 'vm', plan: 'vc2-1c-2gb', region: 'sea' },
             octetIds: [31]
@@ -1382,6 +1373,61 @@ void test('Hetzner VMs share one Tailscale firewall per cluster across locations
   assert.ok(fleet.dependencies.includes('fleet-firewall'));
 });
 
+void test('Droplets depend on one tagged Tailscale firewall per cluster across regions', async () => {
+  const resources = await deployFleet({
+    neighbors: {
+      other: {
+        network: 'tailnet',
+        retiring: [10],
+        pools: {
+          server: {
+            role: 'control-plane',
+            machines: [
+              { machine: DROPLET, octetIds: [10] },
+              { machine: digitalocean.vm({ size: 's-2vcpu-4gb', region: 'sfo3' }), octetIds: [11] }
+            ]
+          }
+        }
+      }
+    }
+  });
+  for (const type of [DIGITALOCEAN_TAG, DIGITALOCEAN_FIREWALL]) {
+    assert.equal([...resources.values()].filter((resource) => resource.type === type).length, 2);
+  }
+
+  const addresses = ['0.0.0.0/0', '::/0'];
+  for (const [cluster, nodes] of [
+    ['fleet', ['fleet-worker-30']],
+    ['other', ['other-server-10', 'other-server-11']]
+  ] as const) {
+    const tag = `${cluster}-digitalocean-tag`;
+    const name = `${cluster}-digitalocean-firewall`;
+    const firewall = resources.get(name)!;
+    for (const resource of [resources.get(tag)!, firewall]) {
+      assert.equal(resource.protect, true);
+      assert.equal(resource.retainOnDelete, true);
+    }
+    assert.equal(resources.get(tag)!.type, DIGITALOCEAN_TAG);
+    assert.equal(firewall.type, DIGITALOCEAN_FIREWALL);
+    assert.deepEqual(firewall.dependencies, [tag]);
+    assert.deepEqual(firewall.inputs.tags, [`${tag}-id`]);
+    assert.deepEqual(firewall.inputs.inboundRules, [
+      { protocol: 'udp', portRange: '41641', sourceAddresses: addresses }
+    ]);
+    assert.deepEqual(firewall.inputs.outboundRules, [
+      { protocol: 'tcp', portRange: '1-65535', destinationAddresses: addresses },
+      { protocol: 'udp', portRange: '1-65535', destinationAddresses: addresses },
+      { protocol: 'icmp', destinationAddresses: addresses }
+    ]);
+    for (const node of nodes) {
+      const droplet = resources.get(node)!;
+      assert.deepEqual(droplet.inputs.tags, firewall.inputs.tags);
+      assert.ok(droplet.dependencies.includes(name), node);
+      assert.ok(resources.get(`${node}-tailnet-key`)!.dependencies.includes(name), node);
+    }
+  }
+});
+
 void test('VMs and bare metal join one tailnet cluster across providers', async () => {
   const instances = [22];
   const initial = await deploy(() => createFleet({ initialize: 10, instances }));
@@ -1458,6 +1504,16 @@ void test('VMs and bare metal join one tailnet cluster across providers', async 
   });
   assert.deepEqual(instance.replaceOnChanges, ['instanceType']);
   assert.deepEqual(instance.dependencies, ['fleet-12', 'fleet-server-12-tailnet-key']);
+  const droplet = grown.get('fleet-worker-30')!;
+  assert.equal(droplet.type, 'digitalocean:index/droplet:Droplet');
+  assert.equal(droplet.inputs.name, 'dev-fleet-worker-30');
+  assert.equal(droplet.inputs.image, 'ubuntu-24-04-x64');
+  assert.equal(droplet.inputs.size, 's-2vcpu-4gb');
+  assert.equal(droplet.inputs.region, 'nyc3');
+  assert.match(userData(droplet), /^#cloud-config\n/);
+  assert.deepEqual(new Set(droplet.ignoreChanges), new Set(['image', 'userData']));
+  assert.deepEqual(droplet.replaceOnChanges, ['size']);
+  assert.ok(droplet.dependencies.includes('fleet-30'));
   const hardware = 'ovh:ns1.example.com';
   const assignment = grown.get(hardware)!;
   assert.equal(assignment.type, STASH);
@@ -1570,7 +1626,7 @@ for (const [retiring, machine, ...released] of [
   [20, 'fleet-database-20'],
   [21, 'fleet-database-21'],
   [23, 'fleet-database-23'],
-  [30, 'fleet-worker-30'],
+  [30, 'fleet-worker-30', 'fleet-digitalocean-tag', 'fleet-digitalocean-firewall'],
   [31, 'fleet-worker-31'],
   [32, 'fleet-worker-32']
 ] as const) {
@@ -1645,6 +1701,8 @@ void test('scaling Linode to replace a Droplet preserves the rest of the fleet',
   assertUntouched(after, retiring);
   assert.deepEqual(addedNames(after, retiring), [
     'fleet-30',
+    'fleet-digitalocean-firewall',
+    'fleet-digitalocean-tag',
     'fleet-worker-30',
     'fleet-worker-30-tailnet-key'
   ]);
