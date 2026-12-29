@@ -1,0 +1,11 @@
+{
+  "name": "@pandoks.com/ardia",
+  "version": "0.0.1",
+  "type": "module",
+  "sideEffects": false,
+  "scripts": {
+    "docker:build": "docker build --platform linux/amd64 --provenance=false -f ./Dockerfile ../../ -t localhost:12345/ardia:latest",
+    "docker:push": "docker push localhost:12345/ardia:latest",
+    "test": "go test -race -v ./..."
+  }
+}

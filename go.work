@@ -1,6 +1,7 @@
 go 1.27.5
 
 use (
+	./packages/ardia
 	./packages/e2e
 	./packages/valkey/e2e
 	./packages/valkey/reconciler
