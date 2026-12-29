@@ -1,0 +1,1578 @@
+{
+  "started": "2026-12-24T13:44:03+00:00",
+  "finished": "2026-12-24T14:25:10+00:00",
+  "candidate_sha256": "688bf20c272f489cf9ba6d5bac789cfe943254d6628e5b5af7a96d1ac34bf754",
+  "load_average_start": [0.0771484375, 0.58447265625, 1.40966796875],
+  "load_average_end": [2.380859375, 2.689453125, 2.86328125],
+  "cluster": {
+    "engine": "flannel vxlan",
+    "node_mtu": 1450,
+    "pod_mtu": 1400,
+    "proxy_mode": "iptables"
+  },
+  "nodes_healthy": 3,
+  "oom_kills": 0,
+  "cluster_removed": true,
+  "original_initial": {
+    "serving": {
+      "root": {
+        "status": 200,
+        "expected_marker": true,
+        "body_sha256": "8c52eb788edb8def2e3f52800209e38de40a6df6e07a168a042d49a9385aab3a"
+      },
+      "slug": {
+        "status": 200,
+        "expected_marker": true,
+        "body_sha256": "709a8035cbaf136c81736412dce5bf996be1c009c002949b9d19c1b2178205a0"
+      },
+      "tls": {
+        "serves_generated_certificate": true,
+        "version": "TLSv1.3"
+      },
+      "curl_exit_without_ca": 60
+    },
+    "haproxy_targets_match_pods": {
+      "root": true,
+      "slug": true
+    },
+    "all_candidate_pods_healthy": false,
+    "nginx_restarts": {
+      "1": 6
+    },
+    "created_to_ready_seconds": {
+      "n": 6,
+      "min": 33.0,
+      "median": 36.0,
+      "max": 37.0
+    },
+    "config_written_after_first_nginx_start_ms": {
+      "n": 6,
+      "min": 1901.3,
+      "median": 2011.6,
+      "max": 2023.2
+    },
+    "nginx_run_seconds": {
+      "n": 6,
+      "min": 50.1,
+      "median": 50.1,
+      "max": 50.2
+    },
+    "probe_failures_connection_refused": 63,
+    "page_sha256": {
+      "root": ["8c52eb788edb8def2e3f52800209e38de40a6df6e07a168a042d49a9385aab3a"],
+      "slug": ["709a8035cbaf136c81736412dce5bf996be1c009c002949b9d19c1b2178205a0"]
+    },
+    "nginx_config_sha256": ["e5735bf33a2e17fdd4522dfb6acf9258e18cfe2b360b28bd40029508e431d892"],
+    "proxy_mismatch_detected_and_matched": {
+      "repo_receiver": false,
+      "matched_receiver": true
+    },
+    "client_address_preserved": true,
+    "haproxy_settings": ["option redispatch", "timeout connect 5s"]
+  },
+  "after_first_roll": {
+    "serving": {
+      "root": {
+        "status": 200,
+        "expected_marker": true,
+        "body_sha256": "8c52eb788edb8def2e3f52800209e38de40a6df6e07a168a042d49a9385aab3a"
+      },
+      "slug": {
+        "status": 200,
+        "expected_marker": true,
+        "body_sha256": "709a8035cbaf136c81736412dce5bf996be1c009c002949b9d19c1b2178205a0"
+      },
+      "tls": {
+        "serves_generated_certificate": true,
+        "version": "TLSv1.3"
+      },
+      "curl_exit_without_ca": 60
+    },
+    "haproxy_targets_match_pods": {
+      "root": true,
+      "slug": true
+    },
+    "all_candidate_pods_healthy": true,
+    "nginx_restarts": {
+      "0": 6
+    },
+    "created_to_ready_seconds": {
+      "n": 6,
+      "min": 3.0,
+      "median": 7.0,
+      "max": 7.0
+    },
+    "config_written_after_first_nginx_start_ms": {
+      "n": 6,
+      "min": -1049.1,
+      "median": -709.4,
+      "max": -362.7
+    },
+    "nginx_run_seconds": {
+      "n": 6,
+      "min": 46.4,
+      "median": 52.6,
+      "max": 59.5
+    },
+    "probe_failures_connection_refused": 0,
+    "page_sha256": {
+      "root": ["8c52eb788edb8def2e3f52800209e38de40a6df6e07a168a042d49a9385aab3a"],
+      "slug": ["709a8035cbaf136c81736412dce5bf996be1c009c002949b9d19c1b2178205a0"]
+    },
+    "nginx_config_sha256": ["e5735bf33a2e17fdd4522dfb6acf9258e18cfe2b360b28bd40029508e431d892"]
+  },
+  "candidate_soaked": {
+    "serving": {
+      "root": {
+        "status": 200,
+        "expected_marker": true,
+        "body_sha256": "8c52eb788edb8def2e3f52800209e38de40a6df6e07a168a042d49a9385aab3a"
+      },
+      "slug": {
+        "status": 200,
+        "expected_marker": true,
+        "body_sha256": "709a8035cbaf136c81736412dce5bf996be1c009c002949b9d19c1b2178205a0"
+      },
+      "tls": {
+        "serves_generated_certificate": true,
+        "version": "TLSv1.3"
+      },
+      "curl_exit_without_ca": 60
+    },
+    "haproxy_targets_match_pods": {
+      "root": true,
+      "slug": true
+    },
+    "all_candidate_pods_healthy": true,
+    "nginx_restarts": {
+      "0": 6
+    },
+    "created_to_ready_seconds": {
+      "n": 6,
+      "min": 7.0,
+      "median": 7.0,
+      "max": 8.0
+    },
+    "config_written_after_first_nginx_start_ms": {
+      "n": 6,
+      "min": -1147.5,
+      "median": -530.6,
+      "max": -422.9
+    },
+    "nginx_run_seconds": {
+      "n": 6,
+      "min": 71.0,
+      "median": 116.6,
+      "max": 146.6
+    },
+    "probe_failures_connection_refused": 0,
+    "page_sha256": {
+      "root": ["8c52eb788edb8def2e3f52800209e38de40a6df6e07a168a042d49a9385aab3a"],
+      "slug": ["709a8035cbaf136c81736412dce5bf996be1c009c002949b9d19c1b2178205a0"]
+    },
+    "nginx_config_sha256": ["e5735bf33a2e17fdd4522dfb6acf9258e18cfe2b360b28bd40029508e431d892"]
+  },
+  "rolls_original_to_candidate": {
+    "count": 6,
+    "rollout_seconds": {
+      "n": 6,
+      "min": 21.4,
+      "median": 22.4,
+      "max": 23.3
+    },
+    "live_specs_are_original_plus_the_reviewed_diff": 6,
+    "routes": {
+      "root": {
+        "rolls": 6,
+        "traffic": {
+          "requests": 7936,
+          "http_200_with_marker": 7936,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 55.3,
+          "longest_gap_between_successes_ms": 99.4,
+          "longest_gap_between_sends_ms": 70.2,
+          "served_without_log_line": 0
+        },
+        "old_pods": {
+          "count": 18,
+          "served_before_change": 18,
+          "served_while_terminating": 1,
+          "requests_while_terminating": 1,
+          "last_ingress_request_after_terminating_ms": {
+            "n": 1,
+            "min": 133.7,
+            "median": 133.7,
+            "max": 133.7
+          },
+          "gone_after_terminating_ms": {
+            "n": 18,
+            "min": 30218.8,
+            "median": 30525.8,
+            "max": 31496.6
+          }
+        },
+        "new_pods": {
+          "count": 18,
+          "nginx_restarts": {
+            "0": 18
+          },
+          "config_exit_codes": {
+            "0": 18
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 18,
+            "min": 6.0,
+            "median": 7.0,
+            "max": 8.0
+          },
+          "config_finished_not_after_nginx_started": 18,
+          "served_traffic": 18
+        }
+      },
+      "slug": {
+        "rolls": 6,
+        "traffic": {
+          "requests": 7934,
+          "http_200_with_marker": 7934,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 45.3,
+          "longest_gap_between_successes_ms": 88.8,
+          "longest_gap_between_sends_ms": 72.8,
+          "served_without_log_line": 0
+        },
+        "old_pods": {
+          "count": 18,
+          "served_before_change": 18,
+          "served_while_terminating": 0,
+          "requests_while_terminating": 0,
+          "last_ingress_request_after_terminating_ms": null,
+          "gone_after_terminating_ms": {
+            "n": 18,
+            "min": 30945.4,
+            "median": 31051.0,
+            "max": 31232.1
+          }
+        },
+        "new_pods": {
+          "count": 18,
+          "nginx_restarts": {
+            "0": 18
+          },
+          "config_exit_codes": {
+            "0": 18
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 18,
+            "min": 3.0,
+            "median": 7.0,
+            "max": 8.0
+          },
+          "config_finished_not_after_nginx_started": 18,
+          "served_traffic": 18
+        }
+      }
+    }
+  },
+  "rollbacks_candidate_to_original": {
+    "count": 5,
+    "rollout_seconds": {
+      "n": 5,
+      "min": 108.6,
+      "median": 109.0,
+      "max": 110.5
+    },
+    "live_specs_match_original": 5,
+    "routes": {
+      "root": {
+        "rolls": 5,
+        "traffic": {
+          "requests": 12757,
+          "http_200_with_marker": 12757,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 72.3,
+          "longest_gap_between_successes_ms": 108.5,
+          "longest_gap_between_sends_ms": 89.8,
+          "served_without_log_line": 0
+        },
+        "old_pods": {
+          "count": 15,
+          "served_before_change": 15,
+          "served_while_terminating": 8,
+          "requests_while_terminating": 55,
+          "last_ingress_request_after_terminating_ms": {
+            "n": 8,
+            "min": 1.5,
+            "median": 1471.7,
+            "max": 1850.1
+          },
+          "gone_after_terminating_ms": {
+            "n": 15,
+            "min": 5413.0,
+            "median": 5760.4,
+            "max": 6170.0
+          }
+        },
+        "new_pods": {
+          "count": 15,
+          "nginx_restarts": {
+            "1": 15
+          },
+          "config_exit_codes": {
+            "None": 15
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 15,
+            "min": 35.0,
+            "median": 36.0,
+            "max": 37.0
+          },
+          "config_finished_not_after_nginx_started": 0,
+          "served_traffic": 15
+        }
+      },
+      "slug": {
+        "rolls": 5,
+        "traffic": {
+          "requests": 12757,
+          "http_200_with_marker": 12757,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 37.6,
+          "longest_gap_between_successes_ms": 86.4,
+          "longest_gap_between_sends_ms": 87.8,
+          "served_without_log_line": 0
+        },
+        "old_pods": {
+          "count": 15,
+          "served_before_change": 15,
+          "served_while_terminating": 6,
+          "requests_while_terminating": 6,
+          "last_ingress_request_after_terminating_ms": {
+            "n": 6,
+            "min": 4.8,
+            "median": 16.1,
+            "max": 27.4
+          },
+          "gone_after_terminating_ms": {
+            "n": 15,
+            "min": 5870.7,
+            "median": 6018.3,
+            "max": 6207.4
+          }
+        },
+        "new_pods": {
+          "count": 15,
+          "nginx_restarts": {
+            "1": 15
+          },
+          "config_exit_codes": {
+            "None": 15
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 15,
+            "min": 32.0,
+            "median": 36.0,
+            "max": 37.0
+          },
+          "config_finished_not_after_nginx_started": 0,
+          "served_traffic": 15
+        }
+      }
+    }
+  },
+  "restarts_candidate_to_candidate": {
+    "count": 12,
+    "rollout_seconds": {
+      "n": 12,
+      "min": 14.8,
+      "median": 22.0,
+      "max": 22.7
+    },
+    "routes": {
+      "root": {
+        "rolls": 6,
+        "traffic": {
+          "requests": 9547,
+          "http_200_with_marker": 9547,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 42.6,
+          "longest_gap_between_successes_ms": 86.9,
+          "longest_gap_between_sends_ms": 70.2,
+          "served_without_log_line": 0
+        },
+        "old_pods": {
+          "count": 18,
+          "served_before_change": 18,
+          "served_while_terminating": 12,
+          "requests_while_terminating": 36,
+          "last_ingress_request_after_terminating_ms": {
+            "n": 12,
+            "min": 16.1,
+            "median": 215.7,
+            "max": 1690.8
+          },
+          "gone_after_terminating_ms": {
+            "n": 18,
+            "min": 5340.1,
+            "median": 5658.2,
+            "max": 6057.1
+          }
+        },
+        "new_pods": {
+          "count": 18,
+          "nginx_restarts": {
+            "0": 18
+          },
+          "config_exit_codes": {
+            "0": 18
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 18,
+            "min": 4.0,
+            "median": 7.0,
+            "max": 8.0
+          },
+          "config_finished_not_after_nginx_started": 18,
+          "served_traffic": 18
+        }
+      },
+      "slug": {
+        "rolls": 6,
+        "traffic": {
+          "requests": 9546,
+          "http_200_with_marker": 9546,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 52.6,
+          "longest_gap_between_successes_ms": 95.3,
+          "longest_gap_between_sends_ms": 94.3,
+          "served_without_log_line": 0
+        },
+        "old_pods": {
+          "count": 18,
+          "served_before_change": 18,
+          "served_while_terminating": 10,
+          "requests_while_terminating": 76,
+          "last_ingress_request_after_terminating_ms": {
+            "n": 10,
+            "min": 1.3,
+            "median": 1603.6,
+            "max": 1816.9
+          },
+          "gone_after_terminating_ms": {
+            "n": 18,
+            "min": 5784.1,
+            "median": 6026.6,
+            "max": 6139.2
+          }
+        },
+        "new_pods": {
+          "count": 18,
+          "nginx_restarts": {
+            "0": 18
+          },
+          "config_exit_codes": {
+            "0": 18
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 18,
+            "min": 6.0,
+            "median": 7.0,
+            "max": 8.0
+          },
+          "config_finished_not_after_nginx_started": 18,
+          "served_traffic": 18
+        }
+      }
+    }
+  },
+  "original_deletions": {
+    "client_limit_seconds": 5,
+    "window_seconds": 45,
+    "routes": {
+      "root": {
+        "deletions": 1,
+        "deletions_with_errors_or_stalls": 0,
+        "errors_per_deletion": [0],
+        "stalls_per_deletion": [0],
+        "traffic_in_windows": {
+          "requests": 900,
+          "http_200_with_marker": 900,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 21.4,
+          "longest_gap_between_successes_ms": 83.3,
+          "longest_gap_between_sends_ms": 81.9,
+          "served_without_log_line": 0
+        },
+        "traffic_whole_stage": {
+          "requests": 2077,
+          "http_200_with_marker": 2077,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 22.5,
+          "longest_gap_between_successes_ms": 83.3,
+          "longest_gap_between_sends_ms": 81.9,
+          "served_without_log_line": 0
+        },
+        "deleted_from_node": {
+          "worker1": 1
+        },
+        "deleted_pod_requests_5_s_before": {
+          "n": 1,
+          "min": 34,
+          "median": 34,
+          "max": 34
+        },
+        "deleted_pod_requests_after_delete": {
+          "n": 1,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "last_ingress_request_on_deleted_pod_ms": null,
+        "deleted_address_last_served_ms": null,
+        "deleted_address_first_failure_ms": {
+          "n": 1,
+          "min": 89.5,
+          "median": 89.5,
+          "max": 89.5
+        },
+        "deleted_address_first_failure": {
+          "refused": 1
+        },
+        "served_longer_than_routed_ms": null,
+        "not_ready_in_endpoints_ms": {
+          "n": 1,
+          "min": 329.9,
+          "median": 329.9,
+          "max": 329.9
+        },
+        "pod_object_gone_ms": {
+          "n": 1,
+          "min": 31094.2,
+          "median": 31094.2,
+          "max": 31094.2
+        },
+        "three_ready_again_ms": {
+          "n": 1,
+          "min": 36106.2,
+          "median": 36106.2,
+          "max": 36106.2
+        },
+        "replacements": {
+          "count": 1,
+          "nginx_restarts": {
+            "1": 1
+          },
+          "config_exit_codes": {
+            "None": 1
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 1,
+            "min": 36.0,
+            "median": 36.0,
+            "max": 36.0
+          },
+          "config_finished_not_after_nginx_started": 0
+        }
+      },
+      "slug": {
+        "deletions": 1,
+        "deletions_with_errors_or_stalls": 0,
+        "errors_per_deletion": [0],
+        "stalls_per_deletion": [0],
+        "traffic_in_windows": {
+          "requests": 900,
+          "http_200_with_marker": 900,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 20.0,
+          "longest_gap_between_successes_ms": 61.5,
+          "longest_gap_between_sends_ms": 54.0,
+          "served_without_log_line": 0
+        },
+        "traffic_whole_stage": {
+          "requests": 2077,
+          "http_200_with_marker": 2077,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 20.7,
+          "longest_gap_between_successes_ms": 85.2,
+          "longest_gap_between_sends_ms": 81.5,
+          "served_without_log_line": 0
+        },
+        "deleted_from_node": {
+          "server": 1
+        },
+        "deleted_pod_requests_5_s_before": {
+          "n": 1,
+          "min": 34,
+          "median": 34,
+          "max": 34
+        },
+        "deleted_pod_requests_after_delete": {
+          "n": 1,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "last_ingress_request_on_deleted_pod_ms": null,
+        "deleted_address_last_served_ms": null,
+        "deleted_address_first_failure_ms": {
+          "n": 1,
+          "min": 92.2,
+          "median": 92.2,
+          "max": 92.2
+        },
+        "deleted_address_first_failure": {
+          "refused": 1
+        },
+        "served_longer_than_routed_ms": null,
+        "not_ready_in_endpoints_ms": {
+          "n": 1,
+          "min": 447.8,
+          "median": 447.8,
+          "max": 447.8
+        },
+        "pod_object_gone_ms": {
+          "n": 1,
+          "min": 30772.9,
+          "median": 30772.9,
+          "max": 30772.9
+        },
+        "three_ready_again_ms": {
+          "n": 1,
+          "min": 36645.9,
+          "median": 36645.9,
+          "max": 36645.9
+        },
+        "replacements": {
+          "count": 1,
+          "nginx_restarts": {
+            "1": 1
+          },
+          "config_exit_codes": {
+            "None": 1
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 1,
+            "min": 36.0,
+            "median": 36.0,
+            "max": 36.0
+          },
+          "config_finished_not_after_nginx_started": 0
+        }
+      }
+    }
+  },
+  "candidate_deletions": {
+    "client_limit_seconds": 5,
+    "window_seconds": 12,
+    "routes": {
+      "root": {
+        "deletions": 12,
+        "deletions_with_errors_or_stalls": 0,
+        "errors_per_deletion": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "stalls_per_deletion": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "traffic_in_windows": {
+          "requests": 2880,
+          "http_200_with_marker": 2880,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 58.1,
+          "longest_gap_between_successes_ms": 91.1,
+          "longest_gap_between_sends_ms": 56.1,
+          "served_without_log_line": 0
+        },
+        "traffic_whole_stage": {
+          "requests": 7580,
+          "http_200_with_marker": 7580,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 58.1,
+          "longest_gap_between_successes_ms": 91.1,
+          "longest_gap_between_sends_ms": 56.1,
+          "served_without_log_line": 0
+        },
+        "deleted_from_node": {
+          "worker1": 4,
+          "server": 5,
+          "worker0": 3
+        },
+        "deleted_pod_requests_5_s_before": {
+          "n": 12,
+          "min": 33,
+          "median": 33,
+          "max": 34
+        },
+        "deleted_pod_requests_after_delete": {
+          "n": 12,
+          "min": 0,
+          "median": 1,
+          "max": 2
+        },
+        "last_ingress_request_on_deleted_pod_ms": {
+          "n": 11,
+          "min": 137.3,
+          "median": 177.9,
+          "max": 288.5
+        },
+        "deleted_address_last_served_ms": {
+          "n": 12,
+          "min": 4909.5,
+          "median": 5011.1,
+          "max": 5100.0
+        },
+        "deleted_address_first_failure_ms": {
+          "n": 12,
+          "min": 5009.6,
+          "median": 5111.1,
+          "max": 5200.1
+        },
+        "deleted_address_first_failure": {
+          "refused": 10,
+          "timed out": 2
+        },
+        "served_longer_than_routed_ms": {
+          "n": 11,
+          "min": 4699.8,
+          "median": 4763.5,
+          "max": 4926.6
+        },
+        "not_ready_in_endpoints_ms": {
+          "n": 12,
+          "min": 279.8,
+          "median": 316.3,
+          "max": 407.7
+        },
+        "pod_object_gone_ms": {
+          "n": 12,
+          "min": 5543.0,
+          "median": 6128.7,
+          "max": 6522.1
+        },
+        "three_ready_again_ms": {
+          "n": 12,
+          "min": 7050.8,
+          "median": 7508.3,
+          "max": 7811.8
+        },
+        "replacements": {
+          "count": 12,
+          "nginx_restarts": {
+            "0": 12
+          },
+          "config_exit_codes": {
+            "0": 12
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 12,
+            "min": 6.0,
+            "median": 7.0,
+            "max": 8.0
+          },
+          "config_finished_not_after_nginx_started": 12
+        }
+      },
+      "slug": {
+        "deletions": 12,
+        "deletions_with_errors_or_stalls": 0,
+        "errors_per_deletion": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "stalls_per_deletion": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "traffic_in_windows": {
+          "requests": 2880,
+          "http_200_with_marker": 2880,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 32.1,
+          "longest_gap_between_successes_ms": 74.4,
+          "longest_gap_between_sends_ms": 56.9,
+          "served_without_log_line": 0
+        },
+        "traffic_whole_stage": {
+          "requests": 7580,
+          "http_200_with_marker": 7580,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 32.1,
+          "longest_gap_between_successes_ms": 80.5,
+          "longest_gap_between_sends_ms": 79.6,
+          "served_without_log_line": 0
+        },
+        "deleted_from_node": {
+          "server": 4,
+          "worker1": 4,
+          "worker0": 4
+        },
+        "deleted_pod_requests_5_s_before": {
+          "n": 12,
+          "min": 32,
+          "median": 33,
+          "max": 34
+        },
+        "deleted_pod_requests_after_delete": {
+          "n": 12,
+          "min": 1,
+          "median": 1,
+          "max": 3
+        },
+        "last_ingress_request_on_deleted_pod_ms": {
+          "n": 12,
+          "min": 157.7,
+          "median": 245.5,
+          "max": 303.6
+        },
+        "deleted_address_last_served_ms": {
+          "n": 12,
+          "min": 4911.0,
+          "median": 5022.7,
+          "max": 5118.7
+        },
+        "deleted_address_first_failure_ms": {
+          "n": 12,
+          "min": 5011.2,
+          "median": 5122.8,
+          "max": 5218.8
+        },
+        "deleted_address_first_failure": {
+          "refused": 11,
+          "timed out": 1
+        },
+        "served_longer_than_routed_ms": {
+          "n": 12,
+          "min": 4672.1,
+          "median": 4793.5,
+          "max": 4895.8
+        },
+        "not_ready_in_endpoints_ms": {
+          "n": 12,
+          "min": 260.6,
+          "median": 314.6,
+          "max": 388.7
+        },
+        "pod_object_gone_ms": {
+          "n": 12,
+          "min": 5684.5,
+          "median": 6085.6,
+          "max": 6527.2
+        },
+        "three_ready_again_ms": {
+          "n": 12,
+          "min": 6874.8,
+          "median": 7561.2,
+          "max": 8034.9
+        },
+        "replacements": {
+          "count": 12,
+          "nginx_restarts": {
+            "0": 12
+          },
+          "config_exit_codes": {
+            "0": 12
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 12,
+            "min": 6.0,
+            "median": 7.0,
+            "max": 8.0
+          },
+          "config_finished_not_after_nginx_started": 12
+        }
+      }
+    }
+  },
+  "sensitivity_control_init_only_deletions": {
+    "client_limit_seconds": 5,
+    "window_seconds": 12,
+    "routes": {
+      "root": {
+        "deletions": 6,
+        "deletions_with_errors_or_stalls": 0,
+        "errors_per_deletion": [0, 0, 0, 0, 0, 0],
+        "stalls_per_deletion": [0, 0, 0, 0, 0, 0],
+        "traffic_in_windows": {
+          "requests": 1440,
+          "http_200_with_marker": 1440,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 31.6,
+          "longest_gap_between_successes_ms": 66.7,
+          "longest_gap_between_sends_ms": 62.3,
+          "served_without_log_line": 0
+        },
+        "traffic_whole_stage": {
+          "requests": 3758,
+          "http_200_with_marker": 3758,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 31.6,
+          "longest_gap_between_successes_ms": 66.7,
+          "longest_gap_between_sends_ms": 62.3,
+          "served_without_log_line": 0
+        },
+        "deleted_from_node": {
+          "server": 3,
+          "worker1": 2,
+          "worker0": 1
+        },
+        "deleted_pod_requests_5_s_before": {
+          "n": 6,
+          "min": 33,
+          "median": 34,
+          "max": 34
+        },
+        "deleted_pod_requests_after_delete": {
+          "n": 6,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "last_ingress_request_on_deleted_pod_ms": null,
+        "deleted_address_last_served_ms": null,
+        "deleted_address_first_failure_ms": {
+          "n": 6,
+          "min": 79.4,
+          "median": 90.1,
+          "max": 98.0
+        },
+        "deleted_address_first_failure": {
+          "refused": 6
+        },
+        "served_longer_than_routed_ms": null,
+        "not_ready_in_endpoints_ms": {
+          "n": 6,
+          "min": 304.0,
+          "median": 359.9,
+          "max": 408.5
+        },
+        "pod_object_gone_ms": {
+          "n": 6,
+          "min": 680.0,
+          "median": 1009.3,
+          "max": 1183.2
+        },
+        "three_ready_again_ms": {
+          "n": 6,
+          "min": 3873.2,
+          "median": 7761.0,
+          "max": 7966.5
+        },
+        "replacements": {
+          "count": 6,
+          "nginx_restarts": {
+            "0": 6
+          },
+          "config_exit_codes": {
+            "0": 6
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 6,
+            "min": 3.0,
+            "median": 7.0,
+            "max": 8.0
+          },
+          "config_finished_not_after_nginx_started": 6
+        }
+      },
+      "slug": {
+        "deletions": 6,
+        "deletions_with_errors_or_stalls": 0,
+        "errors_per_deletion": [0, 0, 0, 0, 0, 0],
+        "stalls_per_deletion": [0, 0, 0, 0, 0, 0],
+        "traffic_in_windows": {
+          "requests": 1440,
+          "http_200_with_marker": 1440,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 22.9,
+          "longest_gap_between_successes_ms": 63.0,
+          "longest_gap_between_sends_ms": 53.8,
+          "served_without_log_line": 0
+        },
+        "traffic_whole_stage": {
+          "requests": 3758,
+          "http_200_with_marker": 3758,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 36.6,
+          "longest_gap_between_successes_ms": 74.7,
+          "longest_gap_between_sends_ms": 56.2,
+          "served_without_log_line": 0
+        },
+        "deleted_from_node": {
+          "server": 2,
+          "worker1": 2,
+          "worker0": 2
+        },
+        "deleted_pod_requests_5_s_before": {
+          "n": 6,
+          "min": 33,
+          "median": 33,
+          "max": 34
+        },
+        "deleted_pod_requests_after_delete": {
+          "n": 6,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "last_ingress_request_on_deleted_pod_ms": null,
+        "deleted_address_last_served_ms": null,
+        "deleted_address_first_failure_ms": {
+          "n": 6,
+          "min": 79.9,
+          "median": 91.6,
+          "max": 125.8
+        },
+        "deleted_address_first_failure": {
+          "refused": 6
+        },
+        "served_longer_than_routed_ms": null,
+        "not_ready_in_endpoints_ms": {
+          "n": 6,
+          "min": 317.2,
+          "median": 391.3,
+          "max": 525.7
+        },
+        "pod_object_gone_ms": {
+          "n": 6,
+          "min": 636.0,
+          "median": 1184.8,
+          "max": 1539.9
+        },
+        "three_ready_again_ms": {
+          "n": 6,
+          "min": 6301.0,
+          "median": 7474.1,
+          "max": 7837.9
+        },
+        "replacements": {
+          "count": 6,
+          "nginx_restarts": {
+            "0": 6
+          },
+          "config_exit_codes": {
+            "0": 6
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 6,
+            "min": 6.0,
+            "median": 7.0,
+            "max": 8.0
+          },
+          "config_finished_not_after_nginx_started": 6
+        }
+      }
+    }
+  },
+  "sensitivity_control_roll_to_init_only": {
+    "count": 1,
+    "rollout_seconds": {
+      "n": 1,
+      "min": 22.8,
+      "median": 22.8,
+      "max": 22.8
+    },
+    "routes": {
+      "root": {
+        "rolls": 1,
+        "traffic": {
+          "requests": 834,
+          "http_200_with_marker": 834,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 25.9,
+          "longest_gap_between_successes_ms": 65.7,
+          "longest_gap_between_sends_ms": 55.7,
+          "served_without_log_line": 0
+        },
+        "old_pods": {
+          "count": 3,
+          "served_before_change": 3,
+          "served_while_terminating": 3,
+          "requests_while_terminating": 12,
+          "last_ingress_request_after_terminating_ms": {
+            "n": 3,
+            "min": 54.7,
+            "median": 682.3,
+            "max": 810.7
+          },
+          "gone_after_terminating_ms": {
+            "n": 3,
+            "min": 5689.1,
+            "median": 5868.2,
+            "max": 6146.8
+          }
+        },
+        "new_pods": {
+          "count": 3,
+          "nginx_restarts": {
+            "0": 3
+          },
+          "config_exit_codes": {
+            "0": 3
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 3,
+            "min": 4.0,
+            "median": 6.0,
+            "max": 7.0
+          },
+          "config_finished_not_after_nginx_started": 3,
+          "served_traffic": 3
+        }
+      },
+      "slug": {
+        "rolls": 1,
+        "traffic": {
+          "requests": 834,
+          "http_200_with_marker": 834,
+          "errors": {},
+          "stalled_1_s_or_more": 0,
+          "slowest_ms": 20.4,
+          "longest_gap_between_successes_ms": 61.6,
+          "longest_gap_between_sends_ms": 54.0,
+          "served_without_log_line": 0
+        },
+        "old_pods": {
+          "count": 3,
+          "served_before_change": 3,
+          "served_while_terminating": 2,
+          "requests_while_terminating": 16,
+          "last_ingress_request_after_terminating_ms": {
+            "n": 2,
+            "min": 666.5,
+            "median": 1527.7,
+            "max": 1527.7
+          },
+          "gone_after_terminating_ms": {
+            "n": 3,
+            "min": 5851.7,
+            "median": 5954.7,
+            "max": 6046.1
+          }
+        },
+        "new_pods": {
+          "count": 3,
+          "nginx_restarts": {
+            "0": 3
+          },
+          "config_exit_codes": {
+            "0": 3
+          },
+          "config_restarts": 0,
+          "created_to_ready_seconds": {
+            "n": 3,
+            "min": 7.0,
+            "median": 7.0,
+            "max": 8.0
+          },
+          "config_finished_not_after_nginx_started": 3,
+          "served_traffic": 3
+        }
+      }
+    }
+  },
+  "matched_roll_control": {
+    "started": "2026-12-24T14:26:10+00:00",
+    "finished": "2026-12-24T14:32:39+00:00",
+    "nodes_healthy": 3,
+    "oom_kills": 0,
+    "cluster_removed": true,
+    "terminating_init_only": {
+      "count": 3,
+      "rollout_seconds": {
+        "n": 3,
+        "min": 21.5,
+        "median": 21.7,
+        "max": 22.6
+      },
+      "routes": {
+        "root": {
+          "rolls": 3,
+          "traffic": {
+            "requests": 2115,
+            "http_200_with_marker": 2091,
+            "errors": {
+              "exit=28 status=0": 24
+            },
+            "stalled_1_s_or_more": 24,
+            "slowest_ms": 5003.7,
+            "longest_gap_between_successes_ms": 151.7,
+            "longest_gap_between_sends_ms": 64.3,
+            "served_without_log_line": 0
+          },
+          "old_pods": {
+            "count": 9,
+            "served_before_change": 9,
+            "served_while_terminating": 0,
+            "requests_while_terminating": 0,
+            "last_ingress_request_after_terminating_ms": null,
+            "gone_after_terminating_ms": {
+              "n": 9,
+              "min": 717.5,
+              "median": 999.5,
+              "max": 1201.5
+            }
+          },
+          "new_pods": {
+            "count": 9,
+            "nginx_restarts": {
+              "0": 9
+            },
+            "config_exit_codes": {
+              "0": 9
+            },
+            "config_restarts": 0,
+            "created_to_ready_seconds": {
+              "n": 9,
+              "min": 7.0,
+              "median": 7.0,
+              "max": 8.0
+            },
+            "config_finished_not_after_nginx_started": 9,
+            "served_traffic": 9
+          }
+        },
+        "slug": {
+          "rolls": 3,
+          "traffic": {
+            "requests": 2115,
+            "http_200_with_marker": 2067,
+            "errors": {
+              "exit=28 status=0": 48
+            },
+            "stalled_1_s_or_more": 48,
+            "slowest_ms": 5003.5,
+            "longest_gap_between_successes_ms": 150.9,
+            "longest_gap_between_sends_ms": 65.6,
+            "served_without_log_line": 0
+          },
+          "old_pods": {
+            "count": 9,
+            "served_before_change": 9,
+            "served_while_terminating": 0,
+            "requests_while_terminating": 0,
+            "last_ingress_request_after_terminating_ms": null,
+            "gone_after_terminating_ms": {
+              "n": 9,
+              "min": 881.0,
+              "median": 961.3,
+              "max": 1045.7
+            }
+          },
+          "new_pods": {
+            "count": 9,
+            "nginx_restarts": {
+              "0": 9
+            },
+            "config_exit_codes": {
+              "0": 9
+            },
+            "config_restarts": 0,
+            "created_to_ready_seconds": {
+              "n": 9,
+              "min": 7.0,
+              "median": 7.0,
+              "max": 8.0
+            },
+            "config_finished_not_after_nginx_started": 9,
+            "served_traffic": 9
+          }
+        }
+      }
+    },
+    "terminating_candidate": {
+      "count": 3,
+      "rollout_seconds": {
+        "n": 3,
+        "min": 21.9,
+        "median": 22.1,
+        "max": 22.1
+      },
+      "routes": {
+        "root": {
+          "rolls": 3,
+          "traffic": {
+            "requests": 2456,
+            "http_200_with_marker": 2456,
+            "errors": {},
+            "stalled_1_s_or_more": 0,
+            "slowest_ms": 60.8,
+            "longest_gap_between_successes_ms": 100.8,
+            "longest_gap_between_sends_ms": 75.6,
+            "served_without_log_line": 0
+          },
+          "old_pods": {
+            "count": 9,
+            "served_before_change": 9,
+            "served_while_terminating": 7,
+            "requests_while_terminating": 28,
+            "last_ingress_request_after_terminating_ms": {
+              "n": 7,
+              "min": 96.0,
+              "median": 297.2,
+              "max": 1919.6
+            },
+            "gone_after_terminating_ms": {
+              "n": 9,
+              "min": 5768.9,
+              "median": 6030.4,
+              "max": 6258.9
+            }
+          },
+          "new_pods": {
+            "count": 9,
+            "nginx_restarts": {
+              "0": 9
+            },
+            "config_exit_codes": {
+              "0": 9
+            },
+            "config_restarts": 0,
+            "created_to_ready_seconds": {
+              "n": 9,
+              "min": 4.0,
+              "median": 7.0,
+              "max": 7.0
+            },
+            "config_finished_not_after_nginx_started": 9,
+            "served_traffic": 9
+          }
+        },
+        "slug": {
+          "rolls": 3,
+          "traffic": {
+            "requests": 2457,
+            "http_200_with_marker": 2457,
+            "errors": {},
+            "stalled_1_s_or_more": 0,
+            "slowest_ms": 39.5,
+            "longest_gap_between_successes_ms": 79.0,
+            "longest_gap_between_sends_ms": 68.0,
+            "served_without_log_line": 0
+          },
+          "old_pods": {
+            "count": 9,
+            "served_before_change": 9,
+            "served_while_terminating": 7,
+            "requests_while_terminating": 34,
+            "last_ingress_request_after_terminating_ms": {
+              "n": 7,
+              "min": 85.9,
+              "median": 1027.3,
+              "max": 1164.5
+            },
+            "gone_after_terminating_ms": {
+              "n": 9,
+              "min": 5910.9,
+              "median": 6052.9,
+              "max": 6138.9
+            }
+          },
+          "new_pods": {
+            "count": 9,
+            "nginx_restarts": {
+              "0": 9
+            },
+            "config_exit_codes": {
+              "0": 9
+            },
+            "config_restarts": 0,
+            "created_to_ready_seconds": {
+              "n": 9,
+              "min": 7.0,
+              "median": 7.0,
+              "max": 8.0
+            },
+            "config_finished_not_after_nginx_started": 9,
+            "served_traffic": 9
+          }
+        }
+      }
+    },
+    "terminating_init_only_20_s_limit": {
+      "count": 1,
+      "rollout_seconds": {
+        "n": 1,
+        "min": 23.1,
+        "median": 23.1,
+        "max": 23.1
+      },
+      "routes": {
+        "root": {
+          "rolls": 1,
+          "traffic": {
+            "requests": 729,
+            "http_200_with_marker": 729,
+            "errors": {},
+            "stalled_1_s_or_more": 16,
+            "slowest_ms": 5023.8,
+            "longest_gap_between_successes_ms": 107.6,
+            "longest_gap_between_sends_ms": 58.2,
+            "served_without_log_line": 0
+          },
+          "old_pods": {
+            "count": 3,
+            "served_before_change": 3,
+            "served_while_terminating": 0,
+            "requests_while_terminating": 0,
+            "last_ingress_request_after_terminating_ms": null,
+            "gone_after_terminating_ms": {
+              "n": 3,
+              "min": 773.9,
+              "median": 1112.3,
+              "max": 1233.0
+            }
+          },
+          "new_pods": {
+            "count": 3,
+            "nginx_restarts": {
+              "0": 3
+            },
+            "config_exit_codes": {
+              "0": 3
+            },
+            "config_restarts": 0,
+            "created_to_ready_seconds": {
+              "n": 3,
+              "min": 7.0,
+              "median": 7.0,
+              "max": 8.0
+            },
+            "config_finished_not_after_nginx_started": 3,
+            "served_traffic": 3
+          }
+        },
+        "slug": {
+          "rolls": 1,
+          "traffic": {
+            "requests": 729,
+            "http_200_with_marker": 729,
+            "errors": {},
+            "stalled_1_s_or_more": 0,
+            "slowest_ms": 30.8,
+            "longest_gap_between_successes_ms": 69.4,
+            "longest_gap_between_sends_ms": 61.5,
+            "served_without_log_line": 0
+          },
+          "old_pods": {
+            "count": 3,
+            "served_before_change": 3,
+            "served_while_terminating": 0,
+            "requests_while_terminating": 0,
+            "last_ingress_request_after_terminating_ms": null,
+            "gone_after_terminating_ms": {
+              "n": 3,
+              "min": 725.3,
+              "median": 844.4,
+              "max": 927.5
+            }
+          },
+          "new_pods": {
+            "count": 3,
+            "nginx_restarts": {
+              "0": 3
+            },
+            "config_exit_codes": {
+              "0": 3
+            },
+            "config_restarts": 0,
+            "created_to_ready_seconds": {
+              "n": 3,
+              "min": 6.0,
+              "median": 7.0,
+              "max": 7.0
+            },
+            "config_finished_not_after_nginx_started": 3,
+            "served_traffic": 3
+          }
+        }
+      }
+    },
+    "final_candidate": {
+      "serving": {
+        "root": {
+          "status": 200,
+          "expected_marker": true,
+          "body_sha256": "8c52eb788edb8def2e3f52800209e38de40a6df6e07a168a042d49a9385aab3a"
+        },
+        "slug": {
+          "status": 200,
+          "expected_marker": true,
+          "body_sha256": "709a8035cbaf136c81736412dce5bf996be1c009c002949b9d19c1b2178205a0"
+        },
+        "tls": {
+          "serves_generated_certificate": true,
+          "version": "TLSv1.3"
+        },
+        "curl_exit_without_ca": 60
+      },
+      "haproxy_targets_match_pods": {
+        "root": true,
+        "slug": true
+      },
+      "all_candidate_pods_healthy": true,
+      "nginx_restarts": {
+        "0": 6
+      },
+      "created_to_ready_seconds": {
+        "n": 6,
+        "min": 6.0,
+        "median": 7.0,
+        "max": 8.0
+      },
+      "config_written_after_first_nginx_start_ms": {
+        "n": 6,
+        "min": -1160.1,
+        "median": -463.2,
+        "max": -352.7
+      },
+      "nginx_run_seconds": {
+        "n": 6,
+        "min": 15.9,
+        "median": 25.0,
+        "max": 32.0
+      },
+      "probe_failures_connection_refused": 0,
+      "page_sha256": {
+        "root": ["8c52eb788edb8def2e3f52800209e38de40a6df6e07a168a042d49a9385aab3a"],
+        "slug": ["709a8035cbaf136c81736412dce5bf996be1c009c002949b9d19c1b2178205a0"]
+      },
+      "nginx_config_sha256": ["e5735bf33a2e17fdd4522dfb6acf9258e18cfe2b360b28bd40029508e431d892"]
+    }
+  },
+  "candidate_totals": {
+    "scope": "every stage that starts or stops candidate pods, except rolls away from init-only",
+    "requests": 82218,
+    "http_200_with_marker": 82218,
+    "stalled_1_s_or_more": 0,
+    "slowest_ms": 72.3,
+    "candidate_pods_stopped": 114
+  },
+  "candidate_pods_started": {
+    "count": 120,
+    "with_0_nginx_restarts": 120,
+    "config_exit_0": 120,
+    "created_to_ready_seconds_min": 3.0,
+    "created_to_ready_seconds_max": 8.0
+  }
+}

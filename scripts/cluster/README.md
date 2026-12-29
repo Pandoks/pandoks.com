@@ -120,6 +120,12 @@ in sync with `k3s/overlays/prod` on `main` (`deploy-infra.yaml` triggers a hard 
 `k3s/**`, `apps/*/kube/**`, or `scripts/cluster/**` changes, then waits for prod to be Synced and
 Healthy).
 
+> [!WARNING]
+> If a cluster still runs the older example app with a `config` sidecar, let Argo CD finish its
+> normal sync of `main` before you re-apply the overlay. `kubectl` ignores the `Replace=true` option
+> on the two example Deployments, so running it first is rejected with `Duplicate value: "config"`.
+> The old pods keep serving, and Argo CD's sync still succeeds.
+
 ### Preview Without Applying
 
 ```sh

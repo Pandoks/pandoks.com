@@ -1,0 +1,167 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bench-target-nginx
+  namespace: bench
+data:
+  nginx.conf: |
+    pid /tmp/nginx.pid;
+    worker_processes 2;
+    error_log /tmp/nginx-error.log warn;
+    events {
+      worker_connections 4096;
+    }
+    http {
+      access_log off;
+      tcp_nodelay on;
+      keepalive_timeout 65s;
+      keepalive_requests 100000;
+      client_body_temp_path /tmp/nginx-body;
+      proxy_temp_path /tmp/nginx-proxy;
+      fastcgi_temp_path /tmp/nginx-fastcgi;
+      uwsgi_temp_path /tmp/nginx-uwsgi;
+      scgi_temp_path /tmp/nginx-scgi;
+      server {
+        listen 8080 backlog=4096;
+        location / {
+          default_type text/plain;
+          return 200 "ok\n";
+        }
+      }
+    }
+
+---
+# NOTE: One List, because YAML anchors don't reach across documents.
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: v1
+    kind: Pod
+    metadata:
+      name: client
+      namespace: bench
+      labels:
+        role: client
+    spec: &client
+      nodeName: ${worker0}
+      restartPolicy: Never
+      securityContext: &security
+        sysctls:
+          - name: net.ipv4.ping_group_range
+            value: '0 2147483647'
+      hostAliases:
+        - ip: ${edge_ip}
+          hostnames: [example.pandoks.com]
+      containers:
+        - name: tools
+          image: ${tools_image}
+          imagePullPolicy: Never
+          command: [sleep, infinity]
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: bench-postgres
+                  key: PGPASSWORD
+          volumeMounts:
+            - name: origin-ca
+              mountPath: /tmp/origin.crt
+              subPath: origin.crt
+      volumes:
+        - name: origin-ca
+          configMap:
+            name: bench-origin-ca
+  - apiVersion: v1
+    kind: Pod
+    metadata:
+      name: denied
+      namespace: bench
+      labels:
+        role: denied
+    spec: *client
+  - apiVersion: v1
+    kind: Pod
+    metadata:
+      name: same
+      namespace: bench
+      labels:
+        role: same
+    spec: &target
+      nodeName: ${worker0}
+      restartPolicy: Never
+      securityContext: *security
+      containers:
+        - name: tools
+          image: ${tools_image}
+          imagePullPolicy: Never
+          command: [netserver, -D, '-4', -p, '12865']
+          startupProbe:
+            tcpSocket:
+              port: 12865
+            periodSeconds: 1
+        - name: http
+          image: ${tools_image}
+          imagePullPolicy: Never
+          command: [nginx, -e, /tmp/nginx-error.log, -c, /tmp/nginx.conf, -g, 'daemon off;']
+          startupProbe:
+            httpGet:
+              port: 8080
+            periodSeconds: 1
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /tmp/nginx.conf
+              subPath: nginx.conf
+        - name: qperf
+          image: ${tools_image}
+          imagePullPolicy: Never
+          command: [qperf, -lp, '19765']
+          startupProbe:
+            tcpSocket:
+              port: 19765
+            periodSeconds: 1
+        - name: iperf3
+          image: ${tools_image}
+          imagePullPolicy: Never
+          command: [iperf3, -s, -p, '5201']
+          startupProbe:
+            tcpSocket:
+              port: 5201
+            periodSeconds: 1
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: bench-target-nginx
+  - apiVersion: v1
+    kind: Pod
+    metadata:
+      name: cross
+      namespace: bench
+      labels:
+        role: cross
+    spec:
+      <<: *target
+      nodeName: ${worker1}
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: same
+      namespace: bench
+    spec:
+      selector:
+        role: same
+      ports: &ports
+        - name: http
+          port: 8080
+        - name: netperf-control
+          port: 12865
+        - name: netperf-data
+          port: 12866
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: cross
+      namespace: bench
+    spec:
+      selector:
+        role: cross
+      ports: *ports

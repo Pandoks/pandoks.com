@@ -92,6 +92,7 @@ Ask an admin for repo access and `pandoks-dev` AWS SSO, then run setup.
 | [`k3s/`](./k3s/)                      | [Kustomize overlays and Argo CD](./k3s/README.md) for local, dev, and prod                      |
 | [`scripts/`](./scripts/)              | Setup, bootstrap, [cluster CLI](./scripts/cluster/README.md), lint, and formatting              |
 | [`templates/`](./templates/)          | Desktop and mobile starters, never deployed                                                     |
+| [`benchmarks/`](./benchmarks/)        | [Network benchmark](./benchmarks/network/README.md) research on throwaway K3s clusters          |
 
 - **On push** — GitHub Actions checks affected packages and publishes branch images and charts to
   GHCR.
