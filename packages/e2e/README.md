@@ -5,7 +5,7 @@ with [Ginkgo v2](https://onsi.github.io/ginkgo/) and [Gomega](https://onsi.githu
 module has no specs of its own: each package keeps its suite in its own `e2e/` directory, so a
 change to one package only runs that package's suite. CI runs them from `e2e.yaml`, between building
 and publishing the images. A run that built no images skips a suite whose inputs already passed on
-the branch or `main`.
+the branch or `main`; to force it, delete their `e2e-<package>-*` cache entries and rerun the job.
 
 The helpers (`e2e.go`):
 
@@ -57,5 +57,6 @@ Run some specs with `--label-filter`, list them with `--dry-run -v`, and tear th
 4. Give the suite a `--<image>-image` flag per first-party image, named after the image, set only
    when given, so it otherwise tests the chart's default.
 5. In `changes.yaml`, add a `<package>` filter (its paths plus `*needs-e2e-setup`) to `e2e-changes`
-   and the package to `suites` in `set-e2e-matrix`. Add any path outside `packages/<package>` and
-   `k3s/base/core/<package>.yaml` to the suite's input hash in `e2e.yaml`, or edits to it can skip.
+   and the package to `suites` in `set-e2e-matrix`. The input hash in `e2e.yaml` fails unless
+   `packages/<package>` and `k3s/base/core/<package>.yaml` exist. Add any other path to it, or edits
+   to that path can skip the suite.

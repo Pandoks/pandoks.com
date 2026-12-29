@@ -38,7 +38,8 @@ jobs:
             HEAD:scripts/cluster HEAD:scripts/lib HEAD:.github/workflows/e2e.yaml HEAD:.github/actions/setup-mise \
             HEAD:docker-compose.yaml HEAD:go.work HEAD:go.work.sum HEAD:mise.toml > "${RUNNER_TEMP}/suite-inputs"
           echo "${ImageOS} ${ImageVersion}" >> "${RUNNER_TEMP}/suite-inputs"
-          echo "key=e2e-${PACKAGE}-$(git hash-object "${RUNNER_TEMP}/suite-inputs")" >> "${GITHUB_OUTPUT}"
+          inputs_hash=$(git hash-object "${RUNNER_TEMP}/suite-inputs")
+          echo "key=e2e-${PACKAGE}-${inputs_hash}" >> "${GITHUB_OUTPUT}"
 
       - name: Look for a passed suite with the same inputs
         id: passed-suite
@@ -54,7 +55,7 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.work
-          cache-dependency-path: packages/**/e2e/go.sum
+          cache-dependency-path: '**/go.sum'
 
       - if: steps.passed-suite.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-mise
