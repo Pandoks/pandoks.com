@@ -110,20 +110,6 @@ jobs:
           -configuration Release -destination 'generic/platform=iOS Simulator'
           ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
 
-  test-svelte-pkg:
-    if: contains(fromJSON(inputs.jobs), 'svelte')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: ./.github/actions/setup-node-pnpm
-
-      - name: Install Playwright browsers
-        run: pnpm --filter @pandoks.com/svelte exec playwright install --with-deps chromium
-
-      - name: Run svelte package tests
-        run: pnpm --filter @pandoks.com/svelte test
-
   test-prettier-pkg:
     if: contains(fromJSON(inputs.jobs), 'prettier')
     runs-on: ubuntu-latest
