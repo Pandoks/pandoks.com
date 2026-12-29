@@ -66,9 +66,9 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
 - Every branch push runs `pipeline.yaml`: `changes.yaml` picks what runs from the changed paths,
   then `checks.yaml`, `security.yaml`, `tests.yaml`, `build.yaml`, `e2e.yaml`, and `publish.yaml`
   (branch-tagged GHCR images and charts, only once everything else passes). `ai-review.yaml` reviews
-  each PR except Renovate's, `security-audit.yaml` rescans daily, and Cloudflare Pages previews
-  `apps/web`. Required checks are the `*-pass` aggregates, and a PR must be up to date with `main`
-  to merge.
+  each PR when it opens or leaves draft (Renovate's only when it leaves draft),
+  `security-audit.yaml` rescans daily, and Cloudflare Pages previews `apps/web`. Required checks are
+  the `*-pass` aggregates, and a PR must be up to date with `main` to merge.
 - GHCR keeps every `main` image and chart version, since chart defaults pin their digests. Only a
   deleted branch's versions and untagged orphans are deleted.
 - Merging to `main` runs `deploy-infra.yaml`: `pulumi up --refresh --run-program --stack production`
@@ -228,7 +228,7 @@ Before calling infra, cluster, or tooling work done, check:
   resolve threads you addressed. Once CI passes and nothing is left unhandled, stop at the first of
   these and tell me which bots didn't review:
   - every review bot expected on this push reviewed it (Claude runs only on open and ready, not
-    follow-up pushes, and never on Renovate PRs);
+    follow-up pushes, and on Renovate PRs only on ready);
   - 30 minutes have passed since that push;
   - you have no timer, and no bot still missing shows activity on that push.
 
