@@ -63,6 +63,9 @@ function makeLaunchTemplate({
     {
       name: `${STAGE_NAME}-${name}`,
       imageId: image,
+      instanceInitiatedShutdownBehavior: 'terminate',
+      // NOTE: `stop-execution` skips the terminate step, so cap at 25 h from boot, past the 24 h job limit
+      userData: Buffer.from('#!/bin/sh\nshutdown -h +1500\n').toString('base64'),
       iamInstanceProfile: { arn: runnerInstanceProfile.arn },
       tagSpecifications: [
         {
