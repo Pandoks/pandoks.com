@@ -136,7 +136,9 @@ Pulumi provisions dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/v
 resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
 `dev-cluster-control-plane-12` (hostname, Kubernetes node, Tailscale device) at `10.0.1.12`.
 
-- **Add a node:** add an unused number from 2 to 99 to a row's `nodes` (MetalLB owns `.100-.200`).
+- **Add a node:** add a number from 2 to 99 to a row's `octetIds` (MetalLB owns `.100-.200`). Each
+  number must be unique in the cluster and denotes one node, setting the last octet of its private
+  IP so `[20, 21]` on `10.0.0.0/16` gets `10.0.1.20` and `10.0.1.21`.
 - **Start a cluster:** set its `initialize` to its only control-plane number and deploy, then remove
   `initialize` in the change that adds more servers. Every other node waits for a server to answer.
 - **Change hardware:** add a row to `machines` with a new `machine` (e.g.
@@ -145,7 +147,7 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
 - **Add bare metal:** order a server in the OVHcloud console first. Use Vint Hill (`vin`) for
   `US-EAST-VA-1` or Hillsboro (`hil`) for `US-WEST-OR-1`. Choose a plan with Bring Your Own Image
   support and one enabled single-NIC vRack interface. Put its service name and a single node number
-  in a row such as `{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), nodes: [40] }`.
+  in a row such as `{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), octetIds: [40] }`.
 
   Pulumi attaches the interface and installs Canonical's Ubuntu 24.04 cloud image on one disk
   without software RAID. Check both NICs before ordering. The image includes `igb`, `ixgbe`, `i40e`,
@@ -170,7 +172,7 @@ resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
   or reinstall the server if a late install succeeded before reusing or terminating it.
 
 - **Add a pool:** add a key under `pools` with its `role`, `machines` (rows of
-  `{ machine, nodes }`), and optional `labels` and `taints`, which apply when a node first
+  `{ machine, octetIds }`), and optional `labels` and `taints`, which apply when a node first
   registers.
 - **Add a cluster:** add a one-word key in `CLUSTERS` with
   `network: ovh.vrack({ cidr, vlan, region })`. A cluster's nodes share one region. Give each
@@ -200,18 +202,19 @@ Removing a node takes two deploys, the same in every stage.
    hooks. Never edit a node on this deploy or while it is retiring because a replacement either
    skips the drain (hooks come from the prior deploy) or triggers the hooks against the
    replacement's `Node` and Tailscale device.
-2. Remove the number from its `nodes` row and from `retiring`, and deploy. Through the cluster's API
-   proxy, Pulumi checks for K3s `local-path` PVs (`local.path.provisioner/selected-node`) and
-   refuses retirement if any exist, even when the node is `NotReady` or missing. On a `Ready` node
-   only, it cordons with a merge patch (`spec.unschedulable=true`), re-checks `local-path` PVs,
-   drains the node (waiting up to 15 minutes on PodDisruptionBudgets), and checks `local-path` PVs
-   once more, narrowing the scheduling window without removing every concurrent-provisioning race.
-   It then runs Kubernetes `Node` deletion (tolerating a missing `Node`, and making k3s remove its
-   etcd member when present). On a VM, Pulumi deletes the instance (and its local data) and its
-   Tailscale device. On bare metal, deleting the install resource is a no-op, so Pulumi removes the
-   Tailscale device and detaches the vRack interface while the server stays installed and billed
-   with cluster secrets on disk. After this deploy succeeds, wipe or reinstall the server to clear
-   secrets on disk, and terminate it in the OVHcloud console if you want to stop billing.
+2. Remove the number from its row's `octetIds` and from `retiring`, and deploy. Through the
+   cluster's API proxy, Pulumi checks for K3s `local-path` PVs
+   (`local.path.provisioner/selected-node`) and refuses retirement if any exist, even when the node
+   is `NotReady` or missing. On a `Ready` node only, it cordons with a merge patch
+   (`spec.unschedulable=true`), re-checks `local-path` PVs, drains the node (waiting up to 15
+   minutes on PodDisruptionBudgets), and checks `local-path` PVs once more, narrowing the scheduling
+   window without removing every concurrent-provisioning race. It then runs Kubernetes `Node`
+   deletion (tolerating a missing `Node`, and making k3s remove its etcd member when present). On a
+   VM, Pulumi deletes the instance (and its local data) and its Tailscale device. On bare metal,
+   deleting the install resource is a no-op, so Pulumi removes the Tailscale device and detaches the
+   vRack interface while the server stays installed and billed with cluster secrets on disk. After
+   this deploy succeeds, wipe or reinstall the server to clear secrets on disk, and terminate it in
+   the OVHcloud console if you want to stop billing.
 
 The second deploy needs `kubectl` and a tailnet identity permitted to drain nodes, meaning a cluster
 admin for `pulumi up --stack dev` or the production `main` deploy job. In production,
@@ -220,7 +223,7 @@ retirement hooks (with the `node-drainer` ClusterRole in `overlays/prod/argocd.y
 post-deploy External Secrets key sync share that session. A refused PV check, failed cordon patch,
 failed drain, or unreachable API stops the deploy before `Node` and machine deletion with the
 machine untouched, though a post-cordon failure can leave the node cordoned. To abandon the
-retirement while the `Node` still exists, restore its `nodes` entry, remove its number from
+retirement while the `Node` still exists, restore its `octetIds` entry, remove its number from
 `retiring`, and deploy to restore protection. Once the node is healthy and safe for workloads,
 uncordon it (in production, as a manual fix the owner approves with exact command, target, and
 effect because `main` deploys do not uncordon nodes) and confirm `spec.unschedulable` is cleared
@@ -254,7 +257,7 @@ interface before wiping or reinstalling the server).
   terminated, because every deploy looks up each configured metal server, so a missing server breaks
   every deploy (including retirement) while `protect` blocks removing the row, leaving only manual
   state edits.
-- **A whole cluster or stage:** add every node to `retiring` on deploy 1, then clear `nodes`,
+- **A whole cluster or stage:** add every node to `retiring` on deploy 1, then clear `octetIds`,
   `retiring`, and `initialize` on deploy 2, deploying normally both times. Never run
   `pulumi destroy` for this because it still sees the configured servers and the last server cannot
   leave its own etcd cluster. Empty a cluster this way before replacing its only server with a new
