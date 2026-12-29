@@ -260,7 +260,7 @@ patches in its etcd endpoints with a `HelmChartConfig` because they're environme
 
 ```
 k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, HelmChart
-k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig with the k3d control plane IP (172.30.0.3)
+k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig that finds the k3d control plane by label
 k3s/overlays/shared/prom-etcd-config.yaml      → HelmChartConfig with Hetzner IPs (10.0.1.10+)
 k3s/base/core/monitoring.yaml                  → Grafana Service and ExternalSecret
 k3s/overlays/<stage>/<stage>-patch.yaml        → Tailscale access to <stage>-grafana (dev and prod)
@@ -271,11 +271,13 @@ k3s/base/monitoring/                           → HAProxy Grafana dashboards
 
 k3s embedded etcd requires `--etcd-expose-metrics` flag to expose metrics on port 2381:
 
-- **k3d**: Set via `--k3s-arg "--etcd-expose-metrics@server:*"` in `scripts/cluster/k3d.sh`
+- **k3d**: Set via `--k3s-arg "--etcd-expose-metrics@server:*"` in `scripts/cluster/k3d.sh`, with
+  `--cluster-init@server:0` so the single server runs etcd instead of SQLite
 - **Hetzner**: Set in `infra/vps/cloud-config.yaml`
 
-The kube-prometheus-stack `kubeEtcd.endpoints` must list control plane IPs explicitly because k3s
-doesn't create pods with `component=etcd` labels (embedded etcd).
+K3s doesn't create pods with `component=etcd` labels (embedded etcd), so the cloud overlays list
+control plane IPs in `kubeEtcd.endpoints`. k3d's IPs change, so the local overlay scrapes nodes
+labeled `node-role.kubernetes.io/etcd`.
 
 ### Grafana Datasource Provisioning
 

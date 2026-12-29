@@ -7,11 +7,23 @@ spec:
   # NOTE: must be abort here too, or a failed upgrade is uninstalled, deleting Grafana's PVC
   failurePolicy: abort
   valuesContent: |-
+    # NOTE: k3d can't pin the control plane's IP, so find it by node label instead of kubeEtcd.endpoints
     kubeEtcd:
       enabled: true
-      endpoints:
-        - 172.30.0.3
       service:
-        enabled: true
-        port: 2381
-        targetPort: 2381
+        enabled: false
+      serviceMonitor:
+        enabled: false
+    prometheus:
+      prometheusSpec:
+        additionalScrapeConfigs:
+          - job_name: kube-etcd
+            kubernetes_sd_configs:
+              - role: node
+            relabel_configs:
+              - action: keep
+                source_labels: [__meta_kubernetes_node_label_node_role_kubernetes_io_etcd]
+                regex: 'true'
+              - source_labels: [__meta_kubernetes_node_address_InternalIP]
+                target_label: __address__
+                replacement: $1:2381
