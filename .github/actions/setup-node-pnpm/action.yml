@@ -1,5 +1,5 @@
 name: Setup Node + pnpm
-description: Read the node version from mise.toml, set up pnpm and node with the pnpm-store cache, then install workspace dependencies.
+description: Read the node version from mise.toml, set up pnpm and node with the pnpm-store cache (except on macOS), then install workspace dependencies.
 
 runs:
   using: composite

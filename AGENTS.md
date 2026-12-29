@@ -82,7 +82,7 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
   `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
   get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
 - The mobile template's native builds skip when the same inputs already passed on the branch or
-  `main`.
+  `main`; to force one, delete the cache entry its lookup step names and rerun the job.
 - Labeled PR previews are planned (#115), not built. Keep two cloud clusters, prod and dev: no
   staging tier, promotion step, or per-PR cluster.
 - PRs get no infra diff: `pulumi preview` decrypts every secret, so never run it with production

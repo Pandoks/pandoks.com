@@ -77,12 +77,12 @@ jobs:
             if [[ "${RUNNER_OS}" == macOS ]]; then xcodebuild -version; fi
             grep -E '^(node|java|ruby|cocoapods) = ' mise.toml
             grep '"packageManager"' package.json
-            git ls-tree HEAD .github/actions .github/workflows/tests.yaml pnpm-workspace.yaml
+            git ls-tree HEAD .github/actions .github/workflows/tests.yaml patches pnpm-workspace.yaml
             pnpm --filter '@pandoks.com/mobile...' exec git rev-parse HEAD:./
             pnpm --filter '@pandoks.com/mobile...' list --depth Infinity --json
           } > "${inputs}"
           inputs_hash=$(git hash-object "${inputs}")
-          echo "key=mobile-build-${RUNNER_OS}-${inputs_hash}" >> "${GITHUB_OUTPUT}"
+          echo "key=mobile-build-${GITHUB_JOB}-${inputs_hash}" >> "${GITHUB_OUTPUT}"
 
       - &mobile-build-passed
         name: Look for a passed build of the same inputs
