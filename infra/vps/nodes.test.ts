@@ -152,7 +152,7 @@ function cluster({
         role: 'control-plane',
         labels: { role: 'server' },
         taints: ['role=server:NoSchedule'],
-        machines: [{ machine: SMALL, nodes: servers }]
+        machines: [{ machine: SMALL, octetIds: servers }]
       },
       worker: {
         role: 'worker',
@@ -208,7 +208,7 @@ void test('empty node lists register nothing and need no OVHcloud project', asyn
 
 void test('every resource of a node is protected', async () => {
   const registrations = await deployOvh({
-    cluster: cluster({ servers: [10], workers: [{ machine: SMALL, nodes: [20] }] })
+    cluster: cluster({ servers: [10], workers: [{ machine: SMALL, octetIds: [20] }] })
   });
   const nodeResources = [...registrations].filter(
     ([name]) => name.startsWith('cluster-control-plane-10') || name.startsWith('cluster-worker-20')
@@ -228,7 +228,7 @@ for (const [number, name] of [
   [11, 'cluster-control-plane-11']
 ] as const) {
   void test(`retiring ${name} only unprotects it and binds its delete hooks`, async () => {
-    const nodes = { servers: [10, 11], workers: [{ machine: SMALL, nodes: [20, 21] }] };
+    const nodes = { servers: [10, 11], workers: [{ machine: SMALL, octetIds: [20, 21] }] };
     const before = await deployOvh({ cluster: cluster(nodes) });
     const after = await deployOvh({ cluster: cluster({ ...nodes, retiring: [number] }) });
     const comparable = (registrations: Map<string, Registration>) =>
@@ -278,10 +278,10 @@ void test('adding a server registers only that server and changes nothing the en
 
 void test('removing a node from the middle of a row leaves its neighbors untouched', async () => {
   const before = await deployOvh({
-    cluster: cluster({ servers: [10], workers: [{ machine: SMALL, nodes: [20, 21, 22] }] })
+    cluster: cluster({ servers: [10], workers: [{ machine: SMALL, octetIds: [20, 21, 22] }] })
   });
   const after = await deployOvh({
-    cluster: cluster({ servers: [10], workers: [{ machine: SMALL, nodes: [20, 22] }] })
+    cluster: cluster({ servers: [10], workers: [{ machine: SMALL, octetIds: [20, 22] }] })
   });
 
   assert.deepEqual([...before.keys()].filter((name) => !after.has(name)).sort(), [
@@ -294,19 +294,19 @@ void test('removing a node from the middle of a row leaves its neighbors untouch
 
 void test('new hardware is a new row; editing a row in place is a replacement', async () => {
   const before = await deployOvh({
-    cluster: cluster({ servers: [10], workers: [{ machine: SMALL, nodes: [20] }] })
+    cluster: cluster({ servers: [10], workers: [{ machine: SMALL, octetIds: [20] }] })
   });
   const added = await deployOvh({
     cluster: cluster({
       servers: [10],
       workers: [
-        { machine: SMALL, nodes: [20] },
-        { machine: LARGE, nodes: [21] }
+        { machine: SMALL, octetIds: [20] },
+        { machine: LARGE, octetIds: [21] }
       ]
     })
   });
   const edited = await deployOvh({
-    cluster: cluster({ servers: [10], workers: [{ machine: LARGE, nodes: [20] }] })
+    cluster: cluster({ servers: [10], workers: [{ machine: LARGE, octetIds: [20] }] })
   });
 
   assert.deepEqual(addedNames(before, added), [
@@ -345,7 +345,7 @@ for (const [reason, vnis] of Object.entries({
           createCluster({
             ...OVH_CLUSTER,
             name: 'east',
-            cluster: cluster({ servers: [10], workers: [{ machine: METAL, nodes: [40] }] })
+            cluster: cluster({ servers: [10], workers: [{ machine: METAL, octetIds: [40] }] })
           }),
         OVH_PROJECT_CONFIG,
         vnis
@@ -379,8 +379,8 @@ void test('metal joins its VM pool on the same VLAN using the enabled private NI
           network,
           servers: [10],
           workers: [
-            { machine: SMALL, nodes: [30] },
-            { machine: METAL, nodes: [40] }
+            { machine: SMALL, octetIds: [30] },
+            { machine: METAL, octetIds: [40] }
           ]
         })
       }),
@@ -438,7 +438,7 @@ void test('metal joins its VM pool on the same VLAN using the enabled private NI
 });
 
 void test('metal ignores install changes and refuses a service name change', async () => {
-  const workers = [{ machine: METAL, nodes: [40] }];
+  const workers = [{ machine: METAL, octetIds: [40] }];
   const before = await deployOvh({ cluster: cluster({ servers: [10], workers }) });
   const grown = await deployOvh({ cluster: cluster({ servers: [10, 11], workers }) });
   const install = before.get('cluster-worker-40')!;
@@ -448,7 +448,7 @@ void test('metal ignores install changes and refuses a service name change', asy
   assert.ok(install.ignoreChanges.includes('customizations'));
 
   const edited = await deployOvh({
-    cluster: cluster({ servers: [10], workers: [{ machine: OTHER_METAL, nodes: [40] }] })
+    cluster: cluster({ servers: [10], workers: [{ machine: OTHER_METAL, octetIds: [40] }] })
   });
   for (const [name, input] of [
     ['cluster-worker-40', 'serviceName'],
@@ -465,8 +465,8 @@ void test('retiring metal drains before removing its key and detaching the vRack
     cluster: cluster({
       servers: [10],
       workers: [
-        { machine: METAL, nodes: [40] },
-        { machine: OTHER_METAL, nodes: [41] }
+        { machine: METAL, octetIds: [40] },
+        { machine: OTHER_METAL, octetIds: [41] }
       ],
       retiring: [40]
     })
@@ -492,7 +492,7 @@ void test('a second cluster gets its own network, addresses, tokens, snapshots a
     cluster: first,
     east: cluster({ servers: [10], initialize: 10, network })
   });
-  const workers = [{ machine: SMALL, nodes: [20] }];
+  const workers = [{ machine: SMALL, octetIds: [20] }];
   const grown = await deployOvh({
     cluster: cluster({ servers: [10, 11], workers }),
     east: cluster({ servers: [10, 11], network, workers })
@@ -707,7 +707,7 @@ void test('a failed firewall or tailnet setup stops bootstrap before K3s', async
 void test('an incomplete K3s download fails cloud-init on every role', async () => {
   const initial = await deployOvh({ cluster: cluster({ servers: [10], initialize: 10 }) });
   const grown = await deployOvh({
-    cluster: cluster({ servers: [10, 11], workers: [{ machine: SMALL, nodes: [20] }] })
+    cluster: cluster({ servers: [10, 11], workers: [{ machine: SMALL, octetIds: [20] }] })
   });
   for (const node of [
     initial.get('cluster-control-plane-10')!,
@@ -724,7 +724,7 @@ void test('an incomplete K3s download fails cloud-init on every role', async () 
 void test('only the initializing node starts a cluster; the rest join the first server to answer', async () => {
   const initial = await deployOvh({ cluster: cluster({ servers: [10], initialize: 10 }) });
   const grown = await deployOvh({
-    cluster: cluster({ servers: [10, 11, 12], workers: [{ machine: SMALL, nodes: [20] }] })
+    cluster: cluster({ servers: [10, 11, 12], workers: [{ machine: SMALL, octetIds: [20] }] })
   });
 
   const initializer = installK3s(initial.get('cluster-control-plane-10')!);
@@ -808,7 +808,7 @@ void test('a provider outside this repository gets its nodes through the same cl
         pools: {
           server: {
             role: 'control-plane',
-            machines: [{ machine: { provider: 'fake', size: 'small' }, nodes: [10] }]
+            machines: [{ machine: { provider: 'fake', size: 'small' }, octetIds: [10] }]
           }
         }
       },
