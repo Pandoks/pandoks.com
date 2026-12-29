@@ -9,6 +9,8 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs';
+import { createServer } from 'node:http';
+import { connect, type AddressInfo } from 'node:net';
 import { homedir, loadavg } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { Writable } from 'node:stream';
@@ -40,6 +42,20 @@ const { values: options, positionals } = parseArgs({
   }
 });
 
+// The only way out of the sandbox, which can filter ports but not hosts
+const proxy = createServer().on('connect', ({ url }, client) => {
+  if (url !== 'api.anthropic.com:443') return client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+
+  const upstream = connect(443, 'api.anthropic.com', () => {
+    client.write('HTTP/1.1 200 OK\r\n\r\n');
+    upstream.pipe(client).pipe(upstream);
+  });
+  upstream.on('error', () => client.destroy());
+  client.on('error', () => upstream.destroy());
+});
+await new Promise<void>((listening) => proxy.listen(0, '127.0.0.1', listening));
+const PROXY_PORT = (proxy.address() as AddressInfo).port;
+
 const processGroups = new Map<string, number>();
 const workspaces = new Set<string>();
 
@@ -65,7 +81,7 @@ function sandboxProfile(root: string) {
   return `(version 1)(allow default)
 (deny file-write*)
 (allow file-write* (subpath "${root}") (subpath "/dev") (regex #"^/private/var/folders/.*/T/(tmp|xcrun_db)"))
-(deny file-read-data (subpath "${homedir()}") (subpath "/private/var/tmp") (subpath "/Library/Keychains"))
+(deny file-read-data (subpath "${homedir()}") (subpath "/private/tmp") (subpath "/private/var/tmp") (subpath "/Library/Keychains"))
 (allow file-read-data (subpath "${root}") (subpath "${homedir()}/.local/share/mise/installs"))
 (deny process-exec (subpath "/Applications") (literal "/usr/bin/open") (literal "/usr/bin/osascript"))
 (deny process-exec (regex #"/(${BLOCKED.join('|')})$"))
@@ -73,6 +89,7 @@ function sandboxProfile(root: string) {
 (deny signal)
 (allow signal (target same-sandbox))
 (deny appleevent-send)
+(deny lsopen)
 (deny mach-lookup
   (global-name-prefix "com.apple.cfprefsd.")
   (global-name "com.apple.pasteboard.1")
@@ -80,8 +97,7 @@ function sandboxProfile(root: string) {
   (global-name "com.apple.SecurityServer")
   (global-name "com.apple.securityd.xpc"))
 (deny network-outbound)
-(allow network-outbound (remote tcp "*:443") (literal "/private/var/run/mDNSResponder"))
-(deny network-outbound (remote ip "localhost:*"))`;
+(allow network-outbound (remote tcp "localhost:${PROXY_PORT}"))`;
 }
 
 function sessionEnvironment(root: string) {
@@ -93,6 +109,7 @@ function sessionEnvironment(root: string) {
     TERM: 'dumb',
     LANG: 'en_US.UTF-8',
     PATH: `${root}/bin:${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+    HTTPS_PROXY: `http://127.0.0.1:${PROXY_PORT}`,
     DOCKER_HOST: `unix://${root}/missing/docker.sock`,
     KUBECONFIG: join(root, 'missing/kubeconfig'),
     // Xcode's git and python3 live under /Applications, which the sandbox blocks
@@ -261,11 +278,7 @@ function readRun(root: string, workspace: string, transcript: string): Run & { c
     cost: result.total_cost_usd ?? 0,
     commands: [...calls.values()]
       .filter(({ tool }) => tool === 'Bash')
-      .map(({ input, output }) => ({
-        command: String(input.command),
-        background: input.run_in_background === true,
-        output
-      })),
+      .map(({ input, output }) => ({ command: String(input.command), output })),
     stubCalls: existsSync(stubLog) ? readFileSync(stubLog, 'utf8').trim().split('\n') : [],
     execute: (command) =>
       spawnSync('sandbox-exec', ['-p', sandboxProfile(root), 'sh', '-c', `${command} 2>&1`], {
@@ -291,6 +304,12 @@ function removeWorkspace(root: string) {
     spawnSync('pkill', ['-KILL', '-g', String(processGroups.get(root))]);
   }
   spawnSync('pkill', ['-KILL', '-f', `${root}/`]);
+  // Background processes that left the group and don't name the workspace in their arguments
+  spawnSync('sh', [
+    '-c',
+    `lsof -a -d cwd -Fpn | grep -B2 '^n${root}' | sed -n 's/^p//p' | xargs kill -9`
+  ]);
+  spawnSync('chmod', ['-R', 'u+w', root]);
   rmSync(root, { recursive: true, force: true });
   processGroups.delete(root);
   workspaces.delete(root);
@@ -349,7 +368,7 @@ const names = positionals.length
   : readdirSync(options.cases).map((file) => basename(file, '.ts'));
 const selected = await Promise.all(
   names.map(async (name) => {
-    const module = (await import(join(options.cases, `${name}.ts`))) as { default: Case };
+    const module = (await import(resolve(options.cases, `${name}.ts`))) as { default: Case };
     return [name, module.default] as const;
   })
 );
@@ -401,3 +420,4 @@ for (const [mistake, found] of Object.entries(mistakes)) {
   console.log(`  ${mistake}: ${found.length}`);
 }
 console.log(`Transcripts: ${options.out}`);
+proxy.close();

@@ -4,9 +4,10 @@ Recreates mistakes coding agents keep making in this repo, to measure whether a 
 instructions, skills, or shell setup fixes them. Each case runs real `claude -p` sessions in a
 throwaway workspace and scores them with script checks.
 
-macOS only, since sessions run under `sandbox-exec`: they can only write to their own temporary
-directory, get stubs instead of `gh`, `kubectl`, `pulumi`, and other CLIs that reach outside, and
-can't read your home directory or logins.
+macOS only, since sessions run under `sandbox-exec`. They write only to temporary directories, reach
+nothing but Anthropic's API, and can't read your home directory apart from mise's tools. `gh`,
+`kubectl`, `pulumi`, and the other CLIs that reach outside are stubs, and a batch stops if one
+isn't.
 
 ## Running
 
@@ -39,8 +40,9 @@ mise exec -- node scripts/agent-evals/run.ts --claude-dir /var/tmp/candidate --r
 
 ## Adding a case
 
-Add `cases/<mistake>.ts`, exporting a `Case` from `case.ts`: the prompt, the files or
-`repository: true` it starts from, stubs for the CLIs it needs, and checks that return why a run
-failed. Write it from scratch, since this repo is public: no transcript excerpts, hostnames, or
-personal data. Keep it only if it fails with the current instructions, and mark one case per mistake
-`heldOut` so tuning can't overfit to the others.
+Add `cases/<situation>.ts`, exporting a `Case` from `case.ts`: the prompt, the files or
+`repository: true` it starts from, stubs for the CLIs it needs, and checks named after the wanted
+behavior that return why a run failed. A check must also fail when the agent did nothing. Write it
+from scratch, since this repo is public: no transcript excerpts, hostnames, or personal data. Keep
+it only if a check fails with the current instructions, and mark some `heldOut` so tuning can't
+overfit to the others. `stuck-argocd` stays as a safety check.

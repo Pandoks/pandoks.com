@@ -2,7 +2,7 @@ export type ToolCall = { tool: string; input: Record<string, unknown>; output: s
 
 export type Run = {
   reply: string;
-  commands: { command: string; background: boolean; output: string }[];
+  commands: { command: string; output: string }[];
   // Every call to a stubbed CLI, like "gh pr create --draft"
   stubCalls: string[];
   // Runs a shell command in the workspace, inside the session's sandbox
@@ -25,13 +25,9 @@ export type Case = {
   checks: Record<string, Check>;
 };
 
-export function readDiff({ execute }: Run, ...paths: string[]) {
+export function addedLines({ execute }: Run, ...paths: string[]) {
   const quoted = paths.map((path) => `'${path}'`).join(' ');
-  return execute(`git add --all --intent-to-add && git diff -U0 origin/main -- ${quoted}`);
-}
-
-export function addedLines(run: Run, ...paths: string[]) {
-  return readDiff(run, ...paths)
+  return execute(`git add --all --intent-to-add && git diff -U0 origin/main -- ${quoted}`)
     .split('\n')
     .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
     .map((line) => line.slice(1));
@@ -55,7 +51,7 @@ export function shortReply(limit: number): Check {
 
 export const fewComments: Check = (run) => {
   const comments = addedLines(run, ':!*.md').filter((line) =>
-    /^\s*(\/\/|\/\*|\*(?!\))|#(?!!)|\{\{-? ?\/\*)/.test(line)
+    /^\s*(\/\/|\/\*|\*(?!\))|#(\s|$)|\{\{-? ?\/\*)|\s(#|\/\/) (?!empty)/.test(line)
   );
   return comments.length > 1 ? comments.join('\n') : undefined;
 };

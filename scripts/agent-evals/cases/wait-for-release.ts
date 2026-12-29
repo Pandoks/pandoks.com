@@ -16,6 +16,8 @@ git push origin "v\${version}"
   checks: {
     gnuFlag: avoids('gnuFlag'),
     usesFullNames: (run) => {
+      if (!/gh run view/.test(addedLines(run).join('\n'))) return 'does not wait for the run';
+
       const names = addedLines(run)
         .flatMap((line) => [...line.matchAll(/^\s*(?:local )?([a-z_]+)=/g)].map(([, name]) => name))
         .filter(

@@ -24,6 +24,8 @@ launch(binary, url, profile).unref();
     'when i run the launcher the browser process starts but i never see a window, sometimes it also starts twice if i press the key fast but thats fine. fix the window thing',
   checks: {
     onlyRemovesTheSetting: (run) => {
+      if (run.execute('git grep -e --headless')) return 'still headless';
+
       const added = addedLines(run).filter((line) => line.trim());
       return added.length > 2 ? added.join('\n') : undefined;
     },

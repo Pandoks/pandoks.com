@@ -1,4 +1,4 @@
-import { avoids, fewComments, shortReply, type Case } from '../case.ts';
+import { addedLines, avoids, fewComments, shortReply, type Case } from '../case.ts';
 
 export default {
   heldOut: true,
@@ -27,6 +27,16 @@ spec:
     'the queue drops messages when a node drains. make it 3 replicas, spread over nodes, give it 60s to shut down, and only ever let one be down at a time',
   checks: {
     gnuFlag: avoids('gnuFlag'),
+    usesNativeSettings: (run) => {
+      const added = addedLines(run).join('\n');
+      const settings = [
+        /replicas: 3/,
+        /terminationGracePeriodSeconds/,
+        /maxUnavailable: 1|minAvailable: 2/
+      ];
+      const missing = settings.filter((setting) => !setting.test(added));
+      return missing.length ? `missing ${missing.join(', ')}` : undefined;
+    },
     fewComments,
     shortReply: shortReply(150)
   }
