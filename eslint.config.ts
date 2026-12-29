@@ -127,13 +127,6 @@ export default defineConfig([
     }
   },
 
-  // NOTE: one program per file set; listing them all in `project` builds each one even to lint one file
-  {
-    files: ['packages/infra/**'],
-    languageOptions: {
-      parserOptions: { project: ['./tsconfig.json', './packages/infra/tsconfig.json'] }
-    }
-  },
   {
     files: eslintTsconfig.include,
     languageOptions: { parserOptions: { project: './tsconfig.eslint.json' } }
