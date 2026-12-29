@@ -75,6 +75,7 @@ postgresql: # postgresql settings here don't need to restart the entire cluster
     checkpoint: fast
   parameters:
     shared_preload_libraries: 'pg_cron,vector,pg_stat_statements'
+    jit: off
     pg_stat_statements.track: all
     cron.database_name: ${POSTGRES_DB}
     cron.timezone: GMT
