@@ -13,6 +13,17 @@ spec:
     {{- toYaml . | nindent 4 }}
     {{- end }}
     fullnameOverride: {{ .Values.db }}-pgdog
+    extraInitContainers:
+      - name: tcp-retries
+        image: {{ .Values.pgdog.image.repository }}:{{ .Values.pgdog.image.tag }}
+        command: ['sh', '-c', 'echo 6 > /proc/sys/net/ipv4/tcp_retries2']
+        # NOTE: without limits the whole pod loses its Guaranteed QoS class
+        resources:
+          limits:
+            cpu: 100m
+            memory: 32Mi
+        securityContext:
+          privileged: true
     serviceMonitor:
       enabled: true
     externalSecrets:

@@ -715,9 +715,12 @@ after changing them:
 | `pgdog.defaultPoolSize`         | Server connections per pool                        | `15`                                                        |
 | `pgdog.loadBalancingStrategy`   | Load balancing                                     | `least_active_connections`                                  |
 | `pgdog.readWriteSplit`          | Read/write routing                                 | `include_primary_if_replica_banned`                         |
-| `pgdog.tcpTime`, `tcpInterval`  | Idle time before, and between, keepalive probes    | `5000` (ms)                                                 |
+| `pgdog.tcpTime`                 | Idle time before keepalive probes                  | `5000` (ms)                                                 |
+| `pgdog.tcpInterval`             | Time between keepalive probes                      | `5000` (ms)                                                 |
 | `pgdog.tcpRetries`              | Failed keepalive probes before dropping            | `3`                                                         |
-| `pgdog.extraInitContainers`     | Drops a peer that acknowledges nothing for ~25 s   | `tcp-retries` (privileged)                                  |
+
+Each PgDog pod also runs a privileged `tcp-retries` init container, which sets `tcp_retries2` to 6
+so PgDog drops a peer that acknowledges nothing for about 25 seconds.
 
 [pgdog]: https://github.com/pgdogdev/helm/blob/main/values.yaml
 
