@@ -14,7 +14,8 @@ This component library houses all the `shadcn-svelte` components (add more with
 `pnpm shadcn <component>` from the repo root), shared styles, and SVGs.
 
 For static files, put them in the `static` directory. Apps copy `static/fonts` into their builds via
-`vite-plugin-static-copy`, so add anything else they need to their `vite.config.ts`.
+`vite-plugin-static-copy`, so add anything else they need to their `vite.config.ts`. `apps/web`
+caches fonts for a year, so give a changed font a new file name.
 
 ## Development
 
