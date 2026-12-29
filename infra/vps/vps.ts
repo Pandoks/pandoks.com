@@ -10,6 +10,7 @@ import * as hetzner from './hetzner.ts';
 import { createClusters, type Providers } from './nodes.ts';
 import * as ovh from './ovh.ts';
 import { retireNode } from './retire.ts';
+import { readInventory } from './state.ts';
 
 type Provider = ovh.Ovh | hetzner.Hetzner | ec2.Ec2;
 const PROVIDERS: Providers<Provider> = { ovh, hetzner, ec2 };
@@ -22,11 +23,11 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
         pools: {
           'control-plane': {
             role: 'control-plane',
-            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), octetIds: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), count: 0 }]
           },
           worker: {
             role: 'worker',
-            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), octetIds: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), count: 0 }]
           }
         }
       }
@@ -37,15 +38,17 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
         pools: {
           'control-plane': {
             role: 'control-plane',
-            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), octetIds: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), count: 0 }]
           },
           worker: {
             role: 'worker',
-            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), octetIds: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), count: 0 }]
           }
         }
       }
     };
+
+const inventory = await readInventory<Provider['machine']>();
 
 // NOTE: a delete finds its hooks by name after the node has left CLUSTERS, so these always register
 const retirementHooks = {
@@ -59,6 +62,7 @@ const retirementHooks = {
       retireNode({
         stage: STAGE_NAME,
         name,
+        inventory,
         clusters: CLUSTERS,
         tailnet: TAILNET_DNS_NAME,
         clientId: secrets.tailscale.OauthClientId,
@@ -80,7 +84,8 @@ const assignmentHooks = {
   ]
 };
 
-createClusters({
+const pendingRetirements = createClusters({
+  inventory,
   stage: STAGE_NAME,
   clusters: CLUSTERS,
   providers: PROVIDERS,
@@ -99,3 +104,5 @@ createClusters({
   assignmentHooks,
   dependsOn: tailscaleAcl
 });
+
+export const outputs = { VpsPendingRetirements: pendingRetirements };

@@ -12,7 +12,7 @@ export function vm({ serverType, location }: Omit<HetznerMachine, 'provider'>): 
   return { provider: 'hetzner', serverType, location };
 }
 
-export function createMachine({ node, renderUserData, options }: MachineArgs<Hetzner>) {
+export function createMachine({ partial, node, renderUserData, options }: MachineArgs<Hetzner>) {
   const { serverType, location } = node.machine;
 
   const monitor = pulumi.runtime.getMonitor();
@@ -23,21 +23,29 @@ export function createMachine({ node, renderUserData, options }: MachineArgs<Het
   }
 
   const [cluster] = node.name.split('-');
+  const firewallName = `${cluster}-firewall`;
+  if (partial && !partial.resources.has(firewallName)) return partial.release();
   let firewall = firewalls.get(cluster);
   if (!firewall) {
     firewall = new hcloud.Firewall(
-      `${cluster}-firewall`,
+      firewallName,
       {
         rules: [
           { direction: 'in', protocol: 'udp', port: '41641', sourceIps: ['0.0.0.0/0', '::/0'] }
         ]
       },
-      { protect: options.protect, retainOnDelete: options.retainOnDelete }
+      {
+        protect: options.protect,
+        retainOnDelete: options.retainOnDelete,
+        dependsOn: options.dependsOn
+      }
     );
     firewalls.set(cluster, firewall);
   }
 
-  new hcloud.Server(
+  if (partial) return partial.release({ dependsOn: firewall });
+
+  return new hcloud.Server(
     node.name,
     {
       name: node.hostname,

@@ -2,7 +2,7 @@
 
 usage() {
   printf "%bUsage:%b %s <command> [subcommand] [options]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
-  printf "Manage k3d clusters and deploy k3s applications.\n\n" >&2
+  printf "Manage k3d and k3s clusters and deploy applications.\n\n" >&2
 
   printf "%bCommands:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %bk3d%b             Manage local k3d cluster and dependencies\n" "${GREEN}" "${NORMAL}" >&2
@@ -10,6 +10,8 @@ usage() {
 
   printf "  %bdeploy%b          Deploy environment overlay to cluster\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Usage: deploy <local|dev|prod> [--bootstrap] [--dry-run]\n\n" >&2
+
+  printf "  %bscale dev%b       Update the full dev stack and finish any node retirements\n\n" "${GREEN}" "${NORMAL}" >&2
 
   printf "Run '%s <command> --help' for more information on a command.\n\n" "$0" >&2
 

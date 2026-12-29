@@ -11,6 +11,7 @@ import {
   type NetworkProvider,
   type Node
 } from './cluster.ts';
+import { Release, type Inventory } from './state.ts';
 
 const cloudInitConfig = readFileSync(join(import.meta.dirname, 'cloud-config.yaml'), 'utf8');
 const TAILNET_UNIT_CONFIG = Buffer.from(
@@ -18,8 +19,13 @@ const TAILNET_UNIT_CONFIG = Buffer.from(
 ).toString('base64');
 
 type InstallOptions = {
-  dependsOn?: pulumi.Resource;
+  dependsOn?: pulumi.CustomResource;
   installTimeoutSeconds?: number;
+};
+
+type PartialInstall = {
+  resources: Set<string>;
+  release: (install?: InstallOptions) => pulumi.CustomResource;
 };
 
 type TailnetInstall = InstallOptions & { privateInterface?: never; netplan?: never };
@@ -30,6 +36,7 @@ type PrivateNetworkInstall = InstallOptions & {
 };
 
 export type MachineArgs<P extends Hardware> = {
+  partial?: PartialInstall;
   node: Node<P['machine']>;
   options: pulumi.CustomResourceOptions;
 } & (
@@ -47,7 +54,9 @@ export type MachineArgs<P extends Hardware> = {
 
 export type Providers<P extends Hardware> = {
   [K in P['machine']['provider']]: {
-    createMachine: (args: MachineArgs<Extract<P, { machine: { provider: K } }>>) => void;
+    createMachine: (
+      args: MachineArgs<Extract<P, { machine: { provider: K } }>>
+    ) => pulumi.CustomResource;
   };
 } & {
   [K in NetworkProvider<P>['network']['provider']]: {
@@ -56,17 +65,19 @@ export type Providers<P extends Hardware> = {
       network: NetworkProvider<P, K>['network'];
     }) => NetworkProvider<P, K>['resources'];
     createMachine: (args: {
+      partial?: PartialInstall;
       node: Node<NetworkProvider<P, K>['machine']>;
       network: NetworkProvider<P, K>['resources'];
       renderUserData: (install: PrivateNetworkInstall) => pulumi.Output<string>;
       options: pulumi.CustomResourceOptions;
-    }) => void;
+    }) => pulumi.CustomResource;
   };
 };
 
 export function createClusters<P extends Hardware>({
   stage,
   clusters,
+  inventory,
   providers,
   k3sToken,
   environment,
@@ -76,6 +87,7 @@ export function createClusters<P extends Hardware>({
 }: {
   stage: string;
   clusters: Record<string, Cluster<P>>;
+  inventory: Inventory<P['machine']>;
   providers: Providers<P>;
   k3sToken: pulumi.Input<string>;
   environment: Record<string, pulumi.Input<string> | undefined>;
@@ -84,20 +96,26 @@ export function createClusters<P extends Hardware>({
   dependsOn?: pulumi.Resource;
 }) {
   const owners = new Map<string, string>();
-  const plans = Object.entries(clusters).map(([name, cluster]) => {
-    const nodes = planCluster({ stage, name, cluster });
-    for (const node of nodes) {
+  const names = new Set([...Object.keys(clusters), ...inventory.clusters.keys()]);
+  const plans = [...names].map((name) => {
+    const previous = inventory.clusters.get(name) ?? [];
+    const cluster = clusters[name] ?? ({ network: previous[0].network, pools: {} } as Cluster<P>);
+    const nodes = planCluster<P>({ stage, name, cluster, previous });
+    for (const node of [...previous, ...nodes]) {
       const { provider, physicalId } = node.machine;
       if (physicalId === undefined) continue;
 
       const id = `${provider}:${physicalId}`;
       const owner = owners.get(id);
-      if (owner) throw new Error(`${id} is assigned to both ${owner} and ${node.name}`);
+      if (owner && owner !== node.name) {
+        throw new Error(`${id} is assigned to both ${owner} and ${node.name}`);
+      }
       owners.set(id, node.name);
     }
     return { name, network: cluster.network, nodes };
   });
 
+  const pendingRetirements: string[] = [];
   for (const { name, network, nodes } of plans) {
     if (nodes.length === 0) continue;
 
@@ -124,11 +142,17 @@ export function createClusters<P extends Hardware>({
       createHmac('sha256', token).update('k3s-agent-token').digest('hex')
     );
 
+    const additions: pulumi.CustomResource[] = [];
+    let bootstrap: pulumi.CustomResource | undefined;
     // NOTE: the first VM creates its shared firewall, so active VMs must precede retiring ones
     for (const node of nodes.toSorted(
-      (left, right) => Number(left.retiring) - Number(right.retiring)
+      (left, right) =>
+        Number(right.initialize) - Number(left.initialize) ||
+        Number(left.retiring) - Number(right.retiring)
     )) {
       const server = node.role === 'control-plane';
+      const release = node.retiring ? new Release(node.name, additions) : undefined;
+      if (release) pendingRetirements.push(node.name);
       const options = {
         protect: !node.retiring,
         retainOnDelete: !node.retiring,
@@ -145,21 +169,26 @@ export function createClusters<P extends Hardware>({
         new pulumi.Stash(
           `${name}-${node.number}`,
           { input: { name: node.name, machine: node.machine, role: node.role, network } },
-          assignmentOptions
+          { ...assignmentOptions, deletedWith: release }
         )
       ];
-      if (physicalId !== undefined) {
+      if (
+        physicalId !== undefined &&
+        (!release || inventory.resources.has(`${provider}:${physicalId}`))
+      ) {
         assignments.push(
-          new pulumi.Stash(`${provider}:${physicalId}`, { input: node.name }, assignmentOptions)
+          new pulumi.Stash(
+            `${provider}:${physicalId}`,
+            { input: node.name },
+            { ...assignmentOptions, dependsOn: assignments[0] }
+          )
         );
       }
 
-      const render = (
-        networkConfig: Record<string, pulumi.Input<string>>,
-        install: InstallOptions = {}
-      ) => {
-        const registrationTailnetAuthKey = new tailscale.TailnetKey(
-          `${node.name}-tailnet-key`,
+      const keyName = `${node.name}-tailnet-key`;
+      const createKey = (install: InstallOptions = {}) =>
+        new tailscale.TailnetKey(
+          keyName,
           {
             reusable: false,
             expiry: 30 * 60 + (install.installTimeoutSeconds ?? 0),
@@ -168,12 +197,27 @@ export function createClusters<P extends Hardware>({
           },
           {
             ...options,
-            dependsOn: [dependsOn, ...assignments, install.dependsOn].filter(
+            dependsOn: [dependsOn, ...assignments, bootstrap, install.dependsOn].filter(
               (resource) => resource !== undefined
             )
           }
         );
 
+      const partial =
+        release && !inventory.resources.has(node.name)
+          ? {
+              resources: inventory.resources,
+              release: (install?: InstallOptions) =>
+                inventory.resources.has(keyName)
+                  ? createKey(install)
+                  : (install?.dependsOn ?? assignments[0])
+            }
+          : undefined;
+      const render = (
+        networkConfig: Record<string, pulumi.Input<string>>,
+        install?: InstallOptions
+      ) => {
+        const registrationTailnetAuthKey = createKey(install);
         return pulumi
           .all({
             STAGE_NAME: stage,
@@ -214,12 +258,14 @@ export function createClusters<P extends Hardware>({
       // NOTE: Pulumi runs beforeDelete before it checks protect, so only a retiring node gets hooks
       const machineOptions = {
         ...options,
-        dependsOn: assignments,
+        dependsOn: bootstrap ? [...assignments, bootstrap] : assignments,
         hooks: node.retiring ? retirementHooks : undefined
       };
 
+      let machine: pulumi.CustomResource;
       if (!privateNetwork) {
-        providers[provider].createMachine({
+        machine = providers[provider].createMachine({
+          partial,
           node,
           network: undefined,
           options: machineOptions,
@@ -239,7 +285,8 @@ export function createClusters<P extends Hardware>({
         });
       } else {
         const { provider: networkProvider, cidr, resources } = privateNetwork;
-        providers[networkProvider].createMachine({
+        machine = providers[networkProvider].createMachine({
+          partial,
           node,
           network: resources,
           options: machineOptions,
@@ -264,6 +311,11 @@ export function createClusters<P extends Hardware>({
             )
         });
       }
+
+      if (!node.retiring && !inventory.resources.has(node.name)) additions.push(machine);
+      if (node.initialize) bootstrap = machine;
+      release?.confirm(machine);
     }
   }
+  return pendingRetirements;
 }

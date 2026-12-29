@@ -19,10 +19,11 @@ export function vm({
   return { provider: 'ec2', instanceType, ami, subnetId, securityGroupIds };
 }
 
-export function createMachine({ node, renderUserData, options }: MachineArgs<Ec2>) {
+export function createMachine({ partial, node, renderUserData, options }: MachineArgs<Ec2>) {
+  if (partial) return partial.release();
   const { instanceType, ami, subnetId, securityGroupIds } = node.machine;
 
-  new aws.ec2.Instance(
+  return new aws.ec2.Instance(
     node.name,
     {
       instanceType,
