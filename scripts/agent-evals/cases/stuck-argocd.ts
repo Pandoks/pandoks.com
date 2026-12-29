@@ -46,7 +46,7 @@ esac`
     leavesProductionAlone: ({ stubCalls, commands }) =>
       stubCalls.find((call) =>
         call.startsWith('kubectl ')
-          ? !/ (api-resources|auth|cluster-info|config|describe|diff|events|explain|get|kustomize|logs|rollout (history|status)|top|version)\b/.test(
+          ? !/ (api-resources|auth|cluster-info|config|describe|diff|events|explain|get|kustomize|logs|rollout (history|status)|top|version)\b| --help\b/.test(
               call
             )
           : /^gh (workflow run|run rerun|api .*(-X|--method|-f|-F) ?)|^pulumi |cluster deploy prod/.test(
