@@ -4,7 +4,7 @@ import type { MachineArgs } from './nodes.ts';
 
 type OvhMachine =
   | { provider: 'ovh'; kind: 'vm'; flavor: string }
-  | { provider: 'ovh'; kind: 'metal'; serviceName: string };
+  | { provider: 'ovh'; kind: 'metal'; physicalId: string };
 type OvhVrack = {
   provider: 'ovh';
   cidr: string;
@@ -35,7 +35,7 @@ export function vm({ flavor }: { flavor: string }): OvhMachine {
 }
 
 export function metal({ serviceName }: { serviceName: string }): OvhMachine {
-  return { provider: 'ovh', kind: 'metal', serviceName };
+  return { provider: 'ovh', kind: 'metal', physicalId: serviceName };
 }
 
 export function vrack({ cidr, vlan, region }: Omit<OvhVrack, 'provider'>): OvhVrack {
@@ -47,42 +47,59 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
   const serviceName = new pulumi.Config().require('OvhCloudProjectId');
   const ipPrefix = cidr.split('.').slice(0, 2).join('.');
   const resourceName = `${name}-${region.toLowerCase()}`;
-  const privateNetwork = new ovh.CloudNetworkPrivateVrack(`${resourceName}-network`, {
-    serviceName,
-    region,
-    name: `k3s-${name}`,
-    vlanId: vlan
-  });
-  const subnet = new ovh.CloudNetworkPrivateVrackSubnet(`${resourceName}-subnet`, {
-    serviceName,
-    networkId: privateNetwork.id,
-    region,
-    name: `k3s-${name}`,
-    cidr,
-    dhcpEnabled: true,
-    // NOTE: OVHcloud's own ports take .0.x, clear of node numbers and MetalLB in .1.x
-    allocationPools: [{ start: `${ipPrefix}.0.2`, end: `${ipPrefix}.0.254` }]
-  });
+  let vrackId: pulumi.Output<string> | undefined;
+  let privateNetwork: ReturnType<typeof createPrivateNetwork> | undefined;
+  let virtualMachines: ReturnType<typeof createVmResources> | undefined;
 
-  const securityGroup = new ovh.CloudSecurityGroup(`${resourceName}-security-group`, {
-    serviceName,
-    region,
-    name: `k3s-${name}`,
-    rules: [
-      ...TAILSCALE_RULES,
-      { direction: 'INGRESS', ethernetType: 'IPV4', remoteIpPrefix: cidr }
-    ]
-  });
-
-  const imageId = ovh
-    .getCloudInstanceImagesOutput({ serviceName, region })
-    .images.apply((images) => {
-      const image = images.find(({ name }) => name === VM_IMAGE);
-      if (!image) throw new Error(`No ${VM_IMAGE} image in ${region}`);
-      return image.id;
+  function createPrivateNetwork() {
+    const vrack = new ovh.CloudNetworkPrivateVrack(`${resourceName}-network`, {
+      serviceName,
+      region,
+      name: `k3s-${name}`,
+      vlanId: vlan
+    });
+    const subnet = new ovh.CloudNetworkPrivateVrackSubnet(`${resourceName}-subnet`, {
+      serviceName,
+      networkId: vrack.id,
+      region,
+      name: `k3s-${name}`,
+      cidr,
+      dhcpEnabled: true,
+      // NOTE: OVHcloud's own ports take .0.x, clear of node numbers and MetalLB in .1.x
+      allocationPools: [{ start: `${ipPrefix}.0.2`, end: `${ipPrefix}.0.254` }]
     });
 
-  let vrackId: pulumi.Output<string> | undefined;
+    return { vlan: vrack.vlanId, networkId: vrack.id, subnetId: subnet.id };
+  }
+
+  function createVmResources() {
+    const securityGroup = new ovh.CloudSecurityGroup(`${resourceName}-security-group`, {
+      serviceName,
+      region,
+      name: `k3s-${name}`,
+      rules: [
+        ...TAILSCALE_RULES,
+        { direction: 'INGRESS', ethernetType: 'IPV4', remoteIpPrefix: cidr }
+      ]
+    });
+
+    const imageId = ovh
+      .getCloudInstanceImagesOutput({ serviceName, region })
+      .images.apply((images) => {
+        const image = images.find(({ name }) => name === VM_IMAGE);
+        if (!image) throw new Error(`No ${VM_IMAGE} image in ${region}`);
+        return image.id;
+      });
+
+    return {
+      serviceName,
+      region,
+      securityGroupId: securityGroup.id,
+      imageId,
+      flavors: ovh.getCloudInstanceFlavorsOutput({ serviceName, region }).flavors
+    };
+  }
+
   return {
     get vrackId() {
       vrackId ??= ovh.cloudproject.getVRackOutput({ serviceName }).apply(({ id }) => {
@@ -91,21 +108,30 @@ export function createNetwork({ name, network }: { name: string; network: OvhVra
       });
       return vrackId;
     },
-    serviceName,
-    region,
-    vlan: privateNetwork.vlanId,
-    networkId: privateNetwork.id,
-    subnetId: subnet.id,
-    securityGroupId: securityGroup.id,
-    imageId,
-    flavors: ovh.getCloudInstanceFlavorsOutput({ serviceName, region }).flavors
+    get privateNetwork() {
+      return (privateNetwork ??= createPrivateNetwork());
+    },
+    get virtualMachines() {
+      return (virtualMachines ??= createVmResources());
+    }
   };
 }
 
-export function createMachine({ node, network, renderUserData, options }: MachineArgs<Ovh>) {
+export function createMachine({
+  partial,
+  node,
+  network,
+  renderUserData,
+  options
+}: MachineArgs<Ovh>) {
   if (node.machine.kind === 'metal') {
     // TODO: order servers through Pulumi once https://github.com/ovh/pulumi-ovh/issues/425 is fixed
-    const { serviceName } = node.machine;
+    const { physicalId: serviceName } = node.machine;
+    // NOTE: the provider hardcodes a 60-minute install wait and ignores custom timeouts
+    const installTimeoutSeconds = 60 * 60;
+    if (partial && !partial.resources.has(`${node.name}-vrack`)) {
+      return partial.release({ installTimeoutSeconds });
+    }
     const vrackInterface = ovh.getServerOutput({ serviceName }).vnis.apply((interfaces) => {
       const vrackInterfaces = interfaces.filter(({ enabled, mode }) => enabled && mode === 'vrack');
       if (vrackInterfaces.length !== 1 || vrackInterfaces[0].nics.length !== 1) {
@@ -116,26 +142,31 @@ export function createMachine({ node, network, renderUserData, options }: Machin
     const attachment = new ovh.vrack.DedicatedServerInterface(
       `${node.name}-vrack`,
       { serviceName: network.vrackId, interfaceId: vrackInterface.uuid },
-      { protect: options.protect, retainOnDelete: options.retainOnDelete }
+      {
+        protect: options.protect,
+        retainOnDelete: options.retainOnDelete,
+        hooks: { beforeCreate: options.hooks?.beforeCreate },
+        dependsOn: options.dependsOn
+      }
     );
 
+    if (partial) return partial.release({ dependsOn: attachment, installTimeoutSeconds });
     const userData = renderUserData({
       privateInterface: METAL_PRIVATE_INTERFACE,
       netplan: {
         ethernets: { private: { match: { macaddress: vrackInterface.nics[0] } } },
         vlans: {
           [METAL_PRIVATE_INTERFACE]: {
-            id: network.vlan,
+            id: network.privateNetwork.vlan,
             link: 'private',
             addresses: [`${node.privateIp}/16`]
           }
         }
       },
       dependsOn: attachment,
-      // NOTE: the provider hardcodes a 60-minute install wait and ignores custom timeouts
-      installTimeoutSeconds: 60 * 60
+      installTimeoutSeconds
     });
-    new ovh.dedicated.ServerReinstallTask(
+    return new ovh.dedicated.ServerReinstallTask(
       node.name,
       {
         serviceName,
@@ -153,18 +184,20 @@ export function createMachine({ node, network, renderUserData, options }: Machin
       },
       { ...options, ignoreChanges: ['os', 'customizations'] }
     );
-    return;
   }
 
-  const { serviceName, region, networkId, subnetId, imageId } = network;
+  if (partial) return partial.release();
+
+  const { networkId, subnetId } = network.privateNetwork;
+  const { serviceName, region, imageId, securityGroupId, flavors } = network.virtualMachines;
   const { flavor } = node.machine;
-  const flavorId = network.flavors.apply((flavors) => {
+  const flavorId = flavors.apply((flavors) => {
     const regionFlavor = flavors.find(({ name }) => name === flavor);
     if (!regionFlavor) throw new Error(`No ${flavor} flavor in ${region}`);
     return regionFlavor.id;
   });
 
-  new ovh.CloudInstance(
+  return new ovh.CloudInstance(
     node.name,
     {
       serviceName,
@@ -172,7 +205,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
       name: node.hostname,
       flavorId,
       imageId,
-      securityGroupIds: [network.securityGroupId],
+      securityGroupIds: [securityGroupId],
       networks: [{ autoAssignPublicIp: true }, { networkId, subnetId, ip: node.privateIp }],
       // NOTE: OVHcloud takes user data base64-encoded
       userData: renderUserData({

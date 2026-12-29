@@ -435,7 +435,8 @@ Once live, [enroll hosts](#device-login) or bring up cloud clusters below.
 
 1. Configure `CLUSTERS` in [`infra/vps/vps.ts`](./infra/vps/vps.ts) (see
    [k3s/README.md](./k3s/README.md#cloud-clusters)) and merge to deploy `production`.
-2. From updated `main`, run `pulumi up --stack dev`.
+2. From updated `main`, run `pnpm cluster scale dev` to update dev and finish any pending node
+   retirements.
 3. Wait for Tailscale proxy `<dev|prod>-cluster` (nodes join as `<stage>-<cluster>-<pool>-<n>`),
    then deploy `dev`.
 

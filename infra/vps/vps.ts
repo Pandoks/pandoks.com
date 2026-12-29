@@ -5,9 +5,10 @@ import { secrets } from '../secrets.ts';
 import { backupBucket, s3Endpoint } from '../storage.ts';
 import { kubernetesOperatorOauthClient, tailscaleAcl, TAILNET_DNS_NAME } from '../tailscale.ts';
 import type { Cluster } from './cluster.ts';
-import { createCluster, type Providers } from './nodes.ts';
+import { createClusters, type Providers } from './nodes.ts';
 import * as ovh from './ovh.ts';
-import { removeNodeFromCluster, removeNodeFromTailnet } from './retire.ts';
+import { retireNode } from './retire.ts';
+import { readInventory } from './state.ts';
 
 type Provider = ovh.Ovh;
 const PROVIDERS: Providers<Provider> = { ovh };
@@ -20,11 +21,11 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
         pools: {
           'control-plane': {
             role: 'control-plane',
-            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), octetIds: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), count: 0 }]
           },
           worker: {
             role: 'worker',
-            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), octetIds: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), count: 0 }]
           }
         }
       }
@@ -35,67 +36,71 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
         pools: {
           'control-plane': {
             role: 'control-plane',
-            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), octetIds: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), count: 0 }]
           },
           worker: {
             role: 'worker',
-            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), octetIds: [] }]
+            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), count: 0 }]
           }
         }
       }
     };
 
+const inventory = await readInventory<Provider['machine']>();
+
 // NOTE: a delete finds its hooks by name after the node has left CLUSTERS, so these always register
 const retirementHooks = {
+  beforeCreate: [
+    new pulumi.ResourceHook('vps-node-refuse-create', ({ name }) => {
+      throw new Error(`Cannot create or replace retiring node ${name}`);
+    })
+  ],
   beforeDelete: [
     new pulumi.ResourceHook('vps-node-leave-cluster', ({ name }) =>
-      removeNodeFromCluster({
+      retireNode({
         stage: STAGE_NAME,
         name,
+        inventory,
         clusters: CLUSTERS,
-        tailnet: TAILNET_DNS_NAME
+        tailnet: TAILNET_DNS_NAME,
+        clientId: secrets.tailscale.OauthClientId,
+        clientSecret: secrets.tailscale.OauthClientSecret
       })
-    )
-  ],
-  afterDelete: [
-    new pulumi.ResourceHook(
-      'vps-node-leave-tailnet',
-      ({ name }) =>
-        new Promise<void>((resolve, reject) => {
-          pulumi
-            .all([secrets.tailscale.OauthClientId, secrets.tailscale.OauthClientSecret])
-            .apply(([clientId, clientSecret]) =>
-              removeNodeFromTailnet({
-                stage: STAGE_NAME,
-                name,
-                clusters: CLUSTERS,
-                clientId,
-                clientSecret
-              }).then(resolve, reject)
-            );
-        })
     )
   ]
 };
 
-for (const [name, cluster] of Object.entries(CLUSTERS)) {
-  createCluster({
-    stage: STAGE_NAME,
-    name,
-    cluster,
-    providers: PROVIDERS,
-    k3sToken: secrets.hetzner.K3sToken,
-    environment: {
-      EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID: externalSecretsAccessKey.id,
-      EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY: externalSecretsAccessKey.secret,
-      KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: kubernetesOperatorOauthClient?.id,
-      KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: kubernetesOperatorOauthClient?.key,
-      S3_HOST: s3Endpoint,
-      BACKUP_BUCKET: backupBucket.name,
-      S3_ACCESS_KEY: secrets.cloudflare.BackupAccessKey,
-      S3_SECRET_KEY: secrets.cloudflare.BackupSecretKey
-    },
-    retirementHooks,
-    dependsOn: tailscaleAcl
-  });
-}
+const assignmentHooks = {
+  beforeUpdate: [
+    new pulumi.ResourceHook(
+      'vps-node-refuse-reassign',
+      ({ name }) => {
+        throw new Error(`Cannot reassign ${name} until its node has been removed`);
+      },
+      { onDryRun: true }
+    )
+  ]
+};
+
+const pendingRetirements = createClusters({
+  inventory,
+  stage: STAGE_NAME,
+  clusters: CLUSTERS,
+  providers: PROVIDERS,
+  k3sToken: secrets.hetzner.K3sToken,
+  environment: {
+    EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID: externalSecretsAccessKey.id,
+    EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY: externalSecretsAccessKey.secret,
+    KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: kubernetesOperatorOauthClient?.id,
+    KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: kubernetesOperatorOauthClient?.key,
+    S3_HOST: s3Endpoint,
+    BACKUP_BUCKET: backupBucket.name,
+    S3_ACCESS_KEY: secrets.cloudflare.BackupAccessKey,
+    S3_SECRET_KEY: secrets.cloudflare.BackupSecretKey
+  },
+  retirementHooks,
+  assignmentHooks,
+  dependsOn: tailscaleAcl
+});
+
+export const outputs = { VpsPendingRetirements: pendingRetirements };
