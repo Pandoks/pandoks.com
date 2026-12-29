@@ -253,9 +253,12 @@ post-deploy External Secrets key sync share that session.
   back up then move aside or remove `/var/lib/rancher/k3s/server/db/`, set
   `--server=https://<reset-server-ip>:6443` in `k3s.service` (replacing `--cluster-init` or a dead
   server), reload systemd, and start `k3s`. Point stopped workers' `k3s-agent.service` at a
-  reachable server if needed, reload systemd, start `k3s-agent`, verify recovery, then lower counts
-  for the dead servers. In production, treat host recovery as an owner-approved manual exception
-  (exact command, target, and effect).
+  reachable server if needed, reload systemd, start `k3s-agent`, and verify recovery. Before
+  lowering any `count`, check the **A dead node** rule for that pool and machine row and recover any
+  dead slot the lower `count` would keep first. For example, if slot `4` is the only survivor of
+  slots `2`, `3`, and `4`, lowering `count` to `1` would keep dead slot `2` and select survivor `4`
+  to retire. In production, treat host recovery as an owner-approved manual exception (exact
+  command, target, and effect).
 
 OVHcloud VMs use an explicit security group allowing IPv4 and IPv6 UDP `41641` and the vRack private
 CIDR, and host nftables accepts nothing new on the public interface except Tailscale's UDP port and
