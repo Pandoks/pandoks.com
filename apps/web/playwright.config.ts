@@ -10,7 +10,7 @@ const previewUrl = isCI
 // In CI avoid nested `pnpm` under Playwright's webServer. Concurrent
 // `pnpm run` + nested `pnpm build`/`pnpm exec` deadlocks under pnpm 12.6
 // (e2e hangs after "Running 1 test using 1 worker" until the 6h job timeout).
-const previewCommand = isCI ? `vite preview --port ${ciPort}` : 'pnpm preview';
+const previewCommand = isCI ? `wrangler pages dev build --port ${ciPort}` : 'pnpm preview';
 const command = isCI ? `vite build && ${previewCommand}` : `pnpm build && ${previewCommand}`;
 
 export default defineConfig({
