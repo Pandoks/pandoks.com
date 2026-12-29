@@ -9,24 +9,19 @@ type Role = 'control-plane' | 'worker';
 
 export type Cluster<P extends Hardware> = {
   network: P['network'];
-  initialize?: number;
-  retiring?: number[];
   pools: Record<
     string,
     {
       role: Role;
       labels?: Record<string, string>;
       taints?: `${string}:${'NoSchedule' | 'PreferNoSchedule' | 'NoExecute'}`[];
-      machines: {
-        machine: P['machine'];
-        /** One ID per node (2–99), unique per cluster. On 10.0.0.0/16, 20 maps to 10.0.1.20. */
-        octetIds: number[];
-      }[];
+      machines: { machine: P['machine']; count: number }[];
     }
   >;
 };
 
 export type Node<M> = {
+  number: number;
   name: string;
   hostname: string;
   role: Role;
@@ -39,88 +34,177 @@ export type Node<M> = {
   taints: string[];
 };
 
+export type PreviousNode<M> = {
+  name: string;
+  number: number;
+  role: Role;
+  machine: M;
+  network: Cluster<Hardware>['network'];
+  provisioned: boolean;
+  released: boolean;
+};
+
+function serializeIdentity(value: unknown) {
+  return JSON.stringify(value, (_, entry: unknown) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+    return Object.fromEntries(
+      Object.entries(entry).sort(([left], [right]) => (left < right ? -1 : 1))
+    );
+  });
+}
+
 export function planCluster<P extends Hardware>({
   stage,
   name,
-  cluster
+  cluster,
+  previous = []
 }: {
   stage: string;
   name: string;
   cluster: Cluster<P>;
+  previous?: PreviousNode<P['machine']>[];
 }): Node<P['machine']>[] {
   if (name.includes('-')) {
     throw new Error(`Cluster ${name} must be one word, so a node's name starts with its cluster`);
   }
-
-  const { cidr } = cluster.network;
+  const { network } = cluster;
+  const { cidr } = network;
   if (
     !isIPv4(cidr.split('/')[0]) ||
     !/^(?:10\.\d+|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.0\.0\/16$/.test(cidr)
   ) {
     throw new Error('Cluster CIDR ' + cidr + ' must be a private IPv4 network like 10.0.0.0/16');
   }
-
   if (cidr === '10.42.0.0/16' || cidr === '10.43.0.0/16') {
     throw new Error(`Cluster CIDR ${cidr} overlaps the K3s pod or service network`);
   }
   const ipPrefix = cidr.split('.').slice(0, 2).join('.');
-  const retiring = cluster.retiring ?? [];
-  const numbers = new Set<number>();
 
-  const nodes = Object.entries(cluster.pools).flatMap(([poolName, pool]) =>
-    pool.machines.flatMap(({ machine, octetIds }) =>
-      octetIds.map((number) => {
-        const nodeName = `${name}-${poolName}-${number}`;
-        if (!Number.isInteger(number) || number < 2 || number > 99) {
-          throw new Error(`${nodeName}'s number must be a whole number from 2 to 99`);
-        }
-        if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(nodeName)) {
-          throw new Error(`${nodeName} must be lowercase words joined by single hyphens`);
-        }
-        if (numbers.has(number)) {
-          throw new Error(`Node number ${number} is used twice in cluster ${name}`);
-        }
-        numbers.add(number);
-        if (machine.provider !== cluster.network.provider) {
-          throw new Error(
-            `${nodeName} uses ${machine.provider} hardware on the ${cluster.network.provider} network`
-          );
-        }
+  type Group = { pool: string; role: Role; machine: P['machine'] };
+  function getGroupKey({ pool, role, machine }: Group) {
+    if (machine.provider !== network.provider) {
+      throw new Error(
+        `${name}-${pool} uses ${machine.provider} hardware on the ${network.provider} network`
+      );
+    }
+    return serializeIdentity([role, pool, machine.provider, machine]);
+  }
 
-        return {
-          number,
-          name: nodeName,
-          hostname: `${stage}-${nodeName}`,
-          role: pool.role,
-          machine,
-          privateIp: `${ipPrefix}.1.${number}`,
-          initialize: number === cluster.initialize,
-          retiring: retiring.includes(number),
-          labels: pool.labels ?? {},
-          taints: pool.taints ?? []
-        };
-      })
-    )
-  );
+  const requested = new Map<string, Group & { count: number }>();
+  let total = 0;
+  let hasServers = false;
+  for (const [pool, { role, machines }] of Object.entries(cluster.pools)) {
+    const prefix = `${name}-${pool}`;
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(prefix)) {
+      throw new Error(`${prefix} must be lowercase words joined by single hyphens`);
+    }
+    for (const { machine, count } of machines) {
+      if (!Number.isInteger(count) || count < 0) {
+        throw new Error(`${prefix} count must be a non-negative whole number`);
+      }
+      total += count;
+      if (total > 98) {
+        throw new Error(`Cluster ${name} exceeds its capacity of 98 nodes (numbers 2 to 99)`);
+      }
 
-  const servers = nodes
-    .filter((node) => node.role === 'control-plane')
-    .sort((left, right) => left.number - right.number);
-  if (nodes.length > 0 && servers.length === 0) {
+      const key = getGroupKey({ pool, role, machine });
+      if (requested.has(key)) throw new Error(`Duplicate machine row in ${prefix}`);
+      requested.set(key, { pool, role, machine, count });
+      if (role === 'control-plane' && count > 0) hasServers = true;
+    }
+  }
+  if (total > 0 && !hasServers) {
     throw new Error(`Cluster ${name} has workers but no control-plane node to join`);
   }
-  if (cluster.initialize !== undefined && (servers.length !== 1 || !servers[0].initialize)) {
-    throw new Error(`Cluster ${name}'s initialize must name its only control-plane node`);
+
+  const assignments: (Group & { number: number; retiring: boolean })[] = [];
+  const reserved = new Set<number>();
+  const provisionedServers = new Set<number>();
+  const releasedServers: PreviousNode<P['machine']>[] = [];
+  const networkKey = serializeIdentity(network);
+  for (const node of previous.toSorted(
+    (left, right) =>
+      Number(right.provisioned) - Number(left.provisioned) || left.number - right.number
+  )) {
+    const { number, role, machine } = node;
+    if (!Number.isInteger(number) || number < 2 || number > 99) {
+      throw new Error(`${node.name}'s number must be a whole number from 2 to 99`);
+    }
+    if (reserved.has(number)) {
+      throw new Error(`Node number ${number} is used twice in cluster ${name}`);
+    }
+    reserved.add(number);
+    const pool = node.name.slice(name.length + 1, node.name.lastIndexOf('-'));
+    if (node.name !== `${name}-${pool}-${number}` || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(pool)) {
+      throw new Error(`Stored node ${node.name} must match cluster ${name} and number ${number}`);
+    }
+    if (serializeIdentity(node.network) !== networkKey) {
+      throw new Error(`Cannot change the network of ${name} until ${node.name} is removed`);
+    }
+    if (role === 'control-plane' && node.provisioned) {
+      provisionedServers.add(number);
+      if (node.released) releasedServers.push(node);
+    }
+    if (node.released) continue;
+
+    const row = requested.get(getGroupKey({ pool, role, machine }));
+    const retiring = !row || row.count === 0;
+    if (!retiring) row.count--;
+    assignments.push({ pool, role, machine: row?.machine ?? machine, number, retiring });
   }
-  const removed = retiring.filter((number) => !numbers.has(number));
-  if (removed.length > 0) {
+
+  const shouldBootstrap = hasServers && provisionedServers.size === 0;
+  if (
+    hasServers &&
+    releasedServers.length &&
+    !assignments.some((node) => node.role === 'control-plane')
+  ) {
     throw new Error(
-      `Cluster ${name}'s retiring lists ${removed.join(', ')}, which it has no node for; remove a number from retiring when you remove its node`
+      `Finish removing ${releasedServers[0].name} with ${name}'s counts at zero before creating a new cluster`
     );
   }
 
-  return nodes.map(({ number, ...node }) => ({
+  let next = 2;
+  for (const key of [...requested.keys()].sort()) {
+    const { pool, role, machine, count } = requested.get(key)!;
+    for (let index = 0; index < count; index++) {
+      while (reserved.has(next)) next++;
+      if (next > 99) {
+        throw new Error(`Cluster ${name} is at capacity. Finish removing nodes before adding more`);
+      }
+      assignments.push({ pool, role, machine, number: next++, retiring: false });
+    }
+  }
+
+  function getAddress({ name, number }: { name: string; number: number }) {
+    return {
+      name,
+      number,
+      hostname: `${stage}-${name}`,
+      privateIp: `${ipPrefix}.1.${number}`
+    };
+  }
+
+  const nodes = assignments
+    .sort((left, right) => left.number - right.number)
+    .map(({ pool, role, machine, number, retiring }) => ({
+      ...getAddress({ name: `${name}-${pool}-${number}`, number }),
+      role,
+      machine,
+      retiring,
+      labels: cluster.pools[pool]?.labels ?? {},
+      taints: cluster.pools[pool]?.taints ?? []
+    }));
+  const servers = nodes.filter(
+    (node) =>
+      node.role === 'control-plane' && (!node.retiring || provisionedServers.has(node.number))
+  );
+  const peers = [...servers, ...releasedServers.map(getAddress)];
+  return nodes.map((node) => ({
     ...node,
-    servers: servers.filter((server) => server.number !== number).map((server) => server.privateIp)
+    initialize: shouldBootstrap && node === servers[0],
+    servers: peers
+      .filter((server) => server.number !== node.number)
+      .map((server) => server.privateIp)
   }));
 }

@@ -175,6 +175,8 @@ jobs:
             infra:
               - 'infra/**'
               - 'packages/infra/**'
+              - 'scripts/cluster/*.sh'
+              - 'scripts/lib/*.sh'
               - 'tsconfig.json'
               - *needs-node-setup
 

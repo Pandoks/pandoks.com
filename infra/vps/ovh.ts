@@ -2,7 +2,7 @@ import * as pulumi from '@pulumi/pulumi';
 import * as ovh from '@ovhcloud/pulumi-ovh';
 import type { MachineArgs } from './nodes.ts';
 
-type OvhMachine = { provider: 'ovh'; flavor: string };
+type OvhMachine = { provider: 'ovh'; kind: 'vm'; flavor: string };
 type OvhVrack = {
   provider: 'ovh';
   cidr: string;
@@ -28,7 +28,7 @@ const TAILSCALE_RULES = ['IPV4', 'IPV6'].map((ethernetType) => ({
 }));
 
 export function vm({ flavor }: { flavor: string }): OvhMachine {
-  return { provider: 'ovh', flavor };
+  return { provider: 'ovh', kind: 'vm', flavor };
 }
 
 export function vrack({ cidr, vlan, region }: Omit<OvhVrack, 'provider'>): OvhVrack {
@@ -95,7 +95,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
     return regionFlavor.id;
   });
 
-  new ovh.CloudInstance(
+  return new ovh.CloudInstance(
     node.name,
     {
       serviceName,

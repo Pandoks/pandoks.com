@@ -69,14 +69,13 @@ cluster is K3s with Kustomize and ArgoCD. `templates/` holds starters that are n
   checks are the `*-pass` aggregates, and a PR must be up to date with `main` to merge.
 - GHCR keeps every `main` image and chart version, since chart defaults pin their digests. Only a
   deleted branch's versions and untagged orphans are deleted.
-- Merging to `main` runs `deploy-infra.yaml`: `pulumi up --refresh --run-program --stack production`
-  for `Pulumi.yaml`, `Pulumi.production.yaml`, `.github/actions/setup-mise/`, `mise.toml`, root
-  `package.json`/`pnpm-lock.yaml`/`pnpm-workspace.yaml`/`tsconfig.json`, `infra/`,
-  `packages/infra/`, `apps/` (except `example`), and `packages/svelte/`, which then writes the
-  External Secrets access key into prod, plus an Argo hard refresh and wait for Synced and Healthy
-  when `k3s/`, `apps/*/kube/`, or `scripts/cluster/` change. Pages builds `apps/web` when a change
-  matches `pathIncludes` in `infra/website.ts`. Argo auto-syncs everything `k3s/overlays/prod`
-  renders but never prunes: deleted resources stay until pruned.
+- Merging to `main` runs `deploy-infra.yaml` with up to two `pulumi up` passes on `production` when
+  `VpsPendingRetirements` is non-empty for `Pulumi.yaml`, `Pulumi.production.yaml`,
+  `.github/actions/setup-mise/`, `mise.toml`, root workspace files, `infra/`, `packages/infra/`,
+  `scripts/cluster/pending-retirements.sh`, `apps/` (except `example`), and `packages/svelte/`, then
+  syncs the External Secrets key and refreshes Argo to Synced and Healthy for `k3s/`,
+  `apps/*/kube/`, or `scripts/cluster/`. Pages builds `apps/web` on `pathIncludes` in
+  `infra/website.ts`. Argo auto-syncs `k3s/overlays/prod` without pruning.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.
   `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
   get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
@@ -112,9 +111,9 @@ checkout.
 - Render without a cluster:
   `kustomize build k3s/overlays/<local|dev|prod> --load-restrictor LoadRestrictionsNone`.
 - Local cluster: `pnpm cluster k3d deps up`, `pnpm cluster k3d up` (hazard 4),
-  `pnpm local:build && pnpm local:push`, then hazard 4's deploy, once with `--bootstrap` on a fresh
-  cluster and again without. `pnpm local:destroy` tears it down. See `scripts/cluster/README.md` and
-  `k3s/README.md`.
+  `pnpm local:build && pnpm local:push`, hazard 4's deploy with and without `--bootstrap`, and
+  `pnpm local:destroy` to tear down. Scale dev nodes with `pnpm cluster scale dev` (production
+  scales through `main` only). See `scripts/cluster/README.md` and `k3s/README.md`.
 
 ## Verifying
 
@@ -242,8 +241,8 @@ that can't happen, or for compatibility code for old data or deploy order during
   `pnpm cluster deploy prod` recovery paths are intended; new callers of them aren't, except local
   `--dry-run` previews, tests that stub Pulumi and `kubectl`, and Argo Applications in the `prod`
   overlay that render `main`. Safe path: `isProduction` in `infra/` and the `prod` overlay in
-  `k3s/`. A node loses `protect` and `retainOnDelete` only through its cluster's `retiring` list
-  (`k3s/README.md`).
+  `k3s/`. A node loses `protect` and `retainOnDelete` only via automatic count reduction and
+  `VpsPendingRetirements` with no manual unprotect flag (`k3s/README.md`).
 - A new pin (a version or digest added where none was, not a bump) that Renovate can't update, or a
   new third-party download or image with no version (`releases/latest`, `:latest`). Exceptions: a
   chart's own `version:` in `Chart.yaml` and an `appVersion` that sets no image tag or download,

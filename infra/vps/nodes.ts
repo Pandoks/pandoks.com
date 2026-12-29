@@ -5,6 +5,7 @@ import * as pulumi from '@pulumi/pulumi';
 import * as tailscale from '@pulumi/tailscale';
 import { renderCloudInit } from '@pandoks.com/infra/cloud-init';
 import { planCluster, type Cluster, type Hardware, type Node } from './cluster.ts';
+import { Release, type Inventory } from './state.ts';
 
 const cloudInitConfig = readFileSync(join(import.meta.dirname, 'cloud-config.yaml'), 'utf8');
 
@@ -22,108 +23,173 @@ export type MachineArgs<P extends ProviderSpec> = {
 
 type Adapter<P extends ProviderSpec> = {
   createNetwork: (args: { name: string; network: P['network'] }) => P['resources'];
-  createMachine: (args: MachineArgs<P>) => void;
+  createMachine: (args: MachineArgs<P>) => pulumi.CustomResource;
 };
 
 export type Providers<P extends ProviderSpec> = {
   [K in P['network']['provider']]: Adapter<Extract<P, { network: { provider: K } }>>;
 };
 
-export function createCluster<P extends ProviderSpec>({
+export function createClusters<P extends ProviderSpec>({
   stage,
-  name,
-  cluster,
+  clusters,
+  inventory,
   providers,
   k3sToken,
   environment,
   retirementHooks,
+  assignmentHooks,
   dependsOn
 }: {
   stage: string;
-  name: string;
-  cluster: Cluster<P>;
+  clusters: Record<string, Cluster<P>>;
+  inventory: Inventory<P['machine']>;
   providers: Providers<P>;
   k3sToken: pulumi.Input<string>;
   environment: Record<string, pulumi.Input<string> | undefined>;
   retirementHooks: pulumi.ResourceHookBinding;
+  assignmentHooks: pulumi.ResourceHookBinding;
   dependsOn?: pulumi.Resource;
 }) {
-  const nodes = planCluster({ stage, name, cluster });
-  if (nodes.length === 0) return;
+  const names = new Set([...Object.keys(clusters), ...inventory.clusters.keys()]);
+  const plans = [...names].map((name) => {
+    const previous = inventory.clusters.get(name) ?? [];
+    const cluster = clusters[name] ?? { network: previous[0].network, pools: {} };
+    const nodes = planCluster<P>({ stage, name, cluster, previous });
+    return { name, network: cluster.network, nodes };
+  });
 
-  const providerName: P['network']['provider'] = cluster.network.provider;
-  const provider = providers[providerName];
-  const network = provider.createNetwork({ name, network: cluster.network });
-  const serverToken = pulumi
-    .output(k3sToken)
-    .apply((token) => createHmac('sha256', token).update(name).digest('hex'));
-  const agentToken = serverToken.apply((token) =>
-    createHmac('sha256', token).update('k3s-agent-token').digest('hex')
-  );
+  const pendingRetirements: string[] = [];
+  for (const { name, network, nodes } of plans) {
+    if (nodes.length === 0) continue;
 
-  for (const node of nodes) {
-    const server = node.role === 'control-plane';
-    const options = { protect: !node.retiring, retainOnDelete: !node.retiring };
-    const registrationTailnetAuthKey = new tailscale.TailnetKey(
-      `${node.name}-tailnet-key`,
-      {
-        reusable: false,
-        expiry: 30 * 60,
-        preauthorized: true,
-        tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
-      },
-      { ...options, dependsOn }
+    const providerName: P['network']['provider'] = network.provider;
+    const provider = providers[providerName];
+    let resources: P['resources'] | undefined;
+    const serverToken = pulumi
+      .output(k3sToken)
+      .apply((token) => createHmac('sha256', token).update(name).digest('hex'));
+    const agentToken = serverToken.apply((token) =>
+      createHmac('sha256', token).update('k3s-agent-token').digest('hex')
     );
 
-    provider.createMachine({
-      node,
-      network,
+    const additions: pulumi.CustomResource[] = [];
+    let bootstrap: pulumi.CustomResource | undefined;
+    for (const node of nodes.toSorted(
+      (left, right) =>
+        Number(right.initialize) - Number(left.initialize) ||
+        Number(left.retiring) - Number(right.retiring)
+    )) {
+      const server = node.role === 'control-plane';
+      const release = node.retiring ? new Release(node.name, additions) : undefined;
+      if (release) pendingRetirements.push(node.name);
+      const options = {
+        protect: !node.retiring,
+        retainOnDelete: !node.retiring,
+        hooks: node.retiring ? { beforeCreate: retirementHooks.beforeCreate } : undefined
+      };
+
+      const assignment = new pulumi.Stash(
+        `${name}-${node.number}`,
+        { input: { name: node.name, machine: node.machine, role: node.role, network } },
+        {
+          protect: false,
+          retainOnDelete: false,
+          hooks: { ...assignmentHooks, ...options.hooks },
+          deletedWith: release
+        }
+      );
+
+      const keyName = `${node.name}-tailnet-key`;
+      const partial = release && !inventory.resources.has(node.name);
+      if (partial && !inventory.resources.has(keyName)) {
+        release.confirm(assignment);
+        continue;
+      }
+
+      const registrationTailnetAuthKey = new tailscale.TailnetKey(
+        keyName,
+        {
+          reusable: false,
+          expiry: 30 * 60,
+          preauthorized: true,
+          tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
+        },
+        {
+          ...options,
+          dependsOn: [dependsOn, assignment, bootstrap].filter((resource) => resource !== undefined)
+        }
+      );
+
+      if (partial) {
+        release.confirm(registrationTailnetAuthKey);
+        continue;
+      }
+
+      resources ??= provider.createNetwork({ name, network });
+
       // NOTE: Pulumi runs beforeDelete before it checks protect, so only a retiring node gets hooks
-      options: node.retiring ? { ...options, hooks: retirementHooks } : options,
-      renderUserData: (install) =>
-        pulumi
-          .all({
-            STAGE_NAME: stage,
-            CLUSTER_NAME: name,
-            ROLE: node.initialize ? 'bootstrap' : server ? 'server' : 'worker',
-            K3S_TOKEN: server ? serverToken : agentToken,
-            K3S_AGENT_TOKEN: server ? agentToken : '',
-            S3_HOST: server ? environment.S3_HOST : '',
-            BACKUP_BUCKET: server ? environment.BACKUP_BUCKET : '',
-            S3_ACCESS_KEY: server ? environment.S3_ACCESS_KEY : '',
-            S3_SECRET_KEY: server ? environment.S3_SECRET_KEY : '',
-            SERVERS: node.servers.join(' '),
-            NODE_IP: node.privateIp,
-            PRIVATE_IP_RANGE: cluster.network.cidr,
-            PRIVATE_INTERFACE: install.privateInterface,
-            PRIVATE_NETPLAN: pulumi
-              .output(install.netplan)
-              .apply((netplan) =>
-                Buffer.from(JSON.stringify({ network: { version: 2, ...netplan } })).toString(
-                  'base64'
-                )
-              ),
-            K3S_NODE_ARGS: [
-              ...Object.entries(node.labels).map(([key, value]) => `--node-label=${key}=${value}`),
-              ...node.taints.map((taint) => `--node-taint=${taint}`)
-            ].join(' '),
-            TAILSCALE_HOSTNAME: node.hostname,
-            REGISTRATION_TAILNET_AUTH_KEY: registrationTailnetAuthKey.key,
-            EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID: node.initialize
-              ? environment.EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID
-              : '',
-            EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY: node.initialize
-              ? environment.EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY
-              : '',
-            KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: node.initialize
-              ? environment.KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID
-              : '',
-            KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: node.initialize
-              ? environment.KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET
-              : '',
-            KUBERNETES_TAILSCALE_HOSTNAME: `${stage}-${name}`
-          })
-          .apply((environment) => renderCloudInit({ config: cloudInitConfig, environment }))
-    });
+      const machineOptions = {
+        ...options,
+        dependsOn: bootstrap ? [assignment, bootstrap] : [assignment],
+        hooks: node.retiring ? retirementHooks : undefined
+      };
+
+      const machine = provider.createMachine({
+        node,
+        network: resources,
+        options: machineOptions,
+        renderUserData: (install) =>
+          pulumi
+            .all({
+              STAGE_NAME: stage,
+              CLUSTER_NAME: name,
+              ROLE: node.initialize ? 'bootstrap' : server ? 'server' : 'worker',
+              K3S_TOKEN: server ? serverToken : agentToken,
+              K3S_AGENT_TOKEN: server ? agentToken : '',
+              S3_HOST: server ? environment.S3_HOST : '',
+              BACKUP_BUCKET: server ? environment.BACKUP_BUCKET : '',
+              S3_ACCESS_KEY: server ? environment.S3_ACCESS_KEY : '',
+              S3_SECRET_KEY: server ? environment.S3_SECRET_KEY : '',
+              SERVERS: node.servers.join(' '),
+              NODE_IP: node.privateIp,
+              PRIVATE_IP_RANGE: network.cidr,
+              PRIVATE_INTERFACE: install.privateInterface,
+              PRIVATE_NETPLAN: pulumi
+                .output(install.netplan)
+                .apply((netplan) =>
+                  Buffer.from(JSON.stringify({ network: { version: 2, ...netplan } })).toString(
+                    'base64'
+                  )
+                ),
+              K3S_NODE_ARGS: [
+                ...Object.entries(node.labels).map(
+                  ([key, value]) => `--node-label=${key}=${value}`
+                ),
+                ...node.taints.map((taint) => `--node-taint=${taint}`)
+              ].join(' '),
+              TAILSCALE_HOSTNAME: node.hostname,
+              REGISTRATION_TAILNET_AUTH_KEY: registrationTailnetAuthKey.key,
+              EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID: node.initialize
+                ? environment.EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID
+                : '',
+              EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY: node.initialize
+                ? environment.EXTERNAL_SECRETS_AWS_SECRET_ACCESS_KEY
+                : '',
+              KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID: node.initialize
+                ? environment.KUBERNETES_TAILSCALE_OAUTH_CLIENT_ID
+                : '',
+              KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET: node.initialize
+                ? environment.KUBERNETES_TAILSCALE_OAUTH_CLIENT_SECRET
+                : '',
+              KUBERNETES_TAILSCALE_HOSTNAME: `${stage}-${name}`
+            })
+            .apply((environment) => renderCloudInit({ config: cloudInitConfig, environment }))
+      });
+      if (!node.retiring && !inventory.resources.has(node.name)) additions.push(machine);
+      if (node.initialize) bootstrap = machine;
+      release?.confirm(machine);
+    }
   }
+  return pendingRetirements;
 }
