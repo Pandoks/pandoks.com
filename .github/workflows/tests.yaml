@@ -80,16 +80,17 @@ jobs:
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.gradle/caches/build-cache-1
-          key: gradle-build-${{ hashFiles('templates/mobile/package.json') }}
-          restore-keys: gradle-build-
+          path: |
+            ~/.gradle/caches/build-cache-1
+            .ccache
+          key: android-compilation-${{ hashFiles('templates/mobile/package.json') }}
+          restore-keys: android-compilation-
 
       - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
-          key: android-${{ hashFiles('templates/mobile/package.json') }}
-          restore-keys: android-
-          append-timestamp: false
           install: binary
+          restore: false
+          save: false
 
       - name: Generate Android project
         run: pnpm --filter @pandoks.com/mobile exec expo prebuild --platform android --no-install
