@@ -74,9 +74,16 @@ async function upsertSchedule(
 }
 
 // NOTE: wait for every call even if one fails; Lambda resumes unfinished ones during a later event
-async function settleAll(calls: Promise<void>[]): Promise<void> {
+async function waitForAll(calls: Promise<void>[]): Promise<void> {
+  for (const call of calls) {
+    call.catch((error: unknown) => console.error('Notion reminder schedule call failed', error));
+  }
   await Promise.allSettled(calls);
   await Promise.all(calls);
+}
+
+async function deleteSchedules(pageId: string, phoneNumbers: string[]): Promise<void> {
+  await waitForAll(phoneNumbers.map((phone) => deleteSchedule(scheduleName(pageId, phone))));
 }
 
 export async function handleTextReminder(body: NotionWebhookEvent): Promise<void> {
@@ -92,9 +99,7 @@ export async function handleTextReminder(body: NotionWebhookEvent): Promise<void
         : undefined;
     const fiveMinutes = 5 * ONE_MINUTE;
     if (!notificationTime || new Date(notificationTime).getTime() + fiveMinutes < Date.now()) {
-      await settleAll(
-        ALL_PHONE_NUMBERS.map((phone) => deleteSchedule(scheduleName(pageId, phone)))
-      );
+      await deleteSchedules(pageId, ALL_PHONE_NUMBERS);
       return;
     }
 
@@ -120,9 +125,7 @@ export async function handleTextReminder(body: NotionWebhookEvent): Promise<void
 
     const phoneNumbers = [...new Set(users.map((user) => PHONE_NUMBER_MAPPINGS[user]))];
     if (!phoneNumbers.length) {
-      await settleAll(
-        ALL_PHONE_NUMBERS.map((phone) => deleteSchedule(scheduleName(pageId, phone)))
-      );
+      await deleteSchedules(pageId, ALL_PHONE_NUMBERS);
       return;
     }
 
@@ -147,7 +150,7 @@ export async function handleTextReminder(body: NotionWebhookEvent): Promise<void
       .toISOString()
       .split('.')[0];
 
-    await settleAll(
+    await waitForAll(
       phoneNumbers.map((phoneNumber) => {
         const name = scheduleName(pageId, phoneNumber);
         const input = JSON.stringify({ phoneNumber, message: messageText });
@@ -155,13 +158,12 @@ export async function handleTextReminder(body: NotionWebhookEvent): Promise<void
       })
     );
 
-    await settleAll(
-      ALL_PHONE_NUMBERS.filter((phone) => !phoneNumbers.includes(phone)).map((phone) =>
-        deleteSchedule(scheduleName(pageId, phone))
-      )
+    await deleteSchedules(
+      pageId,
+      ALL_PHONE_NUMBERS.filter((phone) => !phoneNumbers.includes(phone))
     );
   } else if (body.type === 'page.deleted') {
-    await settleAll(ALL_PHONE_NUMBERS.map((phone) => deleteSchedule(scheduleName(pageId, phone))));
+    await deleteSchedules(pageId, ALL_PHONE_NUMBERS);
   }
 }
 
