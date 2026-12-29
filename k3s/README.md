@@ -136,15 +136,17 @@ Pulumi provisions dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/v
 resources. On `dev`, node `12` in the `control-plane` pool of `cluster` is
 `dev-cluster-control-plane-12` (hostname, Kubernetes node, Tailscale device) at `10.0.1.12`.
 
-- **Add a node:** add an unused number from 2 to 99 to a row's `nodes`. Control-plane nodes of
-  `cluster` take 10 to 19 (Prometheus scrapes etcd at `10.0.1.10-12`, MetalLB owns `.100-.200`).
+- **Add a node:** add a number from 2 to 99 to a row's `octetIds`. Each number must be unique in the
+  cluster and denotes one node, setting the last octet of its private IP so `[20, 21]` on
+  `10.0.0.0/16` gets `10.0.1.20` and `10.0.1.21`. Control-plane nodes of `cluster` take 10 to 19
+  (Prometheus scrapes etcd at `10.0.1.10-12`, MetalLB owns `.100-.200`).
 - **Start a cluster:** set its `initialize` to its only control-plane number and deploy, then remove
   `initialize` in the change that adds more servers. Every other node waits for a server to answer.
 - **Change hardware:** add a row to `machines` with a new `machine` (e.g.
   `ovh.vm({ flavor: 'b2-7' })`) and new numbers. Keep the row's `machine` unchanged while it has
   nodes.
 - **Add a pool:** add a key under `pools` with its `role`, `machines` (rows of
-  `{ machine, nodes }`), and optional `labels` and `taints`, which apply when a node first
+  `{ machine, octetIds }`), and optional `labels` and `taints`, which apply when a node first
   registers.
 - **Add a cluster:** add a key in `CLUSTERS` with `network: ovh.vrack({ cidr, vlan, region })`. A
   cluster's nodes share one region. Give each cluster its own VLAN and private `/16` outside the k3s

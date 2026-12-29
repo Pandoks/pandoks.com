@@ -16,7 +16,11 @@ export type Cluster<P extends Hardware> = {
       role: Role;
       labels?: Record<string, string>;
       taints?: `${string}:${'NoSchedule' | 'PreferNoSchedule' | 'NoExecute'}`[];
-      machines: { machine: P['machine']; nodes: number[] }[];
+      machines: {
+        machine: P['machine'];
+        /** One ID per node (2–99), unique per cluster. On 10.0.0.0/16, 20 maps to 10.0.1.20. */
+        octetIds: number[];
+      }[];
     }
   >;
 };
@@ -57,8 +61,8 @@ export function planCluster<P extends Hardware>({
   const numbers = new Set<number>();
 
   const nodes = Object.entries(cluster.pools).flatMap(([poolName, pool]) =>
-    pool.machines.flatMap(({ machine, nodes }) =>
-      nodes.map((number) => {
+    pool.machines.flatMap(({ machine, octetIds }) =>
+      octetIds.map((number) => {
         const nodeName = `${name}-${poolName}-${number}`;
         if (!Number.isInteger(number) || number < 2 || number > 99) {
           throw new Error(`${nodeName}'s number must be a whole number from 2 to 99`);
