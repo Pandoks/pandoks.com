@@ -260,7 +260,7 @@ patches in its etcd endpoints with a `HelmChartConfig` because they're environme
 
 ```
 k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, HelmChart
-k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig with k3d control plane IPs (172.30.0.4-6)
+k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig with the k3d control plane IP (172.30.0.3)
 k3s/overlays/shared/prom-etcd-config.yaml      → HelmChartConfig with Hetzner IPs (10.0.1.10+)
 k3s/base/core/monitoring.yaml                  → Grafana Service and ExternalSecret
 k3s/overlays/<stage>/<stage>-patch.yaml        → Tailscale access to <stage>-grafana (dev and prod)
