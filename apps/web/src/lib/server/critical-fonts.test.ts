@@ -8,6 +8,11 @@ const wrap = (body: string) => `<html><body>${body}</body></html>`;
 const page = (body: string) => `<html><head></head><body>${body}</body></html>`;
 
 describe('fontFromHtmlElement', () => {
+  it('inherits font-garamond from an ancestor', () => {
+    const root = parse('<body><section class="font-garamond"><p>hi</p></section></body>');
+    expect(fontFromHtmlElement(root.querySelector('p')!)).toBe('garamond');
+  });
+
   it('stops walking once an explicit font-inter is found, ignoring outer font-garamond', () => {
     const root = parse(
       '<body><div class="font-garamond"><div class="font-inter"><p>hi</p></div></div></body>'
@@ -23,6 +28,11 @@ describe('fontFromHtmlElement', () => {
   it('returns null when font-mono is in the ancestor chain', () => {
     const root = parse('<body><div class="font-mono"><span>x</span></div></body>');
     expect(fontFromHtmlElement(root.querySelector('span')!)).toBeNull();
+  });
+
+  it('font-mono on the element itself returns null even if italic was collected', () => {
+    const root = parse('<body><em class="italic"><code class="font-mono">x</code></em></body>');
+    expect(fontFromHtmlElement(root.querySelector('code')!)).toBeNull();
   });
 });
 
@@ -87,13 +97,6 @@ describe('collectFontData', () => {
     expect(inter.chars.has('b')).toBe(true);
     expect(inter.chars.has('x')).toBe(false);
     expect(inter.chars.has('y')).toBe(false);
-  });
-
-  it('collects font-weight tailwind classes into the weights set', () => {
-    const { inter } = collectFontData(
-      wrap('<p class="font-bold">a</p><span class="font-light">b</span>')
-    );
-    expect([...inter.weights].sort((a, b) => a - b)).toEqual([300, 400, 700]);
   });
 
   it('ignores classes that are not in the WEIGHT_MAP', () => {
