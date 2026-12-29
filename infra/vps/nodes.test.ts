@@ -417,7 +417,7 @@ void test('every resource of a node is protected', async () => {
 
 for (const [number, name] of [
   [21, 'cluster-worker-21'],
-  [11, 'cluster-control-plane-11']
+  [10, 'cluster-control-plane-10']
 ] as const) {
   void test(`retiring ${name} only unprotects it and binds its retirement hooks`, async () => {
     const nodes = { servers: [10, 11], workers: [{ machine: SMALL, octetIds: [20, 21] }] };
@@ -1346,6 +1346,7 @@ void test('Hetzner VMs share one Tailscale firewall per cluster across locations
     neighbors: {
       other: {
         network: 'tailnet',
+        retiring: [10],
         pools: {
           server: { role: 'control-plane', machines: [{ machine, octetIds: [10] }] },
           worker: {
@@ -1365,6 +1366,8 @@ void test('Hetzner VMs share one Tailscale firewall per cluster across locations
   const firewalls = [...resources].filter(([, { type }]) => type === FIREWALL);
   assert.deepEqual(firewalls.map(([name]) => name).sort(), ['fleet-firewall', 'other-firewall']);
   for (const [, firewall] of firewalls) {
+    assert.equal(firewall.protect, true);
+    assert.equal(firewall.retainOnDelete, true);
     assert.deepEqual(firewall.inputs.rules, [
       { direction: 'in', protocol: 'udp', port: '41641', sourceIps: ['0.0.0.0/0', '::/0'] }
     ]);
@@ -1560,9 +1563,9 @@ void test('VMs and bare metal join one tailnet cluster across providers', async 
   }
 });
 
-for (const [retiring, machine] of [
-  [10, 'fleet-server-10'],
-  [11, 'fleet-server-11'],
+for (const [retiring, machine, ...released] of [
+  [10, 'fleet-server-10', 'fleet-firewall'],
+  [11, 'fleet-server-11', 'fleet-us-west-or-1-security-group'],
   [12, 'fleet-server-12'],
   [20, 'fleet-database-20'],
   [21, 'fleet-database-21'],
@@ -1571,7 +1574,7 @@ for (const [retiring, machine] of [
   [31, 'fleet-worker-31'],
   [32, 'fleet-worker-32']
 ] as const) {
-  void test(`retiring ${machine} releases only its protections and binds its hooks`, async () => {
+  void test(`retiring ${machine} releases its resources and any firewall it alone uses`, async () => {
     const resources = await deployFleet({ retiring: [retiring] });
     const hetzner = resources.get('fleet-server-10')!.inputs;
     assert.equal(hetzner.deleteProtection, retiring !== 10);
@@ -1582,7 +1585,8 @@ for (const [retiring, machine] of [
         name.startsWith(machine) ||
         name === `fleet-${retiring}` ||
         (retiring === 20 && name === 'ovh:ns1.example.com');
-      const protectedResource = !NON_MACHINE_TYPES.includes(resource.type) && !retired;
+      const protectedResource =
+        resource.type !== STASH && !retired && !released.some((filter) => name === filter);
       assert.equal(resource.retainOnDelete, protectedResource, name);
       assert.equal(resource.protect, protectedResource, name);
       assert.deepEqual(resource.beforeCreate, retired ? ['refuse-create'] : [], name);

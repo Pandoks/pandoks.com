@@ -274,6 +274,8 @@ in production). Complete the retirement deploy before reusing an old number or d
    original pool, role, network, and `machine` unchanged. The machine, Tailscale key, and any vRack
    attachment lose `protect` and `retainOnDelete`, and `beforeCreate` blocks creating or replacing
    retiring resources (including a missing install) while the machine gains its `beforeDelete` hook.
+   A shared firewall or security group loses `protect` and `retainOnDelete` only when all VMs using
+   it are retiring.
 2. Remove the number from `octetIds` and `retiring`, then deploy (through `main` in production). The
    machine's `beforeDelete` hook checks the cluster API for K3s `local-path` PVs
    (`local.path.provisioner/selected-node`) and refuses retirement if any exist, even when the node

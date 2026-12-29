@@ -32,7 +32,7 @@ export function createMachine({ node, renderUserData, options }: MachineArgs<Het
           { direction: 'in', protocol: 'udp', port: '41641', sourceIps: ['0.0.0.0/0', '::/0'] }
         ]
       },
-      { protect: false, retainOnDelete: false }
+      { protect: options.protect, retainOnDelete: options.retainOnDelete }
     );
     firewalls.set(cluster, firewall);
   }

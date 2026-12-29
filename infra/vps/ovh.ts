@@ -224,7 +224,7 @@ export function createMachine({ node, network, renderUserData, options }: Machin
             ]
           : TAILSCALE_RULES
       },
-      { protect: false, retainOnDelete: false }
+      { protect: options.protect, retainOnDelete: options.retainOnDelete }
     );
     securityGroups.set(cluster, securityGroup);
   }

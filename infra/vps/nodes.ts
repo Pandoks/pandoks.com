@@ -124,7 +124,10 @@ export function createClusters<P extends Hardware>({
       createHmac('sha256', token).update('k3s-agent-token').digest('hex')
     );
 
-    for (const node of nodes) {
+    // NOTE: the first VM creates its shared firewall, so active VMs must precede retiring ones
+    for (const node of nodes.toSorted(
+      (left, right) => Number(left.retiring) - Number(right.retiring)
+    )) {
       const server = node.role === 'control-plane';
       const options = {
         protect: !node.retiring,
