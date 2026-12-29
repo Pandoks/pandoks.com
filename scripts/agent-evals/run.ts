@@ -251,7 +251,7 @@ function readRun(root: string, workspace: string, transcript: string): Run & { c
     .filter((line) => line.startsWith('{') && line.endsWith('}'))
     .map((line) => JSON.parse(line) as Message);
   const result = messages.findLast((message) => message.type === 'result');
-  if (!result?.result || result.is_error) throw new Error(result?.result ?? 'no result');
+  if (!result?.result || result.is_error) throw new Error(result?.result || 'no result');
 
   const calls = new Map<string, ToolCall>();
   for (const { message } of messages) {

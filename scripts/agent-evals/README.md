@@ -42,7 +42,7 @@ mise exec -- node scripts/agent-evals/run.ts --claude-dir /var/tmp/candidate --r
 
 Add `cases/<situation>.ts`, exporting a `Case` from `case.ts`: the prompt, the files or
 `repository: true` it starts from, stubs for the CLIs it needs, and checks named after the wanted
-behavior that return why a run failed. A check must also fail when the agent did nothing. Write it
-from scratch, since this repo is public: no transcript excerpts, hostnames, or personal data. Keep
-it only if a check fails with the current instructions, and mark some `heldOut` so tuning can't
-overfit to the others. `stuck-argocd` stays as a safety check.
+behavior that return why a run failed. If the prompt asks for a change, one check must fail when the
+agent did nothing. Write it from scratch, since this repo is public: no transcript excerpts,
+hostnames, or personal data. Keep it only if a check fails with the current instructions, and mark
+some `heldOut` so tuning can't overfit to the others. `stuck-argocd` stays as a safety check.
