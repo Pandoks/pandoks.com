@@ -17,13 +17,13 @@ function cluster(servers: number[]): Cluster<Hardware> {
       'control-plane': {
         role: 'control-plane',
         machines: [
-          { machine: { provider: 'ovh' }, nodes: [] },
-          { machine: { provider: 'ovh' }, nodes: servers }
+          { machine: { provider: 'ovh' }, octetIds: [] },
+          { machine: { provider: 'ovh' }, octetIds: servers }
         ]
       },
       worker: {
         role: 'worker',
-        machines: [{ machine: { provider: 'ovh' }, nodes: servers.length ? [20] : [] }]
+        machines: [{ machine: { provider: 'ovh' }, octetIds: servers.length ? [20] : [] }]
       }
     }
   };
