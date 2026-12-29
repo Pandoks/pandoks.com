@@ -1,4 +1,4 @@
-# WARNING: Pages joins Cache-Control from every matching rule, so adding one under /* stops all caching
+# WARNING: Pages joins every matching Cache-Control, so a /* one needs "! Cache-Control" per rule
 /_app/immutable/*
   Cache-Control: max-age=31536000,public,immutable
 
