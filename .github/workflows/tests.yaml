@@ -68,6 +68,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # NOTE: before setup-node-pnpm, since it puts /usr/local/bin and the runner's own Node first on the PATH
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
+        with:
+          install: binary
+          restore: false
+          save: false
+
       - uses: ./.github/actions/setup-node-pnpm
 
       - uses: ./.github/actions/setup-mise
@@ -85,12 +92,6 @@ jobs:
             .ccache
           key: android-compilation-${{ hashFiles('templates/mobile/package.json') }}
           restore-keys: android-compilation-
-
-      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
-        with:
-          install: binary
-          restore: false
-          save: false
 
       - name: Generate Android project
         run: pnpm --filter @pandoks.com/mobile exec expo prebuild --platform android --no-install
