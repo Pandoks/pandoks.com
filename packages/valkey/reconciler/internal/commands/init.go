@@ -58,7 +58,7 @@ func Init(env utils.Env) error {
 	cancel()
 
 	info, err := infoResponse.ToString()
-	if err == nil && strings.Contains(info, "cluster_state:ok") {
+	if err == nil && strings.Contains(info, "cluster_slots_ok:16384") {
 		fmt.Println("Cluster already initialized; skipping initialization.")
 		return nil
 	}
