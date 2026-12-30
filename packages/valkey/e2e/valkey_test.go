@@ -117,5 +117,12 @@ var _ = Describe("Valkey", Label("valkey"), func() {
 			Eventually(expectHealthyCluster).WithArguments(namespace, 3).Should(Succeed())
 			expectKeysReadable(Default, namespace, "valkey-vk-0")
 		})
+
+		It("keeps the other masters writable while a master without a replica is down", func() {
+			e2e.MustRun("", "kubectl", "-n", namespace, "scale", "statefulset", "valkey-vk", "--replicas=2")
+			Eventually(valkeyCli).WithArguments(namespace, "valkey-vk-0", "", "cluster", "info").
+				Should(MatchRegexp("cluster_slots_fail:[1-9]"))
+			Expect(valkeyCli(namespace, "valkey-vk-0", "", "set", "key:0", "0")).To(Equal("OK\n"))
+		})
 	})
 })

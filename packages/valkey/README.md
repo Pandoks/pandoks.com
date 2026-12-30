@@ -14,7 +14,7 @@ metadata:
   namespace: kube-system # the helm chart controller that k3s uses needs to be in the kube-system namespace
 spec:
   chart: oci://${ImageRegistry}/charts/valkey
-  version: 0.1.5
+  version: 0.1.7
   targetNamespace: &namespace <namespace>
   createNamespace: true
   failurePolicy: abort
@@ -158,6 +158,10 @@ configure the users that can access the cluster.
 ### valkey.conf
 
 [valkey.conf](./chart/files/valkey.conf) is used to configure the valkey cluster.
+
+With `cluster-require-full-coverage no`, `cluster_state` stays `ok` when a master without a replica
+dies and only its keys fail. `cluster_slots_ok` drops below 16384 once the other masters notice,
+after `cluster-node-timeout`.
 
 For more information about the configuration options, visit
 [valkey.io/topics/configuration](https://valkey.io/topics/valkey.conf/).
