@@ -205,7 +205,7 @@ metadata:
   namespace: kube-system
 spec:
   chart: oci://${ImageRegistry}/charts/postgres
-  version: 0.1.11
+  version: 0.1.10
   targetNamespace: &namespace myapp
   createNamespace: true
   failurePolicy: abort
@@ -663,10 +663,12 @@ pgdog:
 ### Client Disconnected Mid-Transaction
 
 `terminating connection due to idle-in-transaction timeout` means a `client` session sat idle inside
-an open transaction for 60 seconds. If it has to pause longer, raise the limit for that session:
+an open transaction for 60 seconds, which includes waiting between reads from a cursor. With
+node-postgres, a checked-out client without an `error` listener then makes the whole process exit.
+If a transaction has to pause longer, raise its limit inside it:
 
 ```sql
-SET idle_in_transaction_session_timeout = '10min';
+SET LOCAL idle_in_transaction_session_timeout = '10min';
 ```
 
 ## Local Development
