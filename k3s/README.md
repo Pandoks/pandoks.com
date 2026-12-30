@@ -137,14 +137,15 @@ Pulumi provisions dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/v
 resources, and `CLUSTERS` ships with `count: 0` everywhere. On `dev`, slot `2` in the
 `control-plane` pool of `cluster` is `dev-cluster-control-plane-2` (hostname, Kubernetes node,
 Tailscale device) at `10.0.1.2`. Shared etcd scrape targets assume the first three control-plane
-slots (`10.0.1.2-4`) at the default `10.0.0.0/16` CIDR.
+slots (`10.0.1.2-4`) at the default `10.0.0.0/16` CIDR, so create the first three control-plane
+servers before adding any worker.
 
-Count all machines with the `control-plane` role across pools. For
-[high availability](https://docs.k3s.io/datastore/ha-embedded), start with 3 on separate hosts on
-the same low-latency private network. Two must be available for writes, so one can fail. Four still
-tolerate only one failure, so use 5 to keep a majority if a second server fails during maintenance.
-Electing a new leader can briefly pause writes. For dev, a single server is enough if downtime is
-acceptable.
+Count `control-plane` machines across all pools and rows. One server is enough for dev if downtime
+is acceptable. For [high availability](https://docs.k3s.io/datastore/ha-embedded), start with 3
+servers in one location on a low-latency private network. Writes need a majority, so 2 servers
+tolerate no failures and 3 or 4 tolerate 1. Use 5 if you need to survive a second failure during
+maintenance. A leader election can briefly pause writes. Choose separate hosts where possible.
+`CLUSTERS` sets no placement groups or anti-affinity, so VMs may share a physical host.
 
 K3s servers can also run applications by default. With 3 machines, use all 3 as servers if the apps
 fit on 2 after reserving
@@ -153,7 +154,7 @@ workers for capacity and leave room for a node failure. For example, 10 machines
 servers and 7 workers, and 30 as 3 servers and 27 workers.
 
 - **Add or start nodes** — set `{ machine, count }` rows under `pools` (`count: 0` disables a row).
-  Pulumi reads existing slots from the encrypted stack export (`pulumi stack export`) and assigns
+  Pulumi reads existing slots from `pulumi stack export` (secret values stay encrypted) and assigns
   the lowest confirmed-free slot from 2 to 99 (98-slot capacity), setting the last octet of the
   vRack private IP while MetalLB owns `.100-.200`. Stored node identities stay tied to their slot
   independent of row order, and duplicate machine rows in a pool are rejected. On a brand-new
@@ -175,11 +176,16 @@ servers and 7 workers, and 30 as 3 servers and 27 workers.
   `Pulumi.yaml`. Add `tag:<provider>` to `tagOwners` and the SSH rule in `infra/tailscale.ts` for
   the node keys.
 
-Pulumi protects every active node and rejects count reductions, removals, reassignments, or in-place
-network changes (safe shrinking is not available yet). Before a stack's first node, attach its
-Public Cloud project to a vRack, set the project ID, and grant OVHcloud VM credentials
-`securityGroup` IAM permission. For production, only the owner sets `OvhCloudProjectId` on the
-`production` stack before merging a node change to `main`.
+Pulumi protects active nodes and rejects count reductions, removals, reassignments, and network
+changes. A failed create can reserve a slot that cannot yet be removed. Fix the cause and retry with
+unchanged counts. Use `pulumi up --refresh --run-program --stack dev` in dev or a fresh
+`deploy-infra.yaml` run on the current `main` in production. If only the key is in state, the retry
+can replace an invalid 30-minute Tailscale key. The machine stays protected. The next update that
+sees the machine in state protects the key again. Without refresh, an expired key can be reused.
+
+Before a stack's first node, attach its Public Cloud project to a vRack, set the project ID, and
+grant OVHcloud VM credentials `securityGroup` IAM permission. For production, only the owner sets
+`OvhCloudProjectId` on the `production` stack before merging a node change to `main`.
 
 ```sh
 pulumi config set --stack dev OvhCloudProjectId <project-id>

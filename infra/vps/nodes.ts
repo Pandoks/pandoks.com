@@ -80,16 +80,19 @@ export function createClusters<P extends ProviderSpec>({
         options
       );
       const server = node.role === 'control-plane';
+      const keyName = `${node.name}-tailnet-key`;
+      const retryKey = inventory.resources.has(keyName) && !inventory.resources.has(node.name);
       const registrationTailnetAuthKey = new tailscale.TailnetKey(
-        `${node.name}-tailnet-key`,
+        keyName,
         {
           reusable: false,
+          recreateIfInvalid: retryKey ? 'always' : undefined,
           expiry: 30 * 60,
           preauthorized: true,
           tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
         },
         {
-          ...options,
+          protect: !retryKey,
           dependsOn: [dependsOn, assignment, bootstrap].filter((resource) => resource !== undefined)
         }
       );

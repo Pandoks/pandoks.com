@@ -55,12 +55,12 @@ export function planCluster<P extends Hardware>({
   stage,
   name,
   cluster,
-  previous = []
+  previous
 }: {
   stage: string;
   name: string;
   cluster: Cluster<P>;
-  previous?: PreviousNode<P['machine']>[];
+  previous: PreviousNode<P['machine']>[];
 }): Node<P['machine']>[] {
   if (name.includes('-')) {
     throw new Error(`Cluster ${name} must be one word, so a node's name starts with its cluster`);
