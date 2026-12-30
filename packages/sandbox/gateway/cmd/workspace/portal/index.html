@@ -121,6 +121,107 @@
                   <pre id="ssh-command" tabindex="0" aria-label="SSH command"></pre>
                 </li>
               </ol>
+              <details class="desktop">
+                <summary>Shared desktop (optional)</summary>
+                <p>
+                  See and control graphical apps in this workspace. You and your agents share one
+                  screen, mouse and keyboard.
+                </p>
+                <p class="hint">
+                  Use a current built-in image and a TigerVNC viewer with Unix socket support. Older
+                  and custom images may not include
+                  <code>workspace-display</code>. The separate Ardia browser doesn't appear here.
+                </p>
+                <ol class="steps">
+                  <li>
+                    <div class="step-title">
+                      <p>On your computer, start the desktop</p>
+                      <button type="button" class="button quiet" data-copy="desktop-start">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="desktop-start"
+                      tabindex="0"
+                      aria-label="Start desktop command"
+                    >ssh <span data-ssh-host></span> workspace-display start</pre>
+                  </li>
+                  <li>
+                    <div class="step-title">
+                      <p>Connect to it and keep this terminal open</p>
+                      <button type="button" class="button quiet" data-copy="desktop-forward">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="desktop-forward"
+                      tabindex="0"
+                      aria-label="Desktop connection command"
+                    >ssh -N -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -L "$HOME/.ssh/<span data-ssh-host></span>.vnc.sock:/tmp/display/vnc.sock" <span data-ssh-host></span></pre>
+                    <p class="hint">
+                      The desktop has no password. Keep this private socket and don't forward it to
+                      a TCP port.
+                    </p>
+                  </li>
+                  <li>
+                    <div class="step-title">
+                      <p>Watch from a second terminal (Linux)</p>
+                      <button type="button" class="button quiet" data-copy="desktop-view">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="desktop-view"
+                      tabindex="0"
+                      aria-label="Linux desktop viewer command"
+                    >vncviewer -ViewOnly -SendClipboard=0 -AcceptClipboard=0 "$HOME/.ssh/<span data-ssh-host></span>.vnc.sock"</pre>
+                    <div class="tool-title">
+                      <p>Or on macOS with TigerVNC in <code>/Applications</code></p>
+                      <button type="button" class="button quiet" data-copy="desktop-view-mac">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="desktop-view-mac"
+                      tabindex="0"
+                      aria-label="macOS desktop viewer command"
+                    >/Applications/TigerVNC.app/Contents/MacOS/vncviewer -ViewOnly -SendClipboard=0 -AcceptClipboard=0 "$HOME/.ssh/<span data-ssh-host></span>.vnc.sock"</pre>
+                    <p class="hint">
+                      To take control, pause the agent's input and reconnect without
+                      <code>-ViewOnly</code>. Keep both clipboard flags to prevent sharing in either
+                      direction.
+                    </p>
+                  </li>
+                  <li>
+                    <div class="step-title">
+                      <p>Stop the desktop when you finish</p>
+                      <button type="button" class="button quiet" data-copy="desktop-stop">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="desktop-stop"
+                      tabindex="0"
+                      aria-label="Stop desktop command"
+                    >ssh <span data-ssh-host></span> workspace-display stop</pre>
+                    <p class="hint">
+                      Closing the viewer leaves the desktop and its apps running. Stopping the
+                      desktop or suspending the workspace closes them, so save your work first.
+                    </p>
+                  </li>
+                </ol>
+                <p>
+                  In the workspace, agents should prefix each GUI command with
+                  <code>DISPLAY=:1</code>. For example,
+                  <code>DISPLAY=:1 xdotool mousemove 500 500</code> moves the pointer and
+                  <code>DISPLAY=:1 scrot -o /tmp/screen.png</code> updates the screenshot.
+                </p>
+              </details>
             </section>
 
             <section aria-labelledby="apps-heading">

@@ -86,6 +86,62 @@ credentials and send them to allowed hosts.
   to end existing sessions.
 - **`DELETE` the workspace itself to remove both volumes and its SSH host key** (`204`).
 
+### Shared desktop
+
+You and an agent can share display `:1` inside a workspace on the updated `coding`, `web`, `video`
+and `blender` images. Ardia's browser has its own display.
+
+Apps and agents share up to 2 GiB of memory. In an arm64 gVisor workspace, Blender alone used 1.72
+GB of resident memory after two edits to the default scene. Running other apps or agents alongside
+it can exhaust the workspace's memory.
+
+For example, create a `blender` workspace named `studio`. In its SSH shell, start the display and
+detach Blender so it keeps running when you disconnect.
+
+```sh
+workspace-display start
+export DISPLAY=:1
+setsid -f blender > /tmp/blender.log 2>&1 < /dev/null
+```
+
+Wait for Blender to draw the scene before taking a screenshot. An agent in the same workspace can
+inspect the screen and move the shared pointer.
+
+```sh
+DISPLAY=:1 scrot -o /tmp/screen.png
+DISPLAY=:1 xdotool mousemove 500 500
+```
+
+On your computer, keep this SSH tunnel open. VNC relies on SSH authentication and a private Unix
+socket (mode `0600`). **Never forward it to a TCP port.** VNC has no separate password.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes \
+  -L "$HOME/.ssh/workspace-studio.vnc.sock:/tmp/display/vnc.sock" workspace-studio
+```
+
+In another local terminal, watch with [TigerVNC](https://tigervnc.org/doc/vncviewer.html). On Linux,
+use a viewer with Unix socket support.
+
+```sh
+vncviewer -ViewOnly -SendClipboard=0 -AcceptClipboard=0 "$HOME/.ssh/workspace-studio.vnc.sock"
+```
+
+On macOS, if you installed TigerVNC in `/Applications`, run this instead.
+
+```sh
+/Applications/TigerVNC.app/Contents/MacOS/vncviewer -ViewOnly -SendClipboard=0 -AcceptClipboard=0 \
+  "$HOME/.ssh/workspace-studio.vnc.sock"
+```
+
+To take control, pause the agent's input and reconnect without `-ViewOnly`. Keep both clipboard
+flags to prevent sharing in either direction. Everyone on the display shares one keyboard and
+pointer.
+
+Close the viewer and tunnel to leave the desktop running. Save your work before running
+`workspace-display stop` in the workspace, suspending it or replacing the pod. All three close the
+GUI apps.
+
 ### Workspace tools
 
 A profile selects the software available inside the workspace. Tools run in separate pods, so even a

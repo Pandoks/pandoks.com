@@ -117,7 +117,12 @@ FROM sandbox AS workspace-coding
 
 USER root
 
-RUN apt-get update && apt-get install -y --no-install-recommends openssh-server \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        openbox \
+        openssh-server \
+        scrot \
+        tigervnc-standalone-server \
+        xdotool \
     && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
     && corepack enable npm
 
@@ -127,6 +132,8 @@ COPY --from=t3 /tmp/t3 /opt/t3
 RUN ln -s /opt/t3/t3 /usr/local/bin/t3 \
     && ln -s /opt/agent-clis/node_modules/codex/vendor/*/bin/codex /usr/local/bin/codex \
     && ln -s /opt/agent-clis/node_modules/opencode/bin/opencode /usr/local/bin/opencode
+
+COPY --chmod=755 ./packages/sandbox/workspace-display.sh /usr/local/bin/workspace-display
 
 USER 1000:1000
 
@@ -257,8 +264,12 @@ FROM blender AS workspace-blender
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         jq \
+        openbox \
         openssh-server \
         ripgrep \
+        scrot \
+        tigervnc-standalone-server \
+        xdotool \
     && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
 
 COPY --from=workspace-coding /etc/gitconfig /etc/gitconfig

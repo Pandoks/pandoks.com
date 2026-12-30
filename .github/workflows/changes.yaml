@@ -214,15 +214,16 @@ jobs:
             sandbox-firefox:
               - 'packages/sandbox/Dockerfile'
               - 'packages/sandbox/worker.sh'
-            workspace-coding:
+            workspace-coding: &workspace-image
               - *sandbox-image
+              - 'packages/sandbox/workspace-display.sh'
             workspace-blender:
-              - *sandbox-image
+              - *workspace-image
             workspace-video:
-              - *sandbox-image
+              - *workspace-image
               - 'packages/sandbox/worker.sh'
             workspace-web:
-              - *sandbox-image
+              - *workspace-image
             workspace-access:
               - 'packages/sandbox/gateway/**'
             workspace-ardia:

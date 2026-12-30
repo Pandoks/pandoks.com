@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"image/png"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -459,6 +462,94 @@ spec:
 
 		expectSessionAlive()
 		Expect(readPodUID(alice.ID)).To(Equal(podUID))
+	})
+
+	It("shares one on-demand desktop between the agent and an SSH viewer", func() {
+		const vncSocket = "/tmp/display/vnc.sock"
+		expectOnlySSHListening := func() {
+			GinkgoHelper()
+			Expect(mustSSH(aliceConfig, alice.SSH.Host,
+				`awk '$4 == "0A" { sub(/.*:/, "", $2); if (!seen[$2]++) print $2 }' /proc/net/tcp /proc/net/tcp6`)).To(Equal(fmt.Sprintf("%04X", 2222)))
+		}
+		readPointer := func() (string, error) {
+			return runSSH(aliceConfig, alice.SSH.Host, "DISPLAY=:1 xdotool getmouselocation")
+		}
+		checkNoDisplay := func() error {
+			_, err := runSSH(aliceConfig, alice.SSH.Host, "! DISPLAY=:1 xdotool getmouselocation")
+			return err
+		}
+
+		attachViewer := func() (net.Conn, func()) {
+			GinkgoHelper()
+			localSocket := filepath.Join(GinkgoT().TempDir(), "vnc.sock")
+			tunnel := exec.Command("ssh", "-F", aliceConfig+".forwarded", "-N", "-o", "ExitOnForwardFailure=yes",
+				"-L", localSocket+":"+vncSocket, alice.SSH.Host)
+			tunnel.Stderr = GinkgoWriter
+			Expect(tunnel.Start()).To(Succeed())
+			detach := func() {
+				_ = tunnel.Process.Kill()
+				_ = tunnel.Wait()
+			}
+			DeferCleanup(detach)
+
+			var viewer net.Conn
+			Eventually(func() (err error) {
+				viewer, err = net.Dial("unix", localSocket)
+				return err
+			}).Should(Succeed())
+			DeferCleanup(viewer.Close)
+			Expect(viewer.SetDeadline(time.Now().Add(time.Minute))).To(Succeed())
+
+			for _, step := range []struct{ receive, send string }{
+				{"RFB 003.008\n", "RFB 003.008\n"},
+				{"\x01\x01", "\x01"},         // Only security type None is offered.
+				{"\x00\x00\x00\x00", "\x01"}, // Accepted; ask for a shared session.
+				{"\x05\x00\x03\x20", ""},     // 1280x800.
+			} {
+				received := make([]byte, len(step.receive))
+				_, err := io.ReadFull(viewer, received)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(string(received)).To(Equal(step.receive))
+				_, err = io.WriteString(viewer, step.send)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			return viewer, detach
+		}
+		movePointer := func(viewer net.Conn, x, y uint16) {
+			GinkgoHelper()
+			_, err := viewer.Write([]byte{5, 0, byte(x >> 8), byte(x), byte(y >> 8), byte(y)})
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(readPointer).Should(HavePrefix(fmt.Sprintf("x:%d y:%d ", x, y)))
+		}
+
+		expectOnlySSHListening()
+		Expect(checkNoDisplay()).To(Succeed())
+		mustSSH(aliceConfig, alice.SSH.Host, "test ! -e "+vncSocket)
+
+		stalePID := mustSSH(aliceConfig, alice.SSH.Host,
+			"install -d -m 700 /tmp/display && { tail -f /dev/null "+vncSocket+" >/dev/null 2>&1 & echo $! | tee /tmp/display/xvnc.pid; }")
+		mustSSH(aliceConfig, alice.SSH.Host, "workspace-display stop && workspace-display start && kill "+stalePID)
+		Expect(mustSSH(aliceConfig, alice.SSH.Host, "stat -c '%a %F' "+vncSocket)).To(Equal("600 socket"))
+		expectOnlySSHListening()
+		viewer, detach := attachViewer()
+		movePointer(viewer, 200, 100)
+		detach()
+
+		mustSSH(aliceConfig, alice.SSH.Host, "DISPLAY=:1 xdotool mousemove 300 400 && workspace-display start")
+		screenshot, err := runSSH(aliceConfig, alice.SSH.Host, "DISPLAY=:1 scrot /tmp/desktop.png && cat /tmp/desktop.png")
+		Expect(err).NotTo(HaveOccurred())
+		screen, err := png.DecodeConfig(strings.NewReader(screenshot))
+		Expect(err).NotTo(HaveOccurred())
+		Expect([]int{screen.Width, screen.Height}).To(Equal([]int{1280, 800}))
+
+		viewer, _ = attachViewer()
+		Expect(readPointer()).To(HavePrefix("x:300 y:400 "))
+		movePointer(viewer, 640, 500)
+
+		mustSSH(aliceConfig, alice.SSH.Host, "workspace-display stop")
+		Eventually(checkNoDisplay).Should(Succeed())
+		_, err = io.Copy(io.Discard, viewer)
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	It("replaces a key in the running pod without changing its host key", func() {

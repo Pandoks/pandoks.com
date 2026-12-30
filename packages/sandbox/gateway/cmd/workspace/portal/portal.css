@@ -420,6 +420,25 @@ pre {
   line-height: 1.6;
 }
 
+.desktop {
+  border-block: 1px solid var(--border);
+}
+
+.desktop summary {
+  padding: 0.75rem 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.desktop > :not(summary) {
+  margin-bottom: 1rem;
+}
+
+.desktop pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .apps {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
