@@ -279,7 +279,7 @@ that can't happen, or for compatibility code for old data or deploy order during
     the `branch-cleanup.yaml` and `maintenance.yaml` matrices, or a new first-party image missing
     from the `security-audit.yaml` scan;
   - a new tested package missing its filter in `changes.yaml` and its job in `tests.yaml`, a new CI
-    job missing from its `*-pass` aggregate's `needs` (scheduled-only jobs excepted), or a new
-    aggregate missing from `requiredStatusChecks` in `infra/github.ts`;
+    job missing from its `*-pass` aggregate's `needs` or step condition (scheduled-only jobs
+    excepted), or a new aggregate missing from `requiredStatusChecks` in `infra/github.ts`;
   - a new Pulumi or Pages build input missing from the `deploy-infra.yaml` filters or `pathIncludes`
     in `infra/website.ts`.
