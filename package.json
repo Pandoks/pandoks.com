@@ -21,7 +21,8 @@
     "test": "./scripts/test/main.sh",
     "test:infra": "node --test \"infra/**/*.test.ts\"",
     "check:infra": "tsc -p .",
-    "check": "pnpm -r --if-present check && pnpm check:infra"
+    "check:packages": "pnpm -r --no-sort --no-bail --if-present check",
+    "check": "pnpm run --no-bail \"/^check:/\""
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261104.1",
