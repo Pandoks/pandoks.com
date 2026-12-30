@@ -30,9 +30,11 @@ export const textFunction = createFunction({
 const scheduleInvokeTextRole = new aws.iam.Role('ScheduleInvokeTextRole', {
   assumeRolePolicy: aws.iam.assumeRolePolicyForPrincipal({ Service: 'scheduler.amazonaws.com' })
 });
-const scheduleTextGroup = new aws.scheduler.ScheduleGroup('ScheduleTextGroup', {
-  name: isProduction ? 'text-scheduler' : `text-scheduler-${STAGE_NAME}`
-});
+const scheduleTextGroup = new aws.scheduler.ScheduleGroup(
+  'ScheduleTextGroup',
+  { name: isProduction ? 'text-scheduler' : `text-scheduler-${STAGE_NAME}` },
+  { protect: isProduction, retainOnDelete: isProduction }
+);
 new aws.iam.RolePolicy('ScheduleInvokeTextPolicy', {
   role: scheduleInvokeTextRole.id,
   policy: aws.iam.getPolicyDocumentOutput({
