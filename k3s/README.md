@@ -246,14 +246,18 @@ production Pulumi deploys before the External Secrets key sync and Argo refresh.
    existing nodes and replacements. Surviving control-plane nodes must carry both
    `node-role.kubernetes.io/control-plane=true` and `node-role.kubernetes.io/etcd=true`. The hook
    waits up to 15 minutes in parallel for unready survivors, even when the retiring node is
-   `NotReady` or absent. If the retiring node is `Ready`, it drains the node with up to a 15-minute
-   wait for PodDisruptionBudgets and rechecks planned survivors after drain. It then deletes the
-   Kubernetes `Node`, tolerating a missing `Node` and removing its etcd member when present, and
-   removes the Tailscale device. Only then does Pulumi run provider deletion, removing a VM and its
-   local disk or treating a bare metal install delete as a no-op before detaching its vRack
-   interface. Because the dedicated server stays installed and billed with cluster secrets on disk,
-   wipe or reinstall it after the deploy succeeds, and terminate it in the OVHcloud console if you
-   want to stop billing.
+   `NotReady` or absent. Next, it checks K3s `local-path` PVs
+   (`local.path.provisioner/selected-node`) and blocks retirement if any remain, even on a
+   `NotReady` or absent node. On a `Ready` retiring node only, it cordons
+   (`spec.unschedulable=true`), rechecks `local-path` PVs, drains with up to a 15-minute wait for
+   PodDisruptionBudgets, rechecks `local-path` PVs, and rechecks planned survivors after drain. The
+   post-cordon and post-drain PV checks narrow the scheduling window without eliminating every
+   concurrent-provisioning race. The hook then deletes the Kubernetes `Node`, tolerating a missing
+   `Node` and removing its etcd member when present, and removes the Tailscale device. Only then
+   does Pulumi run provider deletion, removing a VM and its local disk or treating a bare metal
+   install delete as a no-op before detaching its vRack interface. Because the dedicated server
+   stays installed and billed with cluster secrets on disk, wipe or reinstall it after the deploy
+   succeeds, and terminate it in the OVHcloud console if you want to stop billing.
 
 The second pass needs `kubectl` and a tailnet identity permitted to drain nodes, meaning a cluster
 admin for `pnpm cluster scale dev` or the production `main` deploy job. In production,
@@ -261,10 +265,10 @@ admin for `pnpm cluster scale dev` or the production `main` deploy job. In produ
 retirement hooks (with the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`) and the
 post-deploy External Secrets key sync share that session.
 
-- **Pre-deletion failure** — an unreachable API, unready planned survivor, or failed drain stops
-  before `Node` and provider deletion with state records intact. A failed drain can still leave the
-  node cordoned. Resolve the cause and re-run with unchanged counts to finish removal without
-  reusing slot numbers or names.
+- **Pre-deletion failure** — a refused PV check, unready planned survivor, failed cordon patch,
+  failed drain, or unreachable API stops before `Node` and provider deletion with state records
+  intact. A post-cordon failure can still leave the node cordoned. Resolve the cause and re-run with
+  unchanged counts to finish removal without reusing slot numbers or names.
 - **A release cannot be canceled** — once pass 1 records a node's `Release` receipt, retirement is
   irreversible. The next full `pulumi up` of that stack from any entry point, including a plain
   `pulumi up --stack dev`, `pnpm cluster scale dev`, or a `main` deploy in production, drains and
@@ -287,6 +291,21 @@ post-deploy External Secrets key sync share that session.
 - **Provider deletion refused after `beforeDelete`** — the Kubernetes `Node` and Tailscale access
   are already gone while Pulumi still tracks the machine, key, and any vRack attachment. Resolve the
   refusal and re-run unchanged.
+- **Local-path storage** — K3s `local-path` PVs stay on node-local disk with no automatic transfer
+  when pods reschedule. Before moving a `local-path` StatefulSet off a healthy node, verify a backup
+  first, check remaining capacity and healthy replicas or failover, and never delete a sole copy
+  without a verified backup or replacement. Cordon the retiring node before deleting anything and
+  confirm `spec.unschedulable=true`. Move one replica at a time by requesting deletion of the
+  obsolete PVC with `--wait=false` and then deleting its Pod, waiting for the old PV to disappear,
+  and restoring or reseeding and verifying data on the other node before moving the next replica.
+  Confirm no `local-path` PVs (including `Released` PVs) still reference the node before retiring
+  it. On a dead node (worker or control-plane), confirm the host is powered off or fenced and verify
+  backups and healthy replacement data before forced cleanup. The Kubernetes
+  [non-graceful node shutdown](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#non-graceful-node-shutdown)
+  `out-of-service` taint force-deletes stuck Pods, while PVCs must be deleted separately. After PVC
+  deletion, `Released` `local-path` PVs remain because the helper cannot clean an offline node, so
+  delete those obsolete PV objects only after verified recovery. Before lowering any `count`, check
+  **A dead node** for that pool and machine row so you do not keep a dead slot.
 - **Control-plane nodes** — add replacement servers first and confirm they are `Ready` with etcd
   before lowering the old row's count so etcd keeps quorum.
 - **A dead node** — a planned survivor that is offline blocks retirement. With provisioned slots
@@ -294,17 +313,26 @@ post-deploy External Secrets key sync share that session.
   lowering the count to `1` keeps it. Recover it or replace the whole row. If etcd has lost quorum,
   restore quorum first. Add a distinct machine row or a new pool for the same VM type. Use different
   hardware for each dedicated server. Verify new nodes are `Ready` and new servers are voting etcd
-  members. Once the replacements can carry the workload, set the old row's `count` to `0`. This
-  retires every old slot, including healthy ones. Offline nodes selected for removal skip drain.
-  Retire bare metal before the server expires or is terminated. On `ovh.vrack`, every deploy looks
-  up the dedicated server whenever a vRack attachment is registered, even for a retiring node
-  (including the `count: 0` pass that would clear `protect`), so a missing server can block deploy.
+  members. Move or recover local data and clear the old row’s `local-path` PVs first. Once the
+  replacements can carry the workload, set the old row's `count` to `0`. This retires every old
+  slot, including healthy ones. Offline nodes selected for removal skip drain. Retire bare metal
+  before the server expires or is terminated. On `ovh.vrack`, every deploy looks up the dedicated
+  server whenever a vRack attachment is registered, even for a retiring node (including the
+  `count: 0` pass that would clear `protect`), so a missing server can block deploy.
 - **A whole cluster or stage** — set every row's `count` to `0` or remove the cluster definition
   from `CLUSTERS`, then run `pnpm cluster scale dev` or merge to `main` in production. Never run
   `pulumi destroy` for this, because it still sees configured servers and the last server cannot
-  leave its own etcd cluster. Total teardown skips cluster API access, survivor checks, drain, and
-  Kubernetes `Node` deletion. It deletes `<stage>-<cluster>`, and when no cluster in the stage has a
-  server it also deletes devices tagged both `tag:k8s` and `tag:<stage>`.
+  leave its own etcd cluster. With no servers left in a cluster, hooks delete `<stage>-<cluster>`,
+  and when no cluster in the stage has a server they also delete devices tagged both `tag:k8s` and
+  `tag:<stage>` such as Grafana and ArgoCD.
+
+  > [!WARNING]
+  > Total teardown requires setting every row's `count` (including worker rows) to `0` or removing
+  > the cluster definition from `CLUSTERS`, because keeping workers with no control-plane servers is
+  > rejected. Total teardown skips cluster API access, survivor checks, `local-path` PV checks,
+  > cordon, drain, and Kubernetes `Node` deletion, so back up and evacuate any `local-path` data
+  > first.
+
 - **After quorum loss** — the API is down so drain cannot run. Stop `k3s` and `k3s-agent` on all
   surviving nodes first. On one surviving server, export both `K3S_TOKEN` and `K3S_AGENT_TOKEN` from
   `k3s.service.env` for the reset, even without a snapshot. Run `k3s server --cluster-reset` once

@@ -58,6 +58,14 @@ async function removeNodeFromCluster({
     const expected = role === 'control-plane' ? 'control-plane node with etcd' : 'worker';
     throw new Error(`Cannot retire ${node} until ${hostname} is a Ready ${expected}`);
   };
+  const refuseLocalPathVolumes = async () => {
+    const { stdout: volumes } = await kubectl(
+      'get',
+      'persistentvolumes',
+      `--output=jsonpath={.items[?(@.metadata.annotations.local\\.path\\.provisioner/selected-node=="${node}")].metadata.name}`
+    );
+    if (volumes) throw new Error(`${node} still holds local-path volumes: ${volumes}`);
+  };
 
   let nodes = await readNodes();
   if (nodes.pending.length) {
@@ -84,8 +92,12 @@ async function removeNodeFromCluster({
     nodes = await readNodes();
   }
   requireReady(nodes.pending);
+  await refuseLocalPathVolumes();
   if (nodes.drain) {
+    await kubectl('patch', 'node', node, '--type=merge', '--patch={"spec":{"unschedulable":true}}');
+    await refuseLocalPathVolumes();
     await kubectl('drain', node, '--ignore-daemonsets', '--delete-emptydir-data', '--timeout=15m');
+    await refuseLocalPathVolumes();
     requireReady((await readNodes()).pending);
   }
 
