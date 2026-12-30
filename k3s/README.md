@@ -138,6 +138,19 @@ resources, and `CLUSTERS` ships with `count: 0` everywhere. On `dev`, slot `2` i
 `control-plane` pool of `cluster` is `dev-cluster-control-plane-2` (hostname, Kubernetes node,
 Tailscale device) at `10.0.1.2`.
 
+Count all machines with the `control-plane` role across pools. For
+[high availability](https://docs.k3s.io/datastore/ha-embedded), start with 3 on separate hosts on
+the same low-latency private network. Two must be available for writes, so one can fail. Four still
+tolerate only one failure, so use 5 to keep a majority if a second server fails during maintenance.
+Electing a new leader can briefly pause writes. For dev, a single server is enough if downtime is
+acceptable.
+
+K3s servers can also run applications by default. With 3 machines, use all 3 as servers if the apps
+fit on 2 after reserving
+[CPU and memory for K3s](https://docs.k3s.io/installation/requirements#server-sizing-guide). Add
+workers for capacity and leave room for a node failure. For example, 10 machines could run as 3
+servers and 7 workers, and 30 as 3 servers and 27 workers.
+
 - **Add, scale, or start nodes** — set `{ machine, count }` rows under `pools`, using `count: 0` to
   disable a row. Pulumi reads existing slots and `Release` receipts from `pulumi stack export`.
   Growing or replacing picks the lowest free slot numbers from 2 to 99, giving each cluster a
@@ -437,7 +450,8 @@ k3s/base/monitoring/                           → HAProxy Grafana dashboards
 
 k3s embedded etcd requires `--etcd-expose-metrics` to expose metrics on port 2381:
 
-- **k3d**: Set via `--k3s-arg "--etcd-expose-metrics@server:*"` in `scripts/cluster/k3d.sh`
+- **k3d**: Set via `--k3s-arg "--etcd-expose-metrics@server:*"` in `scripts/cluster/k3d.sh`, with
+  `--cluster-init@server:0` so the single server runs etcd instead of SQLite
 - **Cloud-init**: Set in `infra/vps/cloud-config.yaml`
 
 Embedded etcd has no pods for kube-prometheus-stack's default `kubeEtcd` service to select, and node
@@ -447,9 +461,9 @@ adds a Prometheus `kube-etcd` scrape job that discovers nodes labeled
 `node-role.kubernetes.io/etcd=true` and scrapes `InternalIP:2381`.
 
 Clusters bootstrapped before this change keep an old `HelmChartConfig` (`kube-prometheus-stack` in
-`kube-system`) because Argo CD and `pnpm cluster deploy` do not prune deleted resources. That
-unpruned object overrides the bootstrap chart with stale static endpoints, so the owner must delete
-it once (in production, as an owner-approved manual cleanup with exact command, target, and effect).
+`kube-system`) because Argo CD and `pnpm cluster deploy` do not prune deleted resources. The old
+override can pin stale static endpoints or duplicate the shared settings. Remove it once (in
+production, as an owner-approved manual cleanup with exact command, target, and effect).
 
 ### Grafana Datasource Provisioning
 
