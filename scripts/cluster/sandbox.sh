@@ -218,7 +218,7 @@ cmd_sandbox_exec() {
   fi
 
   exec kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" \
-    exec "${cmd_sandbox_exec_flags}" "${cmd_sandbox_exec_pod}" -- "$@"
+    exec "${cmd_sandbox_exec_flags}" -c sandbox "${cmd_sandbox_exec_pod}" -- "$@"
 }
 
 cmd_sandbox_run() {
@@ -335,19 +335,25 @@ cmd_sandbox_status() {
 
   printf '%s\n%s\n' "${cmd_sandbox_status_claim}" "${cmd_sandbox_status_pod}" | jq -s '
     .[0] as $claim | .[1] as $pod |
-    $pod.status.containerStatuses[0].state as $state |
+    ([$pod.status.containerStatuses[]? | select(.name == "sandbox")][0].state) as $state |
     (
       ($pod.status | select((.reason // "") != ""))
       // $state.terminated
-      // $state.waiting
+      // ($state.waiting | values | [$pod.status.initContainerStatuses[]?.state.waiting | values][0] // .)
       // ($pod.status.conditions[]? | select(.type == "PodScheduled" and .status == "False"))
       // ($claim.status.conditions[]? | select(.type == "Ready" and .status != "True"))
       // {}
     ) as $diag |
+    ($pod.status.phase // "Pending") as $phase |
     {
       name: $claim.metadata.name,
       pod: $claim.status.sandbox.name,
-      phase: ($pod.status.phase // "Pending"),
+      phase: (
+        # NOTE: a run pod stays Running until its sidecar stops, but its main container never restarts.
+        if $phase == "Running" and $pod.spec.restartPolicy == "Never" and $state.terminated then
+          if $state.terminated.exitCode == 0 then "Succeeded" else "Failed" end
+        else $phase end
+      ),
       exitCode: $state.terminated.exitCode,
       reason: $diag.reason,
       message: $diag.message,

@@ -12,19 +12,21 @@ import (
 )
 
 var (
-	sandboxImage, gatewayImage, blenderImage, firefoxImage                              string
+	sandboxImage, gatewayImage, blenderImage, ardiaImage                                string
 	workspaceCodingImage, workspaceBlenderImage, workspaceVideoImage, workspaceWebImage string
+	workspaceArdiaImage                                                                 string
 )
 
 func init() {
 	flag.StringVar(&sandboxImage, "sandbox-image", "ghcr.io/pandoks/sandbox:latest", "Sandbox image to test")
 	flag.StringVar(&gatewayImage, "sandbox-gateway-image", "ghcr.io/pandoks/sandbox-gateway:latest", "Sandbox gateway image to test")
 	flag.StringVar(&blenderImage, "sandbox-blender-image", "ghcr.io/pandoks/sandbox-blender:latest", "Sandbox blender image to test")
-	flag.StringVar(&firefoxImage, "sandbox-firefox-image", "ghcr.io/pandoks/sandbox-firefox:latest", "Sandbox firefox image to test")
+	flag.StringVar(&ardiaImage, "sandbox-ardia-image", "ghcr.io/pandoks/sandbox-ardia:latest", "Sandbox ardia script image to test")
 	flag.StringVar(&workspaceCodingImage, "workspace-coding-image", "ghcr.io/pandoks/workspace-coding:latest", "Coding workspace image to test")
 	flag.StringVar(&workspaceBlenderImage, "workspace-blender-image", "ghcr.io/pandoks/workspace-blender:latest", "Blender workspace image to test")
 	flag.StringVar(&workspaceVideoImage, "workspace-video-image", "ghcr.io/pandoks/workspace-video:latest", "Video workspace image to test")
 	flag.StringVar(&workspaceWebImage, "workspace-web-image", "ghcr.io/pandoks/workspace-web:latest", "Web workspace image to test")
+	flag.StringVar(&workspaceArdiaImage, "workspace-ardia-image", "ghcr.io/pandoks/workspace-ardia:latest", "Ardia browser image to test")
 }
 
 func TestSandbox(t *testing.T) {
@@ -44,11 +46,12 @@ var _ = SynchronizedBeforeSuite(func() {
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox:${ImageTag}", sandboxImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-gateway:${ImageTag}", gatewayImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-blender:${ImageTag}", blenderImage)
-	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-firefox:${ImageTag}", firefoxImage)
+	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-ardia:${ImageTag}", ardiaImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/workspace-coding:${ImageTag}", workspaceCodingImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/workspace-blender:${ImageTag}", workspaceBlenderImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/workspace-video:${ImageTag}", workspaceVideoImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/workspace-web:${ImageTag}", workspaceWebImage)
+	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/workspace-ardia:${ImageTag}", workspaceArdiaImage)
 	renderedSandbox = strings.Replace(renderedSandbox, "replicas: 2", "replicas: 1", 1)
 
 	e2e.MustRun(renderedSandbox, "kubectl", "apply", "--server-side", "--force-conflicts", "-f", "-")

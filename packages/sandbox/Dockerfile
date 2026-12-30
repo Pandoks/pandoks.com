@@ -148,22 +148,18 @@ COPY --chmod=755 ./packages/sandbox/worker.sh /usr/local/bin/sandbox-worker
 
 USER 1000:1000
 
-FROM node AS sandbox-firefox
+FROM node AS sandbox-ardia
 
 # renovate: datasource=npm depName=playwright-core
 ARG PLAYWRIGHT_VERSION=1.66.0
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
-
 RUN export DEBIAN_FRONTEND=noninteractive \
     && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
-    && mkdir -p /opt/playwright /opt/ms-playwright \
     && npm --prefix /opt/playwright install --no-audit --no-fund --omit=dev "playwright-core@${PLAYWRIGHT_VERSION}" \
-    && /opt/playwright/node_modules/.bin/playwright-core install --with-deps firefox \
     && rm -rf /var/lib/apt/lists/* /root/.npm /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
     && groupmod -n sandbox node \
     && usermod -l sandbox -d /home/sandbox -m node \
@@ -182,19 +178,9 @@ CMD ["node", "/workspace/input"]
 
 FROM workspace-coding AS workspace-web
 
-USER root
+COPY --from=sandbox-ardia /opt/playwright /opt/playwright
 
-COPY --from=sandbox-firefox /opt/playwright /opt/playwright
-COPY --from=sandbox-firefox /opt/ms-playwright /opt/ms-playwright
-
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
-    NODE_PATH=/opt/playwright/node_modules
-
-RUN ln -s /opt/playwright/node_modules/.bin/playwright-core /usr/local/bin/playwright-core \
-    && playwright-core install-deps firefox \
-    && rm -rf /var/lib/apt/lists/*
-
-USER 1000:1000
+ENV NODE_PATH=/opt/playwright/node_modules
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS blender
 

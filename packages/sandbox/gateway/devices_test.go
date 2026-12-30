@@ -315,7 +315,7 @@ func TestDeviceRegistrationLimits(t *testing.T) {
 		"upper case hex":    {aliceLogin, strings.Repeat("A", 64), `{"name":"box","tools":["blender"]}`, 401},
 		"no tools":          {aliceLogin, token, `{"name":"box","tools":[]}`, 400},
 		"repeated tool":     {aliceLogin, token, `{"name":"box","tools":["blender","blender"]}`, 400},
-		"cluster-only tool": {aliceLogin, token, `{"name":"box","tools":["firefox"]}`, 400},
+		"cluster-only tool": {aliceLogin, token, `{"name":"box","tools":["ardia"]}`, 400},
 		"upper case name":   {aliceLogin, token, `{"name":"Box","tools":["blender"]}`, 400},
 		"long name":         {aliceLogin, token, `{"name":"` + strings.Repeat("a", 33) + `","tools":["blender"]}`, 400},
 		"chosen id":         {aliceLogin, token, `{"id":"dev-aaaaaaaaaaaaaaaa","name":"box","tools":["blender"]}`, 400},
@@ -416,17 +416,17 @@ func TestDeviceCredentialsAreBoundToOwnerAndDevice(t *testing.T) {
 }
 
 func TestInvalidDeviceAssignmentNeverFallsBack(t *testing.T) {
-	h := newRunTestHarness(t, "blender", "firefox")
+	h := newRunTestHarness(t, "ardia", "blender")
 	dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
 	noBlender := h.pairOnline(t, aliceLogin, "laptop", "video-frame")
 	bob := h.pairOnline(t, bobLogin, "render-box", "blender")
-	h.addOwnedWorkspace("ws-a", aliceLogin, "blender,firefox")
+	h.addOwnedWorkspace("ws-a", aliceLogin, "ardia,blender")
 
 	for name, tc := range map[string]struct{ tool, routes string }{
 		"unknown device":          {"blender", `{"blender":"dev-aaaaaaaaaaaaaaaa"}`},
 		"another owner's device":  {"blender", `{"blender":"` + bob.id + `"}`},
 		"device without the tool": {"blender", `{"blender":"` + noBlender.id + `"}`},
-		"cluster-only tool":       {"firefox", `{"firefox":"` + dev.id + `"}`},
+		"cluster-only tool":       {"ardia", `{"ardia":"` + dev.id + `"}`},
 		"empty id":                {"blender", `{"blender":""}`},
 		"null id":                 {"blender", `{"blender":null}`},
 		"null mapping":            {"blender", `null`},

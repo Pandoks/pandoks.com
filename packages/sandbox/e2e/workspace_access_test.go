@@ -282,13 +282,13 @@ Host *
 	})
 
 	It("creates workspaces that their owners reach over SSH", func() {
-		create := func(user, name, keyPath string) workspaceView {
+		create := func(user, name, profile, keyPath string) workspaceView {
 			return parseWorkspace(callAs(user, "POST", "/api/workspaces", map[string]any{
-				"name": uniqueName(name), "profile": "coding", "storage": "1Gi", "publicKeys": []string{readPublicKey(keyPath)},
+				"name": uniqueName(name), "profile": profile, "storage": "1Gi", "publicKeys": []string{readPublicKey(keyPath)},
 			}, "201"))
 		}
-		alice = create(aliceLogin, "e2e-alice", aliceKey)
-		bob = create(bobLogin, "e2e-bob", bobKey)
+		alice = create(aliceLogin, "e2e-alice", "coding", aliceKey)
+		bob = create(bobLogin, "e2e-bob", "web", bobKey)
 		alice, bob = waitForState(aliceLogin, alice.ID, "running"), waitForState(bobLogin, bob.ID, "running")
 		aliceConfig, bobConfig = writeSSHConfig(alice, aliceKey), writeSSHConfig(bob, bobKey)
 
@@ -306,7 +306,7 @@ Host *
 		status, _ := callAPI("GET", "/api/options", nil)
 		Expect(status).To(Equal("401"))
 		callAs("mallory@example.com", "GET", "/api/options", nil, "403")
-		Expect(callAs(aliceLogin, "GET", "/api/options", nil, "200")).To(ContainSubstring(`"tools":["blender","firefox","video-frame"]`))
+		Expect(callAs(aliceLogin, "GET", "/api/options", nil, "200")).To(ContainSubstring(`"tools":["ardia","blender","video-frame"]`))
 
 		Expect(callAs(aliceLogin, "GET", "/api/workspaces", nil, "200")).To(ContainSubstring(alice.ID))
 		Expect(callAs(bobLogin, "GET", "/api/workspaces", nil, "200")).NotTo(ContainSubstring(alice.ID))
@@ -378,6 +378,19 @@ spec:
 		const connectStatus = `curl -s -o /dev/null --max-time 20 -w '%{http_connect}' https://`
 		Expect(mustSSH(aliceConfig, alice.SSH.Host, connectStatus+"api.anthropic.com/")).To(Equal("200"))
 		Expect(mustSSH(aliceConfig, alice.SSH.Host, connectStatus+"example.com/ || true")).To(Equal("403"))
+
+		Expect(mustSSH(bobConfig, bob.SSH.Host, `timeout 90 node -e '
+const { chromium } = require("playwright-core");
+
+(async () => {
+  const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+  const page = await browser.contexts()[0].newPage();
+  const response = await page.goto("https://registry.npmjs.org/playwright-core/latest");
+  console.log(response.status());
+  await page.close();
+  await browser.close();
+})();'`)).To(Equal("200"))
+		e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "exec", bob.ID, "-c", "ardia", "--", "test", "!", "-e", "/etc/workspace/run_token")
 
 		unmanaged := waitForWorkspace(createWorkspace("coding"))
 		for _, port := range []int{3129, 8082, 8083} {

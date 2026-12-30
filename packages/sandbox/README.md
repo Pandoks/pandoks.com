@@ -1,9 +1,10 @@
 # Sandbox
 
 Local and dev run temporary jobs and persistent workspaces under gVisor (`runsc`). The package
-`Dockerfile` builds `sandbox`, `sandbox-blender`, `sandbox-firefox`, and the four workspace images
-as named targets. `gateway/Dockerfile` builds `sandbox-gateway`. The API and SSH relay share the
-`workspace-access` image from `gateway/cmd/workspace/Dockerfile`.
+`Dockerfile` builds `sandbox`, `sandbox-blender`, `sandbox-ardia`, and the four workspace images as
+named targets. `gateway/Dockerfile` builds `sandbox-gateway`. The API and SSH relay share the
+`workspace-access` image from `gateway/cmd/workspace/Dockerfile`. Both browser workloads use the
+`workspace-ardia` sidecar image from `ardia/Dockerfile`.
 
 `pnpm` is a Corepack shim that needs registry egress on first use to fetch the version named in the
 repository's `packageManager` field. Manage sandboxes with
@@ -23,15 +24,28 @@ tests start OpenSSH locally and need `/usr/sbin/sshd`, `ssh`, `ssh-keygen`, `sft
 Each profile has an on-demand pool with zero idle pods. `workspace-coding` includes Git, `gh`,
 Node.js, T3 Code (`t3`), Claude Code (`claude`), Codex (`codex`), and OpenCode (`opencode`). The
 other profiles add Blender (`workspace-blender`), FFmpeg and ffprobe (`workspace-video`), or
-Playwright Core and Firefox (`workspace-web`).
+Playwright Core (`workspace-web`).
+
+The `web` profile starts Ardia in a separate container. It shares the workspace's loopback network
+but has its own display and no home, project or credential mounts. Connect over the Chrome DevTools
+Protocol (CDP) at `http://127.0.0.1:9222`. In the workspace shell, run the
+[example script](#ardia-playwright) with `RUN_OUTPUT=page.png node script.cjs`. You can browse a
+local app on `127.0.0.1`. Managed workspaces use the [workspace proxy](#gateway) on `:3129` for
+allowlisted public HTTPS. Offline claims have no external access.
+
+If you already have a `web` workspace or used the optional `ardia` profile or `workspace-ardia`
+template, save your work and create a new `web` workspace after upgrading. Resuming an older
+workspace keeps its original containers. Replace `firefox` tool grants with `ardia` in **Edit
+tools** or recreate temporary claims with `--tool ardia`.
 
 Agent CLIs can run concurrently in separate Git worktrees and share the pod's resources. Codex's
 command sandbox cannot create a nested user namespace under this gVisor configuration.
 
 Keep repositories in subdirectories because root owns `/workspace`. Suspension and failed pod
 replacement preserve `/home/sandbox` (including any saved credentials) and `/workspace` on the same
-healthy node. Processes and `/tmp` are lost. `local-path` neither enforces the 10 GiB home and
-default 20 GiB workspace requests nor protects against node loss.
+healthy node. Processes and `/tmp` are lost. Ardia starts with a fresh browser profile after
+suspension or restart, so cookies and browser logins are lost too. `local-path` neither enforces the
+10 GiB home and default 20 GiB workspace requests nor protects against node loss.
 
 ### SSH access
 
@@ -67,10 +81,9 @@ kubectl --context k3d-local-cluster -n sandbox-system port-forward deploy/worksp
 ```
 
 `GET /api/options` lists your login (`user`), `profiles` with defaults and bounds, `hardware`,
-`tools`, and `imageRegistries`. Choose `coding`, `blender`, `video`, or `web`. Ardia and GPU access
-are opt-in. At creation you can set `cpu` and `memory` limits, `storage` for `/workspace`,
-`hardware`, `image`, and `tools`. The API keeps the profile's resource requests and gVisor
-restrictions.
+`tools`, and `imageRegistries`. Choose `coding`, `blender`, `video`, or `web`. GPU access is opt-in.
+At creation you can set `cpu` and `memory` limits, `storage` for `/workspace`, `hardware`, `image`,
+and `tools`. The API keeps the profile's resource requests and gVisor restrictions.
 
 A custom image needs an allowed registry and digest (`ghcr.io/owner/name@sha256:<64 hex digits>`),
 user `sandbox` (UID/GID 1000, home `/home/sandbox`, executable login shell), `/usr/sbin/sshd`,
@@ -170,7 +183,7 @@ body. If anything on the Sandbox has changed, the API returns `409` and saves no
 
 Send `{"tools":[]}` to revoke all tools. Revocation blocks new runs, status and output reads, and
 worker transfers immediately. `sandbox-run delete <run-name>` still works. Cluster workers,
-including Firefox with its HTTPS access, can keep running until terminated. Every minute the gateway
+including Ardia with its HTTPS access, can keep running until terminated. Every minute the gateway
 deletes cluster runs for tools still disabled and discards any unfetched output. Regranting before
 that check can preserve both. The gateway rechecks active device runs on polls and heartbeats.
 Suspending or deleting a workspace or replacing its pod also removes its runs.
@@ -182,7 +195,7 @@ pods, 2 CPUs and 2 GiB of requested memory. Grants reserve no capacity.
 ### Personal devices
 
 Pair your computer to run `video-frame` or render packed `.blend` files with `blender` (CPU) or
-`blender-gpu` (NVIDIA). The workspace and agents stay in K3s. Firefox, Python scripts and temporary
+`blender-gpu` (NVIDIA). The workspace and agents stay in K3s. Ardia, Python scripts and temporary
 sandbox jobs always need cluster workers. Use only trusted inputs and a
 [trusted tailnet](../../k3s/README.md#workspace-access). The shared gateway briefly stores job
 inputs and outputs in plaintext, so cluster operators can read them.
@@ -329,9 +342,9 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
 
 **Network and RBAC:** `sandbox-worker` pods (`blender`, `blender-gpu`, `video-frame`) can only
 connect to `sandbox-gateway:8081` (no `:3128` internet egress, no `:8080` LLM/GitHub/runs API, no
-DNS). `sandbox-firefox` pods also carry `app.kubernetes.io/component=firefox` and can reach
-allowlisted HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Gateway
-RBAC grants `create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
+DNS). `sandbox-ardia` pods also carry `app.kubernetes.io/component=ardia` and can reach allowlisted
+HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Gateway RBAC grants
+`create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
 `get,list,create,delete` on `sandboxclaims` in `sandbox`.
 
 Each egress proxy has 512 tunnel slots. Gateway clients share 8 LLM request slots and 8 concurrent
@@ -344,7 +357,7 @@ exhaust gateway memory and force a restart, dropping every sandbox's connections
 
 Temporary agent sandboxes and built-in SSH workspace images include `sandbox-run`. Use
 `sandbox-run --list` to print the tools granted to this sandbox and enabled on the gateway in
-alphabetical order, for example `{"tools":["firefox","video-frame"]}`.
+alphabetical order, for example `{"tools":["ardia","video-frame"]}`.
 
 ```sh
 sandbox-run <tool> <input-path> <output-path>
@@ -413,36 +426,33 @@ deleted or expired. For a temporary claim, pass `--tool blender-gpu`. For a
 `Succeeded`, or `delete` a `Pending` run. See [k3s/README.md](../../k3s/README.md#cloud-clusters)
 for GPU node prerequisites.
 
-### Firefox (Playwright)
+### Ardia (Playwright)
 
-`firefox` targets `sandbox-firefox` and runs `node /workspace/input` under `sandbox-worker` with
-Node 24, `playwright-core` on `NODE_PATH`, and Playwright Firefox. For a temporary claim, pass
-`--tool firefox`. For a [managed workspace](#workspace-tools), the owner grants `firefox` with
-`PUT /api/workspaces/{id}/tools`. Input scripts run as CommonJS using `require('playwright-core')`.
+For a fresh browser in a separate pod, grant `--tool ardia` to a temporary sandbox or select `ardia`
+in [workspace tools](#workspace-tools) on any profile. Run `sandbox-run ardia script.cjs page.png`.
+This browser cannot reach an app on the parent workspace's loopback address.
 
-`sandbox-firefox` sets `HTTPS_PROXY=http://10.43.0.50:3128` for allowlisted public HTTPS hosts
-through `sandbox-gateway:3128`. Unlisted hosts, direct connections, `:8080`, and DNS are blocked.
-Pass `proxy: { server: process.env.HTTPS_PROXY }` to `firefox.launch` and write the output file to
-`process.env.RUN_OUTPUT` with `type: 'png'` because `/workspace/output` has no file extension.
+`sandbox-ardia` runs `node /workspace/input` under `sandbox-worker` once Ardia is ready. For
+allowlisted public HTTPS, use `page.goto(url)`. Ardia uses `HTTPS_PROXY=http://10.43.0.50:3128`
+automatically, but the worker's Node.js `fetch()` does not. The browser stops when the worker exits.
+Write a PNG to `process.env.RUN_OUTPUT` with an explicit type because `/workspace/output` has no
+extension.
 
 ```js
-const { firefox } = require('playwright-core');
+const { chromium } = require('playwright-core');
 
 (async () => {
-  const browser = await firefox.launch({
-    proxy: { server: process.env.HTTPS_PROXY }
-  });
+  const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
   try {
-    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
-    await page.setContent(
-      '<body style="margin:0;background:#0f172a;color:#e2e8f0"><h1>OK</h1></body>'
-    );
-    await page.screenshot({ path: process.env.RUN_OUTPUT, type: 'png' });
+    const page = await browser.contexts()[0].newPage();
+    try {
+      await page.setContent('<h1>OK</h1>');
+      await page.screenshot({ path: process.env.RUN_OUTPUT, type: 'png' });
+    } finally {
+      await page.close();
+    }
   } finally {
     await browser.close();
   }
-})().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+})();
 ```

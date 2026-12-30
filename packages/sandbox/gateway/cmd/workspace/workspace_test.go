@@ -49,12 +49,30 @@ const (
 		]}}`
 )
 
+var webTemplateJSON = strings.NewReplacer(
+	`workspace-coding`, `workspace-web`,
+	`"app.kubernetes.io/component":"coding"`, `"app.kubernetes.io/component":"web"`,
+	`"volumes":[`, `"nodeSelector":{"sandbox.pandoks.com/ardia":"true"},"volumes":[
+		{"name":"ardia-tmp","emptyDir":{}},{"name":"ardia-shm","emptyDir":{"medium":"Memory","sizeLimit":"256Mi"}},`,
+	`"mountPath":"/tmp"}]
+				}]`, `"mountPath":"/tmp"}]
+				},{
+					"name":"ardia","image":"registry/workspace-ardia:latest","imagePullPolicy":"Always",
+					"env":[{"name":"HTTPS_PROXY","value":"http://10.43.0.50:3129"}],
+					"readinessProbe":{"exec":{"command":["curl","-fsS","-o","/dev/null","http://127.0.0.1:9222/json/version"]},"periodSeconds":5,"timeoutSeconds":5},
+					"securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]},"seccompProfile":{"type":"Localhost","localhostProfile":"ardia.json"}},
+					"resources":{"requests":{"cpu":"250m","memory":"256Mi","ephemeral-storage":"256Mi"},"limits":{"cpu":"2","memory":"2Gi","ephemeral-storage":"4Gi"}},
+					"volumeMounts":[{"name":"ardia-tmp","mountPath":"/tmp"},{"name":"ardia-shm","mountPath":"/dev/shm"}]
+				}]`,
+).Replace(templateJSON)
+
 // fakeKube stores what the API writes, applies JSON merge patches and pages lists like the Kubernetes API.
 type fakeKube struct {
-	mu       sync.Mutex
-	objects  map[string]map[string]any
-	template string
-	failPost string
+	mu          sync.Mutex
+	objects     map[string]map[string]any
+	template    string
+	webTemplate string
+	failPost    string
 }
 
 func merge(target, patch map[string]any) {
@@ -85,6 +103,8 @@ func (fake *fakeKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Header.Get("Authorization") != "Bearer test-token":
 		http.Error(w, "", http.StatusUnauthorized)
+	case path == templatesPath+"/workspace-web":
+		_, _ = io.WriteString(w, fake.webTemplate)
 	case strings.HasPrefix(path, templatesPath+"/"):
 		_, _ = io.WriteString(w, fake.template)
 	case path == limitRangePath:
@@ -122,7 +142,7 @@ func (fake *fakeKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newTestServer(t *testing.T) (*server, *fakeKube) {
 	t.Helper()
-	fake := &fakeKube{objects: map[string]map[string]any{}, template: templateJSON}
+	fake := &fakeKube{objects: map[string]map[string]any{}, template: templateJSON, webTemplate: webTemplateJSON}
 	api := httptest.NewTLSServer(fake)
 	t.Cleanup(api.Close)
 
@@ -138,7 +158,7 @@ func newTestServer(t *testing.T) (*server, *fakeKube) {
 		t.Fatal(err)
 	}
 	return &server{
-		kube: kube, host: testHost, users: []string{alice, bob}, usersFile: alice + "\n" + bob + "\n", registries: []string{"ghcr.io"}, tools: []string{"blender", "firefox"},
+		kube: kube, host: testHost, users: []string{alice, bob}, usersFile: alice + "\n" + bob + "\n", registries: []string{"ghcr.io"}, tools: []string{"ardia", "blender"},
 		maxStorage: "100Gi", relayHost: "relay.example.ts.net", relayPort: "22", relayKey: "ssh-ed25519 RELAY",
 	}, fake
 }
@@ -375,9 +395,13 @@ func TestOptionsListEverythingTheAPIAccepts(t *testing.T) {
 		t.Helper()
 		var profiles []any
 		for _, name := range []string{"coding", "blender", "video", "web"} {
+			image := "registry/workspace-coding:latest"
+			if name == "web" {
+				image = "registry/workspace-web:latest"
+			}
 			profiles = append(profiles, map[string]any{
 				"name":    name,
-				"image":   "registry/workspace-coding:latest",
+				"image":   image,
 				"cpu":     map[string]any{"default": "2", "min": "500m", "max": "2"},
 				"memory":  map[string]any{"default": "2Gi", "min": "512Mi", "max": "2Gi"},
 				"storage": map[string]any{"default": "20Gi", "min": "1Gi", "max": "100Gi"},
@@ -391,9 +415,9 @@ func TestOptionsListEverythingTheAPIAccepts(t *testing.T) {
 		}
 	}
 
-	expect([]any{"standard"}, []any{"blender", "firefox"})
+	expect([]any{"standard"}, []any{"ardia", "blender"})
 	srv.gpu = true
-	expect([]any{"standard", "gpu"}, []any{"blender", "firefox", "blender-gpu"})
+	expect([]any{"standard", "gpu"}, []any{"ardia", "blender", "blender-gpu"})
 	srv.gpu, srv.tools = false, nil
 	expect([]any{"standard"}, []any{})
 }
@@ -420,11 +444,11 @@ func TestToolGrantsChangeWithoutTouchingThePod(t *testing.T) {
 	}
 	expect("")
 
-	grant := map[string]any{"tools": []string{"firefox", "blender", "firefox"}}
-	if status, view := call(t, handler, alice, "PUT", path+"/tools", grant); status != http.StatusOK || !reflect.DeepEqual(view["tools"], []any{"blender", "firefox"}) {
+	grant := map[string]any{"tools": []string{"blender", "ardia", "blender"}}
+	if status, view := call(t, handler, alice, "PUT", path+"/tools", grant); status != http.StatusOK || !reflect.DeepEqual(view["tools"], []any{"ardia", "blender"}) {
 		t.Fatalf("grant = %d %v", status, view)
 	}
-	expect("blender,firefox", "blender", "firefox")
+	expect("ardia,blender", "ardia", "blender")
 	if _, view := call(t, handler, alice, "GET", "/api/workspaces/"+other, nil); !reflect.DeepEqual(view["tools"], []any{}) {
 		t.Errorf("the grant reached another workspace: %v", view["tools"])
 	}
@@ -434,7 +458,7 @@ func TestToolGrantsChangeWithoutTouchingThePod(t *testing.T) {
 		map[string]any{"tools": nil},
 		map[string]any{"tools": "blender"},
 		map[string]any{"tools": []any{nil}},
-		map[string]any{"tools": []string{"blender,firefox"}},
+		map[string]any{"tools": []string{"ardia,blender"}},
 		map[string]any{"tools": []string{"*"}},
 		map[string]any{"tools": []string{"blender-gpu"}},
 		map[string]any{"tools": []string{}, "args": []string{"--gpu"}},
@@ -449,7 +473,7 @@ func TestToolGrantsChangeWithoutTouchingThePod(t *testing.T) {
 			t.Errorf("revoke by %q = %d %v, want %d", user, status, response, want)
 		}
 	}
-	expect("blender,firefox", "blender", "firefox")
+	expect("ardia,blender", "ardia", "blender")
 
 	if status, view := call(t, handler, alice, "PUT", path+"/tools", revoke); status != http.StatusOK {
 		t.Fatalf("revoke = %d %v", status, view)
@@ -567,43 +591,48 @@ func TestStateAndMessage(t *testing.T) {
 	expect("GET", "", "starting", "incompatible workspace image: /usr/sbin/sshd is missing")
 }
 
-func TestArdiaProfileIsOptInAndFixed(t *testing.T) {
+func TestWebProfileRunsArdiaBesideTheAgent(t *testing.T) {
 	srv, fake := newTestServer(t)
+	srv.gpu = true
 	handler := srv.publicHandler()
 	key := newUserKey(t)
 	image := "ghcr.io/owner/tools@sha256:" + strings.Repeat("a", 64)
-	create := func(hardware string) (int, map[string]any) {
+	create := func(profile, hardware string) (int, map[string]any) {
 		return call(t, handler, alice, "POST", "/api/workspaces", map[string]any{
-			"name": "browse-" + hardware, "profile": "ardia", "publicKeys": []string{key.public}, "hardware": hardware, "image": image,
+			"name": profile + "-" + hardware, "profile": profile, "publicKeys": []string{key.public}, "hardware": hardware, "image": image,
 		})
 	}
-	useTemplate := func(selector string) {
-		fake.template = strings.NewReplacer(
-			`"volumes":[`, `"nodeSelector":{`+selector+`},"volumes":[`,
-			`"mountPath":"/tmp"}]
-				}]`, `"mountPath":"/tmp"}]
-				},{"name":"ardia","image":"registry/ardia:fixed","imagePullPolicy":"Always","args":["--headless"],"env":[],"securityContext":{},"resources":{},"volumeMounts":[]}]`,
-		).Replace(templateJSON)
-	}
 
-	useTemplate(`"sandbox.pandoks.com/ardia":"true"`)
-	if status, body := create("standard"); status != 400 || !strings.Contains(body["error"].(string), "profile must be one of coding, blender, video, web") {
-		t.Fatalf("ardia while disabled = %d %v", status, body)
+	var template struct {
+		Spec struct {
+			PodTemplate struct {
+				Spec struct {
+					Containers []any `json:"containers"`
+				} `json:"spec"`
+			} `json:"podTemplate"`
+		} `json:"spec"`
 	}
-	srv.ardia, srv.gpu = true, true
+	if err := json.Unmarshal([]byte(webTemplateJSON), &template); err != nil {
+		t.Fatal(err)
+	}
+	wantSidecar := template.Spec.PodTemplate.Spec.Containers[1]
+
 	for _, hardware := range []string{"standard", "gpu"} {
-		status, view := create(hardware)
-		if status != http.StatusCreated {
+		status, view := create("web", hardware)
+		if status != http.StatusCreated || view["profile"] != "web" {
 			t.Fatalf("create on %s = %d %v", hardware, status, view)
 		}
 		spec := fake.objects[sandboxesPath+"/"+view["id"].(string)]["spec"].(map[string]any)["podTemplate"].(map[string]any)["spec"].(map[string]any)
 		selector, containers := spec["nodeSelector"].(map[string]any), spec["containers"].([]any)
-		main, sidecar := containers[0].(map[string]any), containers[1].(map[string]any)
 		if selector["sandbox.pandoks.com/ardia"] != "true" || (selector[archLabel] == "amd64") != (hardware == "gpu") {
 			t.Errorf("%s nodeSelector = %v", hardware, selector)
 		}
-		if main["image"] != image || sidecar["image"] != "registry/ardia:fixed" || sidecar["command"] != nil || len(sidecar["volumeMounts"].([]any)) != 0 {
-			t.Errorf("%s containers = %v", hardware, containers)
+		if len(containers) != 2 || !reflect.DeepEqual(containers[1], wantSidecar) {
+			t.Fatalf("%s containers = %v, want the template's sidecar %v", hardware, containers, wantSidecar)
+		}
+		main := containers[0].(map[string]any)
+		if main["image"] != image {
+			t.Errorf("%s agent image = %v", hardware, main["image"])
 		}
 
 		var tokens []any
@@ -624,11 +653,17 @@ func TestArdiaProfileIsOptInAndFixed(t *testing.T) {
 	}
 
 	clear(fake.objects)
-	useTemplate(`"kubernetes.io/arch":"arm64"`)
-	if status, body := create("gpu"); status != 400 || body["error"] != `hardware "gpu" needs amd64 nodes, but profile "ardia" runs on arm64` {
+	fake.webTemplate = strings.Replace(webTemplateJSON, `"sandbox.pandoks.com/ardia":"true"`, `"kubernetes.io/arch":"arm64"`, 1)
+	if status, body := create("web", "gpu"); status != 400 || body["error"] != `hardware "gpu" needs amd64 nodes, but profile "web" runs on arm64` {
 		t.Errorf("gpu on an arm64 profile = %d %v", status, body)
 	}
-	if status, _ := call(t, handler, alice, "POST", "/api/workspaces", map[string]any{"name": "app", "profile": "coding", "publicKeys": []string{key.public}}); status != http.StatusBadGateway {
-		t.Errorf("sidecar in the coding template = %d, want 502", status)
+	fake.webTemplate, fake.template = templateJSON, webTemplateJSON
+	for _, profile := range []string{"web", "coding"} {
+		if status, body := create(profile, "standard"); status != http.StatusBadGateway {
+			t.Errorf("%s with the wrong containers = %d %v, want 502", profile, status, body)
+		}
+	}
+	if status, body := create("ardia", "standard"); status != 400 || !strings.Contains(body["error"].(string), "profile must be one of coding, blender, video, web") {
+		t.Errorf("ardia profile = %d %v", status, body)
 	}
 }

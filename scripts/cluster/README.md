@@ -114,7 +114,7 @@ GitHub App installation. Git over HTTPS uses the [gateway](../../packages/sandbo
 automatically. Local records the names but has no GitHub App.
 
 `--tool` sets `sandbox.pandoks.com/tools` on the `SandboxClaim`; the gateway controls which tool
-names are enabled (`blender`, `blender-gpu`, `firefox`, and `video-frame`). `tool <name>` runs
+names are enabled (`ardia`, `blender`, `blender-gpu`, and `video-frame`). `tool <name>` runs
 `run --tool <name> -- sandbox-run <name>` with no TTY so stdin/stdout stay binary-clean and stderr
 stays separate; invoke `./scripts/cluster/main.sh` or `pnpm --silent cluster` when redirecting
 binary streams so `pnpm` does not write a header to stdout. Each tool run transfers one file up to
@@ -123,10 +123,10 @@ inspected directly from the host CLI with `status` (JSON) and `logs`.
 
 `blender-gpu` accepts one packed `.blend` file and requests `nvidia.com/gpu=1` on an `amd64`
 `role=sandbox` gVisor node with no CPU fallback (see
-[k3s/README.md](../../k3s/README.md#cloud-clusters) for GPU node prerequisites). `firefox` runs a
-CommonJS `playwright-core` script with allowlisted HTTPS egress through `sandbox-gateway:3128`.
-`video-frame` extracts the first frame as a PNG using FFmpeg on CPU. It accepts only MP4/MOV,
-MKV/WebM, AVI, and MPEG-TS.
+[k3s/README.md](../../k3s/README.md#cloud-clusters) for GPU node prerequisites). `ardia` runs a
+CommonJS `playwright-core` script that connects to Ardia on `127.0.0.1:9222` in the worker pod.
+Public HTTPS requests go through the allowlist on `sandbox-gateway:3128`. `video-frame` extracts the
+first frame as a PNG using FFmpeg on CPU. It accepts only MP4/MOV, MKV/WebM, AVI, and MPEG-TS.
 
 `exec` and attached `run` always forward stdin. They allocate a TTY only when stdin and stdout are
 both terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal
@@ -159,13 +159,13 @@ claim=$(./scripts/cluster/main.sh sandbox local run --detach --ttl 10m -- sh -c 
 
 Use `./scripts/cluster/main.sh` or `pnpm --silent cluster` for clean binary input/output. See
 [packages/sandbox/README.md](../../packages/sandbox/README.md#tool-workers) for Blender CPU/GPU
-inputs and Playwright Firefox scripts, and [k3s/README.md](../../k3s/README.md#cloud-clusters) for
-GPU node prerequisites.
+inputs and [Ardia scripts](../../packages/sandbox/README.md#ardia-playwright), and
+[k3s/README.md](../../k3s/README.md#cloud-clusters) for Ardia and GPU node prerequisites.
 
 ```sh
 # Direct one-shot runs (binary stdin/stdout)
 pnpm --silent cluster sandbox local tool blender <scene.blend >frame.png
-pnpm --silent cluster sandbox local tool firefox <script.cjs >page.png
+pnpm --silent cluster sandbox local tool ardia <script.cjs >page.png
 pnpm --silent cluster sandbox local tool video-frame <clip.mp4 >first.png
 
 # Detached Blender CPU run inside a named live parent (max 256 MiB each way, 1 child per parent)
@@ -191,11 +191,11 @@ fi
 # pnpm --silent cluster sandbox local delete "${gpu_parent}"
 
 # Agent workflow using /workspace paths (requires dev LLM proxy upstream, default local leaves it unset and returns 503)
-parent=$(pnpm --silent cluster sandbox dev create --tool blender --tool firefox)
+parent=$(pnpm --silent cluster sandbox dev create --tool blender --tool ardia)
 pnpm --silent cluster sandbox dev exec "${parent}" -- sh -c 'cat >/workspace/scene.py' <scene.py
 pnpm --silent cluster sandbox dev exec "${parent}" -- sh -c 'cat >/workspace/page.cjs' <page.cjs
 pnpm --silent cluster sandbox dev exec "${parent}" -- claude -p --tools Bash --allowedTools 'Bash(sandbox-run:*)' \
-  'Run sandbox-run blender scene.py render.png and sandbox-run firefox page.cjs page.png'
+  'Run sandbox-run blender scene.py render.png and sandbox-run ardia page.cjs page.png'
 pnpm --silent cluster sandbox dev exec "${parent}" -- cat /workspace/render.png >render.png
 pnpm --silent cluster sandbox dev exec "${parent}" -- cat /workspace/page.png >page.png
 pnpm --silent cluster sandbox dev delete "${parent}"
@@ -222,8 +222,10 @@ pnpm local:build && pnpm local:push
 ./scripts/cluster/main.sh k3d deps destroy
 ```
 
-`k3d up` caches gVisor in `~/.pandoks/gvisor` and bind-mounts it into `agent-2`. If that directory
-is deleted, recreate the cluster with `k3d down` and `k3d up`.
+`k3d up` caches gVisor in `~/.pandoks/gvisor` and builds the Ardia seccomp profile in
+`~/.pandoks/ardia`. It bind-mounts both into `agent-2`. If either directory is deleted, recreate the
+cluster with `k3d down` and `k3d up`. Use `--skip-ardia` only for clusters that won't run `web`
+workspaces or `ardia` workers. Both stay `Pending` without the profile and node label.
 
 ### Cloud Cluster (Hetzner via Tailscale)
 

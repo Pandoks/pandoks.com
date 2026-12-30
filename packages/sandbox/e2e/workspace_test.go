@@ -282,25 +282,36 @@ blender --background --factory-startup --threads 2 --python-exit-code 1 --python
 		expectGreenPNG(podName, "/workspace/frame.png")
 	})
 
-	It("screenshots a page served inside the workspace", func() {
+	It("lets only the agent drive a sandboxed Ardia on its localhost pages", func() {
 		podName := waitForWorkspace(createWorkspace("web"))
-		workspaceShell(podName, `
+		sandboxStatus := workspaceShell(podName, `
 cat > screenshot.js <<'JAVASCRIPT'
 const http = require('node:http');
-const { firefox } = require('playwright-core');
+const { chromium } = require('playwright-core');
 
 const page = '<body><script>document.body.style.background = "#0f0"</script></body>';
 const server = http.createServer((_, response) => response.setHeader('content-type', 'text/html').end(page));
 server.listen(3000, '127.0.0.1', async () => {
-  const browser = await firefox.launch();
-  const tab = await browser.newPage({ viewport: { width: 64, height: 64 } });
+  const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
+  const tab = await browser.contexts()[0].newPage();
+  await tab.setViewportSize({ width: 64, height: 64 });
   await tab.goto('http://127.0.0.1:3000');
   await tab.screenshot({ path: 'frame.png' });
-  await browser.close();
-  server.close();
+  await tab.goto('chrome://sandbox');
+  console.log(await tab.innerText('body'));
+  process.exit();
 });
 JAVASCRIPT
 timeout 90 node screenshot.js`)
 		expectGreenPNG(podName, "/workspace/frame.png")
+		Expect(sandboxStatus).To(MatchRegexp(`PID namespaces\s+Yes`))
+		Expect(sandboxStatus).To(MatchRegexp(`Network namespaces\s+Yes`))
+
+		podIP := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pod", podName, "-o", "jsonpath={.status.podIP}")
+		workspaceShell(podName, `
+curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:9222/json/version
+if curl -sS --max-time 5 -o /dev/null http://`+podIP+`:9222/json/version; then exit 1; fi`)
+		e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "exec", podName, "-c", "ardia", "--",
+			"sh", "-c", "test ! -e /workspace && test ! -e /home/sandbox && test ! -e /var/run/secrets")
 	})
 })

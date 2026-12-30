@@ -356,7 +356,7 @@ func TestToolValidationAndRoleIsolation(t *testing.T) {
 		{"invalid run name", h.agentSrv.URL, http.MethodDelete, "/v1/runs/detached-a", "tok-detached-a", 400},
 		{"query params", h.agentSrv.URL, http.MethodPost, "/v1/runs/blender?x=1", "tok-detached-a", 400},
 		{"tool run rejected", h.agentSrv.URL, http.MethodPost, "/v1/runs/run", "tok-detached-a", 400},
-		{"disabled tool", h.agentSrv.URL, http.MethodPost, "/v1/runs/firefox", "tok-detached-a", 404},
+		{"disabled tool", h.agentSrv.URL, http.MethodPost, "/v1/runs/ardia", "tok-detached-a", 404},
 		{"wildcard does not grant tool", h.agentSrv.URL, http.MethodPost, "/v1/runs/blender", "tok-agent-b", 403},
 		{"expired parent", h.agentSrv.URL, http.MethodPost, "/v1/runs/blender", "tok-agent-exp", 403},
 	} {
@@ -377,7 +377,7 @@ func TestToolValidationAndRoleIsolation(t *testing.T) {
 		}},
 		{"parent UID replaced", func(p, _ *sandboxClaim) bool { p.Metadata.UID = "uid-other"; return false }},
 		{"parent tool revoked", func(p, _ *sandboxClaim) bool {
-			p.Metadata.Annotations = map[string]string{annotationTools: "firefox"}
+			p.Metadata.Annotations = map[string]string{annotationTools: "ardia"}
 			return false
 		}},
 		{"parent expired", func(p, _ *sandboxClaim) bool {
@@ -385,7 +385,7 @@ func TestToolValidationAndRoleIsolation(t *testing.T) {
 			return false
 		}},
 		{"parent deleted", func(_, _ *sandboxClaim) bool { return true }},
-		{"worker disabled tool", func(_, w *sandboxClaim) bool { w.Spec.WarmPoolRef.Name = "sandbox-firefox"; return false }},
+		{"worker disabled tool", func(_, w *sandboxClaim) bool { w.Spec.WarmPoolRef.Name = "sandbox-ardia"; return false }},
 		{"worker mismatched label", func(_, w *sandboxClaim) bool {
 			w.Metadata.Labels = map[string]string{labelParentUID: "uid-other"}
 			return false
@@ -578,6 +578,12 @@ func TestRunStatusMapping(t *testing.T) {
 		{"pod succeeded", nil, "", `{"status":{"phase":"Succeeded","containerStatuses":[{"state":{"terminated":{"exitCode":0,"reason":"Completed"}}}]}}`, `{"phase":"Succeeded","exitCode":0,"reason":"Completed"}`},
 		{"pod oomkilled", nil, "", `{"status":{"phase":"Failed","containerStatuses":[{"state":{"terminated":{"exitCode":137,"reason":"OOMKilled"}}}]}}`, `{"phase":"Failed","exitCode":137,"reason":"OOMKilled"}`},
 		{"pod deadline exceeded", nil, "", `{"status":{"phase":"Failed","reason":"DeadlineExceeded"}}`, `{"phase":"Failed","exitCode":null,"reason":"DeadlineExceeded"}`},
+		{"sidecar image pull backoff", nil, "", `{"status":{"phase":"Pending","initContainerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}],"containerStatuses":[{"state":{"waiting":{"reason":"PodInitializing"}}}]}}`, `{"phase":"Pending","exitCode":null,"reason":"ImagePullBackOff"}`},
+		{"sidecar starting", nil, "", `{"status":{"phase":"Pending","initContainerStatuses":[{"state":{"running":{}}}],"containerStatuses":[{"state":{"waiting":{"reason":"PodInitializing"}}}]}}`, `{"phase":"Pending","exitCode":null,"reason":"PodInitializing"}`},
+		{"sidecar and script running", nil, "", `{"status":{"phase":"Running","initContainerStatuses":[{"state":{"running":{}}}],"containerStatuses":[{"state":{"running":{}}}]}}`, `{"phase":"Running","exitCode":null,"reason":""}`},
+		{"script succeeded before the sidecar stopped", nil, "", `{"status":{"phase":"Running","initContainerStatuses":[{"state":{"running":{}}}],"containerStatuses":[{"state":{"terminated":{"exitCode":0,"reason":"Completed"}}}]}}`, `{"phase":"Succeeded","exitCode":0,"reason":"Completed"}`},
+		{"script failed before the sidecar stopped", nil, "", `{"status":{"phase":"Running","initContainerStatuses":[{"state":{"running":{}}}],"containerStatuses":[{"state":{"terminated":{"exitCode":1,"reason":"Error"}}}]}}`, `{"phase":"Failed","exitCode":1,"reason":"Error"}`},
+		{"stopped sidecar does not fail the run", nil, "", `{"status":{"phase":"Succeeded","initContainerStatuses":[{"state":{"terminated":{"exitCode":137,"reason":"Error"}}}],"containerStatuses":[{"state":{"terminated":{"exitCode":0,"reason":"Completed"}}}]}}`, `{"phase":"Succeeded","exitCode":0,"reason":"Completed"}`},
 		{"terminating claim pod gone", nil, "2026-01-01T00:00:00Z", "", `{"phase":"Failed","exitCode":null,"reason":"Terminating"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -659,7 +665,7 @@ func TestRunGCAndRestart(t *testing.T) {
 
 func TestWorkspaceRunNeedsALiveGrantedWorkspace(t *testing.T) {
 	h := newRunTestHarness(t, "blender")
-	h.addWorkspace("ws-a", "firefox,blender")
+	h.addWorkspace("ws-a", "ardia,blender")
 	h.addWorkspace("ws-b", "blender")
 	h.addParent("agent", "sandbox", "blender", time.Hour)
 	runs := h.workspaceSrv.URL + "/v1/runs/"
@@ -783,8 +789,8 @@ func TestListenersKeepWorkspaceAndSandboxTokensApart(t *testing.T) {
 }
 
 func TestWorkspaceRunsOncePerTool(t *testing.T) {
-	h := newRunTestHarness(t, "blender", "firefox")
-	h.addWorkspace("ws-a", "blender,firefox")
+	h := newRunTestHarness(t, "ardia", "blender")
+	h.addWorkspace("ws-a", "ardia,blender")
 	submit := func(tool string, body io.Reader) (int, string) {
 		return submitRun(t, h.workspaceSrv.URL+"/v1/runs/"+tool, "runs-ws-a", body)
 	}
@@ -805,7 +811,7 @@ func TestWorkspaceRunsOncePerTool(t *testing.T) {
 	if code, _ := submit("blender", strings.NewReader("x")); code != http.StatusConflict {
 		t.Fatalf("same tool during upload code=%d want 409", code)
 	}
-	if code, _ := submit("firefox", strings.NewReader("x")); code != http.StatusAccepted {
+	if code, _ := submit("ardia", strings.NewReader("x")); code != http.StatusAccepted {
 		t.Fatalf("other tool during upload code=%d want 202", code)
 	}
 	_ = writer.Close()
@@ -814,8 +820,8 @@ func TestWorkspaceRunsOncePerTool(t *testing.T) {
 		t.Fatalf("first upload code=%d want 202", blender.code)
 	}
 
-	h.start(t, "blender", "firefox")
-	for _, tool := range []string{"blender", "firefox"} {
+	h.start(t, "ardia", "blender")
+	for _, tool := range []string{"ardia", "blender"} {
 		if code, _ := submit(tool, strings.NewReader("x")); code != http.StatusConflict {
 			t.Fatalf("%s with a retained run code=%d want 409", tool, code)
 		}
@@ -865,7 +871,7 @@ func TestGCCancelsRevokedAndOrphanedWorkspaceRuns(t *testing.T) {
 		_, runs[name] = submitRun(t, h.workspaceSrv.URL+"/v1/runs/blender", "runs-"+name, strings.NewReader("x"))
 	}
 
-	h.setTools("ws-revoked", "firefox")
+	h.setTools("ws-revoked", "ardia")
 	h.mu.Lock()
 	agent := h.claims["agent"]
 	agent.Metadata.Annotations = nil

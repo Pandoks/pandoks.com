@@ -29,6 +29,18 @@ const (
 	maxConcurrentTransfers = 8
 )
 
+type containerStatus struct {
+	State struct {
+		Waiting *struct {
+			Reason string `json:"reason"`
+		} `json:"waiting"`
+		Terminated *struct {
+			ExitCode int    `json:"exitCode"`
+			Reason   string `json:"reason"`
+		} `json:"terminated"`
+	} `json:"state"`
+}
+
 type runStatusResponse struct {
 	Phase    string `json:"phase"`
 	ExitCode *int   `json:"exitCode"`
@@ -624,20 +636,11 @@ func (gw *runGateway) runStatus(ctx context.Context, run *ownedRun) (runStatusRe
 				DeletionTimestamp string `json:"deletionTimestamp"`
 			} `json:"metadata"`
 			Status struct {
-				Phase             string            `json:"phase"`
-				Reason            string            `json:"reason"`
-				Conditions        []statusCondition `json:"conditions"`
-				ContainerStatuses []struct {
-					State struct {
-						Waiting *struct {
-							Reason string `json:"reason"`
-						} `json:"waiting"`
-						Terminated *struct {
-							ExitCode int    `json:"exitCode"`
-							Reason   string `json:"reason"`
-						} `json:"terminated"`
-					} `json:"state"`
-				} `json:"containerStatuses"`
+				Phase                 string            `json:"phase"`
+				Reason                string            `json:"reason"`
+				Conditions            []statusCondition `json:"conditions"`
+				InitContainerStatuses []containerStatus `json:"initContainerStatuses"`
+				ContainerStatuses     []containerStatus `json:"containerStatuses"`
 			} `json:"status"`
 		}
 		if err := gw.kube.do(ctx, http.MethodGet, podsPath+"/"+podName, nil, &pod); err == nil {
@@ -645,11 +648,24 @@ func (gw *runGateway) runStatus(ctx context.Context, run *ownedRun) (runStatusRe
 			if len(pod.Status.ContainerStatuses) > 0 {
 				if term := pod.Status.ContainerStatuses[0].State.Terminated; term != nil {
 					status.ExitCode = &term.ExitCode
+					// NOTE: the pod stays Running until its sidecar stops, but a worker's main container never restarts.
+					if status.Phase == "Running" {
+						status.Phase = "Succeeded"
+						if term.ExitCode != 0 {
+							status.Phase = "Failed"
+						}
+					}
 					if status.Reason == "" {
 						status.Reason = term.Reason
 					}
 				} else if wait := pod.Status.ContainerStatuses[0].State.Waiting; wait != nil && status.Reason == "" {
 					status.Reason = wait.Reason
+					for _, sidecar := range pod.Status.InitContainerStatuses {
+						if sidecar.State.Waiting != nil {
+							status.Reason = sidecar.State.Waiting.Reason
+							break
+						}
+					}
 				}
 			}
 			if status.Phase == "" || status.Phase == "Unknown" {

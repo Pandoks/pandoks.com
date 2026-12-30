@@ -25,7 +25,6 @@ k3s/
     local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
     sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, gateway (4Gi local-path PVC), templates, job and workspace pools
     workspace-access/        # Workspace API and OpenSSH relay (local + dev)
-    workspace-ardia/         # Optional Ardia sidecar on prepared sandbox nodes
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
     dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, CLIProxyAPI egress Service, GitHub App)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
@@ -83,13 +82,22 @@ kubectl --context <tailscale-context> get pods
 ```
 
 For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Under
-`ghcr.io/pandoks/`, make `sandbox`, `sandbox-gateway`, `sandbox-blender`, `sandbox-firefox`,
+`ghcr.io/pandoks/`, make `sandbox`, `sandbox-gateway`, `sandbox-blender`, `sandbox-ardia`,
 `workspace-coding`, `workspace-blender`, `workspace-video`, `workspace-web`, `workspace-access`, and
 `workspace-ardia` public in GitHub Packages settings right after each package’s first publish on
 `main`. Maintenance checks and dev deployments pull images anonymously.
 
 `sandbox-gateway` runs as a single `Recreate` replica with a `4Gi` `ReadWriteOnce` `local-path` PVC
 (`sandbox-gateway-data`) for tool-run I/O and paired device records, with no backups.
+
+Before deploying to dev, prepare a `role=sandbox` gVisor node for both `web` workspaces and `ardia`
+workers. Build the `seccomp` target of `packages/sandbox/ardia/Dockerfile` for the node
+architecture, install `ardia.json` under the kubelet's `seccomp/` directory, then label the node
+`sandbox.pandoks.com/ardia=true`. Without a matching node, both stay `Pending`.
+
+`pnpm cluster k3d up` prepares the sandbox node on new clusters by default. It skips existing
+clusters. If yours lacks Ardia support, prepare the node as above or save your data outside the
+cluster before recreating it.
 
 `sandbox-blender-gpu` requests `nvidia.com/gpu=1` under the `gvisor` `RuntimeClass` (`role=sandbox`)
 on `kubernetes.io/arch=amd64` nodes, tolerating `nvidia.com/gpu:NoSchedule`, with no CPU fallback
@@ -137,7 +145,7 @@ use storage that enforces per-volume limits. A workspace can fill the node's `lo
 
 The `workspace-access` Deployment offers
 [workspace tools](../packages/sandbox/README.md#workspace-tools) with one `--tool` flag each for
-`blender`, `firefox`, and `video-frame`. Keep these names enabled on `sandbox-gateway` too. Owners
+`ardia`, `blender`, and `video-frame`. Keep these names enabled on `sandbox-gateway` too. Owners
 select tools at launch or change them with **Edit tools** or `PUT /api/workspaces/{id}/tools`.
 Cluster workers share the namespace quota with workspaces and warm pods.
 
@@ -147,15 +155,10 @@ device API on `:8083`. Keep the gateway at one replica. Restarting it loses all 
 including results the workspace hasn't fetched. Device GPU access is independent of the cluster flag
 below.
 
-Both options below are off by default. Add flags to the `workspace-access` Deployment in the target
-overlay only after preparing the nodes.
-
-- `--gpu` offers both `hardware: gpu` and the separate `blender-gpu` worker on the NVIDIA nodes
-  described above. A standard workspace can use that worker.
-- `--ardia` requires `../workspace-ardia` in the overlay's resources. Build the `seccomp` target of
-  `packages/sandbox/ardia/Dockerfile` for the node architecture, install `ardia.json` under the
-  kubelet's `seccomp/` directory, then label the gVisor node `sandbox.pandoks.com/ardia=true`. The
-  `ardia` profile pairs the web image with a browser on `127.0.0.1:9222` inside the pod.
+After preparing the NVIDIA nodes described above, add `--gpu` to the `workspace-access` Deployment
+in the target overlay to offer both `hardware: gpu` and the separate `blender-gpu` worker. A
+standard workspace can use that worker. A `web` workspace with `hardware: gpu` needs both
+`ardia.json` and the `sandbox.pandoks.com/ardia=true` label on the same `amd64` GPU node.
 
 ### ArgoCD (prod)
 

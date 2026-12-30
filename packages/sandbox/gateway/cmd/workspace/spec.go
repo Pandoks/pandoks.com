@@ -32,15 +32,16 @@ const (
 	annotationTools   = "sandbox.pandoks.com/tools"
 	annotationDevices = "sandbox.pandoks.com/device-by-tool"
 
-	mainContainer = "sandbox"
-	ardiaProfile  = "ardia"
-	gpuResource   = "nvidia.com/gpu"
-	gpuTool       = "blender-gpu"
-	archLabel     = "kubernetes.io/arch"
-	configVolume  = "workspace-config"
-	configDir     = "/etc/workspace"
-	sshPort       = 2222
-	minStorage    = "1Gi"
+	mainContainer  = "sandbox"
+	ardiaContainer = "ardia"
+	webProfile     = "web"
+	gpuResource    = "nvidia.com/gpu"
+	gpuTool        = "blender-gpu"
+	archLabel      = "kubernetes.io/arch"
+	configVolume   = "workspace-config"
+	configDir      = "/etc/workspace"
+	sshPort        = 2222
+	minStorage     = "1Gi"
 )
 
 var (
@@ -199,8 +200,8 @@ func (srv *server) getBlueprint(ctx context.Context, profile string) (*blueprint
 		return nil, fmt.Errorf("template workspace-%s: %w", profile, err)
 	}
 	containers := []string{mainContainer}
-	if profile == ardiaProfile {
-		containers = append(containers, ardiaProfile)
+	if profile == webProfile {
+		containers = append(containers, ardiaContainer)
 	}
 	spec := result.PodTemplate.Spec
 	if spec.RuntimeClassName != "gvisor" ||

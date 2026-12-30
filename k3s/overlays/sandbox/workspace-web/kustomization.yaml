@@ -3,6 +3,8 @@ kind: Kustomization
 resources:
   - ../workspace
   - warm-pool.yaml
+components:
+  - ../ardia-sidecar
 patches:
   - target:
       group: extensions.agents.x-k8s.io

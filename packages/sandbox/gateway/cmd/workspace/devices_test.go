@@ -279,7 +279,7 @@ func TestToolsRunOnlyOnTheOwnersDevices(t *testing.T) {
 		"unknown device":         {[]string{"blender"}, map[string]string{"blender": "dev-dddddddddddddddd"}, "is not one of your devices"},
 		"empty device":           {[]string{"blender"}, map[string]string{"blender": ""}, "is not one of your devices"},
 		"tool not on the device": {[]string{"blender"}, map[string]string{"blender": aliceGPU}, "does not offer tool"},
-		"tool not granted":       {[]string{"firefox"}, map[string]string{"blender": aliceCPU}, "is not in tools"},
+		"tool not granted":       {[]string{"ardia"}, map[string]string{"blender": aliceCPU}, "is not in tools"},
 		"unpinned GPU":           {[]string{"blender", "blender-gpu"}, map[string]string{"blender": aliceCPU}, `tool "blender-gpu" is not available`},
 		"unpinned GPU, no pins":  {[]string{"blender-gpu"}, map[string]string{}, `tool "blender-gpu" is not available`},
 		"null instead of pins":   {[]string{"blender"}, nil, "deviceByTool must be an object"},

@@ -72,7 +72,7 @@ read -r display < "${HOME}/display"
 export DISPLAY=":${display}"
 
 exec /usr/lib/ardia/ardia --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
-  --user-data-dir="${profile}" about:blank
+  --proxy-server="${HTTPS_PROXY}" --user-data-dir="${profile}" about:blank
 SCRIPT
 
 ENV ARDIA_TELEMETRY=off

@@ -118,9 +118,9 @@ spec:
             - --workspace-allow-host=api.anthropic.com
             - --workspace-allow-host=platform.claude.com
             - --workspace-allow-host=claude.ai
+            - --tool=ardia
             - --tool=blender
             - --tool=blender-gpu
-            - --tool=firefox
             - --tool=video-frame
           ports:
             - name: egress

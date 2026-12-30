@@ -24,9 +24,11 @@ usage_k3d() {
   printf "Manage local k3d cluster and dependencies.\n\n" >&2
 
   printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  %bup%b\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bup%b [--skip-ardia]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Create k3d cluster with 3 servers and 3 agents (agent-2 is the gVisor\n" >&2
-  printf "      sandbox node; attaches to pandoks-net docker network)\n\n" >&2
+  printf "      sandbox node; attaches to pandoks-net docker network). Builds Ardia's\n" >&2
+  printf "      seccomp profile for agent-2 unless --skip-ardia is set, which leaves\n" >&2
+  printf "      web workspaces and the ardia tool Pending.\n\n" >&2
 
   printf "  %bdown%b\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Delete k3d cluster\n\n" >&2
@@ -187,17 +189,17 @@ usage_sandbox() {
   printf "  %b--tool%b <name>\n" "${YELLOW}" "${NORMAL}" >&2
   printf "      Grant async worker tool access (repeatable, lowercase DNS label,\n" >&2
   printf "      not 'run', sets sandbox.pandoks.com/tools). Enabled tools are\n" >&2
-  printf "      blender, blender-gpu, firefox, and video-frame. Inside the sandbox, use\n" >&2
+  printf "      ardia, blender, blender-gpu, and video-frame. Inside the sandbox, use\n" >&2
   printf "      sandbox-run --detach blender-gpu scene.blend to queue a GPU render.\n\n" >&2
 
   printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %s sandbox local run -- uname -a\n" "$0" >&2
   printf "  %s sandbox local tool blender <scene.blend >frame.png\n" "$0" >&2
-  printf "  %s sandbox local tool firefox <script.cjs >page.png\n" "$0" >&2
+  printf "  %s sandbox local tool ardia <script.cjs >page.png\n" "$0" >&2
   printf "  %s sandbox local run --detach --ttl 10m -- uname -a\n" "$0" >&2
   printf "  %s sandbox local status <name>\n" "$0" >&2
   printf "  %s sandbox local logs <name> --follow\n" "$0" >&2
-  printf "  %s sandbox local create --ttl 30m --tool blender --tool firefox\n" "$0" >&2
+  printf "  %s sandbox local create --ttl 30m --tool ardia --tool blender\n" "$0" >&2
   printf "  %s sandbox local create --ttl 30m --tool blender-gpu\n" "$0" >&2
   printf "  %s sandbox local exec <name> -- ls -la /workspace\n" "$0" >&2
   printf "  %s sandbox local list\n" "$0" >&2

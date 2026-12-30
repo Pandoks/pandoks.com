@@ -1333,14 +1333,14 @@ print("WORKER_CHECKS_OK", flush=True)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
-		It("renders a JS-driven PNG via sandbox tool firefox within its network and env policy", func() {
+		It("renders a JS-driven PNG via sandbox tool ardia within its network and env policy", func() {
 			claimsBefore, err := claimNames()
 			Expect(err).NotTo(HaveOccurred())
 
-			firefoxScript := fmt.Sprintf(`const assert = require('node:assert/strict');
+			ardiaScript := fmt.Sprintf(`const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const { firefox } = require('playwright-core');
+const { chromium } = require('playwright-core');
 
 assert.equal(process.env.RUN_INPUT, '/workspace/input');
 assert.equal(process.env.RUN_OUTPUT, '/workspace/output');
@@ -1354,22 +1354,33 @@ for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
 }
 
 (async () => {
-  const browser = await firefox.launch({ proxy: { server: process.env.HTTPS_PROXY } });
+  const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
   try {
-    const page = await browser.newPage({ viewport: { width: 32, height: 32 } });
+    const page = await browser.contexts()[0].newPage();
+    await page.setViewportSize({ width: 32, height: 32 });
     await page.setContent('<body style="margin:0;width:32px;height:32px;background:#f00"><script>document.body.style.background="#0f0"</script></body>');
     await page.screenshot({ path: process.env.RUN_OUTPUT, type: 'png' });
     const response = await page.goto('https://registry.npmjs.org/playwright-core/latest');
     assert.equal(response.status(), 200);
     assert.equal((await response.json()).name, 'playwright-core');
-    await assert.rejects(page.goto('https://example.org/'), /NS_ERROR_PROXY_FORBIDDEN/);
+    await page.close();
+
+    for (const [url, error] of [
+      ['https://example.org/', /ERR_TUNNEL_CONNECTION_FAILED/],
+      ['file://' + process.env.RUN_INPUT, /ERR_FILE_NOT_FOUND/],
+      ['file:///var/run/secrets/sandbox-gateway/token', /ERR_FILE_NOT_FOUND/],
+    ]) {
+      const deniedPage = await browser.contexts()[0].newPage();
+      await assert.rejects(deniedPage.goto(url), error);
+      await deniedPage.close();
+    }
   } finally {
     await browser.close();
   }
 })();
 `, gatewayClusterIP, gatewayClusterIP)
 
-			pngOutput, err := runCLI(firefoxScript, "local", "tool", "firefox")
+			pngOutput, err := runCLI(ardiaScript, "local", "tool", "ardia")
 			Expect(err).NotTo(HaveOccurred())
 			r, g, b, _ := expectPNG32(pngOutput).At(16, 16).RGBA()
 			Expect(r >> 8).To(BeNumerically("<", 16))

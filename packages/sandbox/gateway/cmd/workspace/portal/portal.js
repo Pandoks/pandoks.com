@@ -27,17 +27,21 @@ const PUBLIC_KEY_PATTERN = /^(ssh-|ecdsa-|sk-)\S+\s+AAAA\S+/;
 /** @type {Record<string, { label: string, text: string }>} */
 const PROFILES = {
   coding: { label: 'Coding', text: 'Git, GitHub CLI, Node.js and pnpm.' },
-  web: { label: 'Web', text: 'Coding tools plus Playwright and Firefox.' },
+  web: {
+    label: 'Web',
+    text: 'Coding tools plus Playwright Core and an Ardia browser. Connect over CDP at http://localhost:9222. Its session ends on suspend.'
+  },
   blender: { label: 'Blender', text: 'Coding tools plus Blender.' },
-  video: { label: 'Video', text: 'Coding tools plus FFmpeg.' },
-  ardia: {
-    label: 'Ardia',
-    text: 'Web tools plus a separate Ardia browser. Its session ends on suspend.'
-  }
+  video: { label: 'Video', text: 'Coding tools plus FFmpeg.' }
 };
 
 /** @type {Record<string, { label: string, text: string, deviceText?: string, command: string }>} */
 const TOOLS = {
+  ardia: {
+    label: 'Ardia',
+    text: "Runs a Playwright script against an Ardia browser in a separate worker. It can't see a dev server in the workspace.",
+    command: 'sandbox-run ardia page.cjs page.png'
+  },
   blender: {
     label: 'Blender',
     text: 'Renders a packed .blend file or runs a Blender Python script on the CPU.',
@@ -49,11 +53,6 @@ const TOOLS = {
     text: 'Renders a packed .blend file on a GPU. Waits until a GPU node is free.',
     deviceText: "Renders a packed .blend file on your device's NVIDIA GPU.",
     command: 'sandbox-run blender-gpu scene.blend render.png'
-  },
-  firefox: {
-    label: 'Firefox',
-    text: "Runs a Playwright script in a separate worker. It can't see a dev server in the workspace.",
-    command: 'sandbox-run firefox page.cjs page.png'
   },
   'video-frame': {
     label: 'Video frame',

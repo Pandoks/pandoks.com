@@ -20,7 +20,6 @@ rules:
       - workspace-blender
       - workspace-video
       - workspace-web
-      - workspace-ardia
     verbs: [get]
   - apiGroups: ['']
     resources: [limitranges]
@@ -106,8 +105,8 @@ spec:
           args:
             - --max-storage=100Gi
             - --image-registry=ghcr.io
+            - --tool=ardia
             - --tool=blender
-            - --tool=firefox
             - --tool=video-frame
             - --users-file=/etc/workspace-users/users.txt
           ports:

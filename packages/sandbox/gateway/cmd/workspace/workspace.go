@@ -28,6 +28,8 @@ var (
 	//go:embed workspace_sshd_config
 	workspaceSSHDConfig string
 
+	profiles = []string{"coding", "blender", "video", webProfile}
+
 	workspaceNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 
 	errNoWorkspace = httpError{http.StatusNotFound, "workspace not found"}
@@ -41,7 +43,6 @@ type server struct {
 	registries       []string
 	tools            []string
 	gpu              bool
-	ardia            bool
 	maxStorage       string
 	relayHost        string
 	relayPort        string
@@ -99,14 +100,6 @@ type workspace struct {
 	Message         string            `json:"message"`
 	Keys            []publicKey       `json:"keys"`
 	SSH             sshAccess         `json:"ssh"`
-}
-
-func (srv *server) profiles() []string {
-	profiles := []string{"coding", "blender", "video", "web"}
-	if srv.ardia {
-		profiles = append(profiles, ardiaProfile)
-	}
-	return profiles
 }
 
 func (srv *server) hardware() []string {
@@ -341,7 +334,7 @@ func (srv *server) handleOptions(r *http.Request, owner string) (int, any, error
 		return 0, nil, err
 	}
 	var options []profileOptions
-	for _, profile := range srv.profiles() {
+	for _, profile := range profiles {
 		base, err := srv.getBlueprint(r.Context(), profile)
 		if err != nil {
 			return 0, nil, err
@@ -375,8 +368,8 @@ func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error)
 	if !workspaceNameRe.MatchString(request.Name) {
 		return 0, nil, httpError{http.StatusBadRequest, "name must be 1 to 32 lowercase letters, digits or hyphens, and start and end with a letter or digit"}
 	}
-	if !slices.Contains(srv.profiles(), request.Profile) {
-		return 0, nil, httpError{http.StatusBadRequest, "profile must be one of " + strings.Join(srv.profiles(), ", ")}
+	if !slices.Contains(profiles, request.Profile) {
+		return 0, nil, httpError{http.StatusBadRequest, "profile must be one of " + strings.Join(profiles, ", ")}
 	}
 	authorizedKeys, keys, err := parseKeys(request.PublicKeys)
 	if err != nil {

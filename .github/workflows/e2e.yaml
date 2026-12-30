@@ -34,16 +34,7 @@ jobs:
           tools: go k3d kubectl helm
 
       - name: Create k3d cluster
-        run: pnpm cluster k3d deps up && pnpm cluster k3d up
-
-      - name: Prepare the sandbox node for Ardia
-        if: matrix.package == 'sandbox'
-        run: |
-          docker build --file packages/sandbox/ardia/Dockerfile --target seccomp --output "${RUNNER_TEMP}/seccomp" .
-          node=$(kubectl --context k3d-local-cluster get nodes --selector role=sandbox --output jsonpath='{.items[0].metadata.name}')
-          docker exec "${node}" mkdir -p /var/lib/kubelet/seccomp
-          docker cp "${RUNNER_TEMP}/seccomp/ardia.json" "${node}:/var/lib/kubelet/seccomp/ardia.json"
-          kubectl --context k3d-local-cluster label node "${node}" sandbox.pandoks.com/ardia=true
+        run: pnpm cluster k3d deps up && pnpm cluster k3d up ${{ matrix.package != 'sandbox' && '--skip-ardia' || '' }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -59,10 +50,6 @@ jobs:
           BUILT_IMAGES: ${{ inputs.images }}
         run: |
           suite_flags=()
-          if [[ "${PACKAGE}" == sandbox ]]; then
-            # NOTE: the Ardia spec skips without this flag; the loop's flag for a built image overrides it
-            suite_flags+=(--workspace-ardia-image=ghcr.io/pandoks/workspace-ardia:latest)
-          fi
           for image in $(jq -r --arg package "${PACKAGE}" '.[] | select(.package == $package) | .name' <<<"${BUILT_IMAGES}"); do
             loaded_image=$(docker load --input "${RUNNER_TEMP}/images/${image}.tar" | sed -n 's/^Loaded image: //p' | head -n 1)
             docker tag "${loaded_image}" "localhost:12345/${image}:${GITHUB_SHA}"

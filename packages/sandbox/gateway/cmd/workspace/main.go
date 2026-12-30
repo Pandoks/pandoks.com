@@ -39,7 +39,6 @@ func main() {
 	flag.StringVar(&relayAddress, "relay-address", "", "host:port where users reach the SSH relay")
 	flag.StringVar(&srv.maxStorage, "max-storage", "", "largest workspace volume, such as 100Gi")
 	flag.BoolVar(&srv.gpu, "gpu", false, "offer GPU nodes")
-	flag.BoolVar(&srv.ardia, "ardia", false, "offer the ardia profile, which needs the workspace-ardia template and prepared nodes")
 	flag.StringVar(&usersPath, "users-file", "", "file with the Tailscale logins that may own workspaces, one per line")
 	flag.Func("image-registry", "registry for user-supplied images (repeatable)", func(registry string) error {
 		srv.registries = append(srv.registries, registry)

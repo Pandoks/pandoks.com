@@ -10,9 +10,9 @@ resources:
   - template
   - warm-pool.yaml
   - run
+  - ardia
   - blender
   - blender-gpu
-  - firefox
   - video-frame
   - workspace-coding
   - workspace-blender
