@@ -152,7 +152,7 @@ jobs:
       # NOTE: allowlist, since GitHub doesn't document the result of a job that never got a runner
       - if: >-
           !(needs.changes.result == 'success' &&
-          contains(fromJSON('["success","skipped"]'), needs.checks.result))
+          (needs.checks.result == 'success' || needs.checks.result == 'skipped'))
         run: exit 1
 
   security-pass:
@@ -164,7 +164,7 @@ jobs:
     steps:
       - if: >-
           !(needs.changes.result == 'success' &&
-          contains(fromJSON('["success","skipped"]'), needs.security.result))
+          (needs.security.result == 'success' || needs.security.result == 'skipped'))
         run: exit 1
 
   tests-pass:
@@ -176,7 +176,7 @@ jobs:
     steps:
       - if: >-
           !(needs.changes.result == 'success' &&
-          contains(fromJSON('["success","skipped"]'), needs.tests.result))
+          (needs.tests.result == 'success' || needs.tests.result == 'skipped'))
         run: exit 1
 
   build-and-publish-pass:
@@ -190,7 +190,7 @@ jobs:
     steps:
       - if: >-
           !(needs.changes.result == 'success' &&
-          contains(fromJSON('["success","skipped"]'), needs.build.result) &&
-          contains(fromJSON('["success","skipped"]'), needs.e2e.result) &&
-          contains(fromJSON('["success","skipped"]'), needs.publish.result))
+          (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+          (needs.e2e.result == 'success' || needs.e2e.result == 'skipped') &&
+          (needs.publish.result == 'success' || needs.publish.result == 'skipped'))
         run: exit 1
