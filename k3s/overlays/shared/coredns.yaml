@@ -1,0 +1,14 @@
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: coredns
+  namespace: kube-system
+spec:
+  # NOTE: K3s owns this Deployment; if we patched it here, an Argo prune would delete cluster DNS
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: coredns
+  # NOTE: on two nodes a rollout can put both pods on one; deleting either pod separates them
+  minReplicas: 2
+  maxReplicas: 2
