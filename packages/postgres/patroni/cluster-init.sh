@@ -94,6 +94,7 @@ else
   echo "Role 'client' does not exist. Creating..."
   if psql -d "${POSTGRES_DB}" -c "
     CREATE ROLE client WITH LOGIN PASSWORD '${CLIENT_PASSWORD}';
+    ALTER ROLE client SET idle_in_transaction_session_timeout = '60s';
     GRANT CONNECT, TEMPORARY ON DATABASE ${POSTGRES_DB} TO client;
     GRANT USAGE ON SCHEMA public TO client;
     ALTER DEFAULT PRIVILEGES FOR ROLE admin IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO client;

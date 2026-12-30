@@ -660,6 +660,15 @@ pgdog:
   readWriteSplit: include_primary_if_replica_banned
 ```
 
+### Client Disconnected Mid-Transaction
+
+`terminating connection due to idle-in-transaction timeout` means a `client` session sat idle inside
+an open transaction for 60 seconds. If it has to pause longer, raise the limit for that session:
+
+```sql
+SET idle_in_transaction_session_timeout = '10min';
+```
+
 ## Local Development
 
 Local k3d clusters pull the images and chart from the local registry (`localhost:12345` on your
