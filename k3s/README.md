@@ -14,20 +14,20 @@ overlay includes that bootstrap configuration again, plus the resources that use
 `k3s/base/` holds resources common to all environments. Under `k3s/overlays/`, local imports the
 base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 
-| Path from the repo root | What goes here                                                                                                                                     |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `k3s/bootstrap/core/`   | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress.    |
-| `k3s/bootstrap/local/`  | Add k3d prerequisites and set HAProxy ingress to `LoadBalancer` for MetalLB.                                                                       |
-| `k3s/bootstrap/dev/`    | Add dev prerequisites, including the system upgrade CRDs.                                                                                          |
-| `k3s/bootstrap/prod/`   | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                      |
-| `k3s/base/core/`        | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
-| `k3s/base/apps/`        | Register apps that run in local, dev and prod.                                                                                                     |
-| `k3s/base/monitoring/`  | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
-| `k3s/overlays/local/`   | Add k3d settings to the base, including the fake secret store, Docker address range and local etcd endpoints.                                      |
-| `k3s/overlays/shared/`  | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
-| `k3s/overlays/dev/`     | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags.                                                                             |
-| `k3s/overlays/prod/`    | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main` and add `node-drainer` RBAC.                      |
-| `apps/<app>/kube/`      | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                    |
+| Path from the repo root | What goes here                                                                                                                                  |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `k3s/bootstrap/core/`   | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress. |
+| `k3s/bootstrap/local/`  | Add k3d prerequisites and set HAProxy ingress to `LoadBalancer` for MetalLB.                                                                    |
+| `k3s/bootstrap/dev/`    | Add dev prerequisites, including the system upgrade CRDs.                                                                                       |
+| `k3s/bootstrap/prod/`   | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                   |
+| `k3s/base/core/`        | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                     |
+| `k3s/base/apps/`        | Register apps that run in local, dev and prod.                                                                                                  |
+| `k3s/base/monitoring/`  | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                 |
+| `k3s/overlays/local/`   | Add k3d settings to the base, including the fake secret store and Docker address range.                                                         |
+| `k3s/overlays/shared/`  | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator and node upgrades.                    |
+| `k3s/overlays/dev/`     | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags.                                                                          |
+| `k3s/overlays/prod/`    | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main` and add `node-drainer` RBAC.                   |
+| `apps/<app>/kube/`      | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                 |
 
 To add an app, list its manifests in `apps/<app>/kube/kustomization.yaml` and register the directory
 once in [k3s/base/apps/kustomization.yaml](base/apps/kustomization.yaml).
@@ -136,9 +136,7 @@ Pulumi provisions dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/v
 `infra/vps/cloud-config.yaml` installs k3s and Tailscale. A cluster with no nodes creates no
 resources, and `CLUSTERS` ships with `count: 0` everywhere. On `dev`, slot `2` in the
 `control-plane` pool of `cluster` is `dev-cluster-control-plane-2` (hostname, Kubernetes node,
-Tailscale device) at `10.0.1.2`. Shared etcd scrape targets assume the first three control-plane
-slots (`10.0.1.2-4`) at the default `10.0.0.0/16` CIDR, so create the first three control-plane
-servers before adding any worker.
+Tailscale device) at `10.0.1.2`.
 
 Count `control-plane` machines across all pools and rows. One server is enough for dev if downtime
 is acceptable. For [high availability](https://docs.k3s.io/datastore/ha-embedded), start with 3
@@ -448,15 +446,14 @@ spec:
 
 ## Monitoring (Prometheus + Grafana)
 
-The cluster uses kube-prometheus-stack for monitoring. The HelmChart is shared, and each environment
-patches in its etcd endpoints with a `HelmChartConfig` because they're environment-specific.
+The cluster uses kube-prometheus-stack for monitoring. One shared `HelmChart` in
+`k3s/bootstrap/core/kube-prometheus-stack.yaml` installs it and discovers embedded etcd nodes across
+every environment.
 
 ### Structure
 
 ```
-k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, HelmChart
-k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig that finds the k3d control plane by label
-k3s/overlays/shared/prom-etcd-config.yaml      → HelmChartConfig with control plane IPs (10.0.1.2-4)
+k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, HelmChart (including etcd node-label discovery)
 k3s/base/core/monitoring.yaml                  → Grafana Service and ExternalSecret
 k3s/overlays/<stage>/<stage>-patch.yaml        → Tailscale access to <stage>-grafana (dev and prod)
 k3s/base/monitoring/                           → HAProxy Grafana dashboards
@@ -464,15 +461,22 @@ k3s/base/monitoring/                           → HAProxy Grafana dashboards
 
 ### etcd Metrics
 
-k3s embedded etcd requires `--etcd-expose-metrics` flag to expose metrics on port 2381:
+k3s embedded etcd requires `--etcd-expose-metrics` to expose metrics on port 2381:
 
 - **k3d**: Set via `--k3s-arg "--etcd-expose-metrics@server:*"` in `scripts/cluster/k3d.sh`, with
   `--cluster-init@server:0` so the single server runs etcd instead of SQLite
 - **Cloud-init**: Set in `infra/vps/cloud-config.yaml`
 
-K3s doesn't create pods with `component=etcd` labels (embedded etcd), so the cloud overlays list
-control plane IPs in `kubeEtcd.endpoints`. k3d's IPs change, so the local overlay scrapes nodes
-labeled `node-role.kubernetes.io/etcd`.
+Embedded etcd has no pods for kube-prometheus-stack's default `kubeEtcd` service to select, and node
+IPs vary across environments. `k3s/bootstrap/core/kube-prometheus-stack.yaml` enables `kubeEtcd` for
+its alerting rules and dashboard, disables `kubeEtcd.service` and `kubeEtcd.serviceMonitor`, and
+adds a Prometheus `kube-etcd` scrape job that discovers nodes labeled
+`node-role.kubernetes.io/etcd=true` and scrapes `InternalIP:2381`.
+
+Clusters bootstrapped before this change keep an old `HelmChartConfig` (`kube-prometheus-stack` in
+`kube-system`) because Argo CD and `pnpm cluster deploy` do not prune deleted resources. The old
+override can pin stale static endpoints or duplicate the shared settings. Remove it once (in
+production, as an owner-approved manual cleanup with exact command, target, and effect).
 
 ### Grafana Datasource Provisioning
 
@@ -494,9 +498,9 @@ helm-controller recreates it (for dev, use its `<tailscale-context>`):
 kubectl --context k3d-local-cluster -n kube-system delete job helm-install-kube-prometheus-stack
 ```
 
-`failurePolicy: abort` (on the HelmChart and each overlay's HelmChartConfig, whose default overrides
-it) stops a failed release from being reinstalled. Once the cause is fixed, roll it back to the
-revision `helm history` still shows as `deployed`, then delete the Job as above:
+`failurePolicy: abort` on the `HelmChart` stops a failed release from being reinstalled. Once the
+cause is fixed, roll it back to the revision `helm history` still shows as `deployed`, then delete
+the Job as above:
 
 ```bash
 helm --kube-context k3d-local-cluster -n monitoring history kube-prometheus-stack
