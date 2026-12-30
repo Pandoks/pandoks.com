@@ -216,7 +216,7 @@ jobs:
             needs-e2e-setup: &needs-e2e-setup
               - '.github/workflows/build.yaml'
               - '.github/workflows/e2e.yaml'
-              - '.github/actions/**'
+              - '.github/actions/setup-mise/**'
               - 'packages/e2e/**'
               - 'scripts/cluster/**'
               - 'scripts/lib/**'
@@ -224,9 +224,6 @@ jobs:
               - 'go.work'
               - 'go.work.sum'
               - 'mise.toml'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
             valkey:
               - 'packages/valkey/**'
               - 'k3s/base/core/valkey.yaml'
