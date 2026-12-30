@@ -4,7 +4,6 @@ import * as github from '@pulumi/github';
 import * as hcloud from '@pulumi/hcloud';
 import * as ovh from '@ovhcloud/pulumi-ovh';
 import * as tailscale from '@pulumi/tailscale';
-import { isProduction } from '@pandoks.com/infra/stack';
 import { secrets } from './secrets.ts';
 
 // NOTE: explicit providers so no ambient token is used; disabled defaults fail anything missed
@@ -28,8 +27,6 @@ pulumi.runtime.registerResourceTransform(({ type, props, opts }) => ({
   props,
   opts: {
     ...opts,
-    protect: opts.protect ?? (isProduction ? true : undefined),
-    retainOnDelete: opts.retainOnDelete ?? (isProduction ? true : undefined),
     provider: opts.provider ?? providers[type.split(':')[0]]
   }
 }));

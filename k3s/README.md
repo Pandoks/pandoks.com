@@ -85,10 +85,8 @@ too.
 The bootstrap node writes `external-secrets/external-secrets-aws` on first boot. Changing the key in
 **dev** replaces every server on the next `pulumi up --stack dev`, wiping cluster data.
 
-**Prod** ignores user-data changes. Renaming `ExternalSecretsAccessKey` fails because
-[`protect`](https://www.pulumi.com/docs/iac/concepts/resources/options/protect/) blocks deletion.
-[`retainOnDelete`](https://www.pulumi.com/docs/iac/concepts/resources/options/retainondelete/) would
-also leave the old key active in AWS.
+**Prod** ignores user-data changes. Renaming `ExternalSecretsAccessKey` deletes the key the cluster
+still uses, so add a second one first:
 
 1. In `infra/kubernetes.ts`, keep the existing key. For prod only, create a second key for the same
    IAM user and export it as `externalSecretsAccessKey`. Merge to `main`. After Pulumi runs,
@@ -99,7 +97,7 @@ also leave the old key active in AWS.
 3. Merge `status: 'Inactive'` on the old prod key to revoke it. Verify another sync. The inactive
    key still counts toward
    [IAM's two-key limit](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html).
-   Deleting it before the next rotation requires separate approval to change its protections.
+   Remove it before the next rotation.
 
 ## Local Development
 

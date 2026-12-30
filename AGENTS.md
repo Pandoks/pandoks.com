@@ -195,10 +195,12 @@ Before calling infra, cluster, or tooling work done, check:
   `die` from `scripts/lib/log.sh`. CI-only scripts may use bash with `local` and no prefixes.
 - **TypeScript/Pulumi:** one `infra/` file per provider or responsibility, a directory once it
   outgrows one. Stack differences are `SCREAMING_SNAKE` constants from `isProduction ? a : b` at the
-  top, plus `if (isProduction)` around production-only resources. Helpers are verb-named `function`
-  declarations with destructured parameters; ones reusable outside this program (no knowledge of its
-  resources, SSM layout, state machine, or files) go in `packages/infra`, imported as
-  `@pandoks.com/infra/<file>`. `Promise.all` instead of awaiting in loops.
+  top, plus `if (isProduction)` around production-only resources. Set `protect` to `isProduction`
+  only on resources that hold data, plus `retainOnDelete` where the data must outlive them. Helpers
+  are verb-named `function` declarations with destructured parameters; ones reusable outside this
+  program (no knowledge of its resources, SSM layout, state machine, or files) go in
+  `packages/infra`, imported as `@pandoks.com/infra/<file>`. `Promise.all` instead of awaiting in
+  loops.
 - **Go:** justify every `#nosec` or `//nolint` inline.
 - **Containers and manifests:** pin Dockerfile bases, third-party images, and chart defaults as
   `image:tag@sha256:…` in files a Renovate manager matches; no image lock files. Images in raw
