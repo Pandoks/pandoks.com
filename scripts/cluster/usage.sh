@@ -22,7 +22,7 @@ usage_k3d() {
 
   printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %bup%b\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Create k3d cluster with 3 servers and 3 agents\n" >&2
+  printf "      Create k3d cluster with 1 server and 5 agents\n" >&2
   printf "      (attaches to pandoks-net docker network)\n\n" >&2
 
   printf "  %bdown%b\n" "${GREEN}" "${NORMAL}" >&2
