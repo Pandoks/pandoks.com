@@ -64,3 +64,9 @@ test('a post keeps its inlined fonts until its whole font family has loaded', as
   releaseItalic();
   await expect(inlinedGaramond).toHaveCount(0);
 });
+
+test('fonts are cached by the browser', async ({ request }) => {
+  test.skip(!process.env.CI, 'vite preview ignores _headers');
+  const response = await request.get('/fonts/Inter.woff2');
+  expect(response.headers()['cache-control']).toBe('max-age=31536000,public,immutable');
+});
