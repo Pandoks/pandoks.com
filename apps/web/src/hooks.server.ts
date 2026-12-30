@@ -13,7 +13,7 @@ export const handle: Handle = async ({ event, resolve }) => {
       if (!done) return '';
 
       const finalHtml = await injectCriticalFonts(htmlChunk);
-      return injectPrefetchHints(finalHtml);
+      return injectPrefetchHints(finalHtml, event.params.title);
     }
   });
 };
