@@ -78,6 +78,8 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
   when `k3s/`, `apps/*/kube/`, or `scripts/cluster/` change. Pages builds `apps/web` when a change
   matches `pathIncludes` in `infra/website.ts`. Argo auto-syncs everything `k3s/overlays/prod`
   renders but never prunes: deleted resources stay until pruned.
+- Production Pulumi resources are protected by default, so deleting, renaming, or replacing one
+  takes two PRs: merge `protect: false` on it first, or the deploy fails.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.
   `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
   get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
@@ -240,12 +242,12 @@ Lint and formatting belong to CI. Don't ask for comments, fallbacks, retries, or
 that can't happen, or for compatibility code for old data or deploy order during a rollout.
 
 - A new way to change production outside the `main` deploy, such as production commands added to
-  scripts or workflows, weakened `protect` or `retain`, or stage checks that confuse production with
-  other stages. The existing `deploy-infra.yaml` dispatch, `./scripts/bootstrap.sh`, and
-  `pnpm cluster deploy prod` recovery paths are intended; new callers of them aren't, except local
-  `--dry-run` previews, tests that stub Pulumi and `kubectl`, and Argo Applications in the `prod`
-  overlay that render `main`. Safe path: `isProduction` in `infra/` and the `prod` overlay in
-  `k3s/`.
+  scripts or workflows, weakened `protect` or `retain` (except on a resource the next PR removes or
+  replaces), or stage checks that confuse production with other stages. The existing
+  `deploy-infra.yaml` dispatch, `./scripts/bootstrap.sh`, and `pnpm cluster deploy prod` recovery
+  paths are intended; new callers of them aren't, except local `--dry-run` previews, tests that stub
+  Pulumi and `kubectl`, and Argo Applications in the `prod` overlay that render `main`. Safe path:
+  `isProduction` in `infra/` and the `prod` overlay in `k3s/`.
 - A new pin (a version or digest added where none was, not a bump) that Renovate can't update, or a
   new third-party download or image with no version (`releases/latest`, `:latest`). Exceptions: a
   chart's own `version:` in `Chart.yaml` and an `appVersion` that sets no image tag or download,
