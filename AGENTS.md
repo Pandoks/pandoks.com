@@ -117,6 +117,8 @@ checkout.
 - Sandboxes: `pnpm cluster sandbox <local|dev> <create|exec|run|tool|status|logs|list|delete>`.
   Repeat `--repo <name>` (GitHub reads on dev) or `--tool <name>` (workers) on `create` or `run`
   (see `scripts/cluster/README.md`).
+- [Persistent workspaces](packages/sandbox/README.md#persistent-workspaces) use native claims
+  without expiry. Deleting a workspace claim deletes its home and project files.
 
 ## Verifying
 

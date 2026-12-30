@@ -1,9 +1,11 @@
 # Sandbox
 
-First-party container images (`sandbox`, `sandbox-gateway`, `sandbox-blender`, `sandbox-firefox`),
-gateway, and e2e suite for coding-agent sandboxes running under gVisor (`runsc`). `pnpm` is a
-Corepack shim that needs registry egress on first use to fetch the version named in the repository's
-`packageManager` field. Manage sandboxes with
+Local and dev run temporary jobs and persistent workspaces under gVisor (`runsc`). The package
+`Dockerfile` builds `sandbox`, `sandbox-blender`, `sandbox-firefox`, and the four workspace images
+as named targets. `gateway/Dockerfile` builds `sandbox-gateway`.
+
+`pnpm` is a Corepack shim that needs registry egress on first use to fetch the version named in the
+repository's `packageManager` field. Manage sandboxes with
 [`pnpm cluster sandbox`](../../scripts/cluster/README.md#sandbox).
 
 ```sh
@@ -11,6 +13,58 @@ pnpm --filter @pandoks.com/sandbox local:build
 pnpm --filter @pandoks.com/sandbox local:push
 pnpm --filter @pandoks.com/sandbox test
 ```
+
+Run the [sandbox e2e suite](../e2e/README.md#running-a-suite) with all eight local images.
+
+## Persistent Workspaces
+
+Each profile has an on-demand pool with zero idle pods. `workspace-coding` includes Git, `gh`,
+Node.js, T3 Code (`t3`), Claude Code (`claude`), Codex (`codex`), and OpenCode (`opencode`). The
+other profiles add Blender (`workspace-blender`), FFmpeg and ffprobe (`workspace-video`), or
+Playwright Core and Firefox (`workspace-web`).
+
+Workspaces deny ingress and egress, including DNS and the sandbox gateway. They receive no gateway
+token or model credentials. Provider sign-in and remote model calls are unavailable. Agent CLIs can
+run concurrently in separate Git worktrees and share the pod's 2 CPUs and 2 GiB of memory. Codex's
+command sandbox cannot create a nested user namespace under this gVisor configuration.
+
+Create a claim without `spec.lifecycle.shutdownTime` for no expiry. The CLI's `create` and `run`
+still create temporary sandboxes. For dev, replace `k3d-local-cluster` with
+`dev-cluster.tailb2c81d.ts.net` and `sandbox local` with `sandbox dev`.
+
+```sh
+kubectl --context k3d-local-cluster -n sandbox create -f - <<'YAML'
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxClaim
+metadata:
+  name: my-workspace
+spec:
+  warmPoolRef:
+    name: workspace-coding
+YAML
+kubectl --context k3d-local-cluster -n sandbox wait --for=condition=Ready sandboxclaim/my-workspace --timeout=5m
+pnpm cluster sandbox local status my-workspace
+pnpm cluster sandbox local exec my-workspace -- git init /workspace/app
+```
+
+Keep repositories in subdirectories because root owns `/workspace`. Suspension and failed pod
+replacement preserve `/home/sandbox` (including any saved credentials) and `/workspace` on the same
+healthy node. Processes and `/tmp` are lost. `local-path` neither enforces the 10 GiB home and 20
+GiB workspace requests nor protects against node loss.
+
+Patch the backing `Sandbox` to suspend and resume, then check that the repository survived.
+
+```sh
+kubectl --context k3d-local-cluster -n sandbox patch sandbox my-workspace --type=merge -p '{"spec":{"operatingMode":"Suspended"}}'
+kubectl --context k3d-local-cluster -n sandbox wait --for=delete pod/my-workspace --timeout=90s
+
+kubectl --context k3d-local-cluster -n sandbox patch sandbox my-workspace --type=merge -p '{"spec":{"operatingMode":"Running"}}'
+kubectl --context k3d-local-cluster -n sandbox wait --for=condition=Ready sandboxclaim/my-workspace --timeout=5m
+pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
+```
+
+**Deleting the claim removes both volumes and their contents.** Release it with
+`pnpm cluster sandbox local delete my-workspace`.
 
 ## Gateway
 
@@ -61,7 +115,7 @@ HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Ga
 `create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
 `get,list,create,delete` on `sandboxclaims` in `sandbox`.
 
-All sandboxes share the gateway's 512 tunnel slots, 8 LLM request slots, and 8 concurrent run
+Gateway clients share the gateway's 512 tunnel slots, 8 LLM request slots, and 8 concurrent run
 transfer slots, so if one sandbox holds all slots of a kind, others get `503` for those requests
 until that sandbox finishes, is deleted, or expires. `/github/token` has no request cap, so one
 sandbox can exhaust the App's GitHub rate limit for all. Very large requests from one sandbox can
@@ -69,7 +123,7 @@ exhaust gateway memory and force a restart, dropping every sandbox's connections
 
 ## Tool Workers
 
-Agent sandboxes include `sandbox-run`:
+Temporary agent sandboxes include `sandbox-run`:
 
 ```sh
 sandbox-run <tool> <input-path> <output-path>

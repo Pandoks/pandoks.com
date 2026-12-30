@@ -54,6 +54,22 @@ on:
         description: 'Image · sandbox-firefox'
         type: boolean
         default: false
+      workspace-coding:
+        description: 'Image · workspace-coding'
+        type: boolean
+        default: false
+      workspace-blender:
+        description: 'Image · workspace-blender'
+        type: boolean
+        default: false
+      workspace-video:
+        description: 'Image · workspace-video'
+        type: boolean
+        default: false
+      workspace-web:
+        description: 'Image · workspace-web'
+        type: boolean
+        default: false
       postgres-chart:
         description: 'Chart · postgres'
         type: boolean

@@ -24,7 +24,7 @@ on:
         description: JSON list of the unit test jobs to run.
         value: ${{ jobs.detect.outputs.unit-tests }}
       images:
-        description: JSON list of the images to build, test and publish, each {"name","package","path"}.
+        description: JSON list of the images to build, test and publish, each {"name","package","path"} and optionally "target".
         value: ${{ jobs.detect.outputs.images }}
       charts:
         description: JSON list of the charts to publish, each {"name","path"}.
@@ -201,17 +201,26 @@ jobs:
               - 'packages/clickhouse/keeper/**'
             clickhouse-backup:
               - 'packages/clickhouse/backup/**'
-            sandbox:
+            sandbox: &sandbox-image
               - 'packages/sandbox/Dockerfile'
               - 'packages/sandbox/sandbox-run.sh'
             sandbox-gateway:
               - 'packages/sandbox/gateway/**'
             sandbox-blender:
+              - 'packages/sandbox/Dockerfile'
               - 'packages/sandbox/worker.sh'
               - 'packages/sandbox/blender/**'
             sandbox-firefox:
+              - 'packages/sandbox/Dockerfile'
               - 'packages/sandbox/worker.sh'
-              - 'packages/sandbox/firefox/**'
+            workspace-coding:
+              - *sandbox-image
+            workspace-blender:
+              - *sandbox-image
+            workspace-video:
+              - *sandbox-image
+            workspace-web:
+              - *sandbox-image
 
       - id: chart-changes
         if: github.event_name != 'workflow_dispatch'
@@ -282,10 +291,14 @@ jobs:
             {"name":"clickhouse","package":"clickhouse","path":"./packages/clickhouse/clickhouse/Dockerfile"},
             {"name":"clickhouse-keeper","package":"clickhouse","path":"./packages/clickhouse/keeper/Dockerfile"},
             {"name":"clickhouse-backup","package":"clickhouse","path":"./packages/clickhouse/backup/Dockerfile"},
-            {"name":"sandbox","package":"sandbox","path":"./packages/sandbox/Dockerfile"},
+            {"name":"sandbox","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"sandbox"},
             {"name":"sandbox-gateway","package":"sandbox","path":"./packages/sandbox/gateway/Dockerfile"},
-            {"name":"sandbox-blender","package":"sandbox","path":"./packages/sandbox/blender/Dockerfile"},
-            {"name":"sandbox-firefox","package":"sandbox","path":"./packages/sandbox/firefox/Dockerfile"}
+            {"name":"sandbox-blender","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"sandbox-blender"},
+            {"name":"sandbox-firefox","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"sandbox-firefox"},
+            {"name":"workspace-coding","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-coding"},
+            {"name":"workspace-blender","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-blender"},
+            {"name":"workspace-video","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-video"},
+            {"name":"workspace-web","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-web"}
           ]'
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             selected=$(jq -c 'to_entries | map(select(.value == true) | .key)' <<<"${DISPATCH}")

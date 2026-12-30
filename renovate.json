@@ -243,7 +243,7 @@
       "groupName": "blender",
       "dependencyDashboardApproval": true,
       "prBodyNotes": [
-        "Update BLENDER_SHA256 in `packages/sandbox/blender/Dockerfile` from the release's SHA-256 list for linux-x64."
+        "Update BLENDER_SHA256 in `packages/sandbox/Dockerfile` from the release's SHA-256 list for linux-x64."
       ]
     },
     {

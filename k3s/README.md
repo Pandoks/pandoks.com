@@ -23,7 +23,7 @@ k3s/
     monitoring/              # HAProxy Grafana dashboards
   overlays/                  # deploy <env> (includes base + bootstrap/<env>)
     local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
-    sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, gateway (4Gi local-path PVC), templates, warm/detached/blender/blender-gpu/firefox pools
+    sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, gateway (4Gi local-path PVC), templates, job and workspace pools
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
     dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, CLIProxyAPI egress Service, GitHub App)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
@@ -80,12 +80,12 @@ kubectl --context <tailscale-context> get pods
 ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Make
-`ghcr.io/pandoks/sandbox`, `ghcr.io/pandoks/sandbox-gateway`, `ghcr.io/pandoks/sandbox-blender`, and
-`ghcr.io/pandoks/sandbox-firefox` public in GitHub Packages settings right after each package’s
-first publish on `main`. `maintenance.yaml` pulls every package anonymously, the sandbox e2e suite
-defaults to each package’s `:latest` image without its image flag, and dev pulls them without a pull
-secret.
+For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Under
+`ghcr.io/pandoks/`, make `sandbox`, `sandbox-gateway`, `sandbox-blender`, `sandbox-firefox`,
+`workspace-coding`, `workspace-blender`, `workspace-video`, and `workspace-web` public in GitHub
+Packages settings right after each package’s first publish on `main`. `maintenance.yaml` pulls every
+package anonymously, the sandbox e2e suite defaults to each package’s `:latest` image without its
+image flag, and dev pulls them without a pull secret.
 
 `sandbox-gateway` runs as a single `Recreate` replica with a `4Gi` `ReadWriteOnce` `local-path` PVC
 (`sandbox-gateway-data`) for short-lived tool-run I/O with no backups.
