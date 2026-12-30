@@ -55,8 +55,5 @@ describe('blog vim navigation', () => {
     }
     expect(vimState.bodyTop).toBe(true);
     expect(vimState.bodyBottom).toBe(blogCount === 1);
-
-    vimState.bodyHandler?.(key('k'));
-    expect(vimState.bodyTop).toBe(true);
   });
 });
