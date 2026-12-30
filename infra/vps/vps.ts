@@ -19,6 +19,7 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
         pools: {
           'control-plane': {
             role: 'control-plane',
+            // NOTE: 3 servers tolerate 1 failure and 5 tolerate 2, regardless of worker count
             machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), count: 0 }]
           },
           worker: {

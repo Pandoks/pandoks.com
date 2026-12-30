@@ -16,7 +16,8 @@ export default defineConfig({
     enhancedImages(),
     sveltekit({
       adapter: adapter(),
-      paths: { relative: false }
+      paths: { relative: false },
+      inlineStyleThreshold: 50000
     }),
     viteStaticCopy({
       // don't point to static directory, point to finished build directory (static -> / after build)

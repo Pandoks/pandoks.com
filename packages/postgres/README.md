@@ -205,7 +205,7 @@ metadata:
   namespace: kube-system
 spec:
   chart: oci://${ImageRegistry}/charts/postgres
-  version: 0.1.5
+  version: 0.1.10
   targetNamespace: &namespace myapp
   createNamespace: true
   failurePolicy: abort

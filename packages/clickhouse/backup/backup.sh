@@ -35,6 +35,14 @@ rclone_cmd() {
     "$@"
 }
 
+backup_root=":s3:${BACKUP_BUCKET}${clean_backup_path}"
+
+# NOTE: ClickHouse writes .backup last, so an interrupted backup doesn't have one
+completed_backups() {
+  rclone_cmd lsf --recursive --files-only --include "/*/.backup" "${backup_root}/$1/"
+}
+
+base_backup_url=""
 settings=""
 if [ "${BACKUP_TYPE}" != "full" ]; then
   echo "Getting backup base for ${BACKUP_TYPE} backup..."
@@ -43,34 +51,16 @@ if [ "${BACKUP_TYPE}" != "full" ]; then
     base_backup_type="diff"
   fi
 
-  base_backup=$(
-    { clickhouse-client \
-      --host "${clickhouse_host}" \
-      --user user \
-      --password "${CLICKHOUSE_CLIENT_PASSWORD}" \
-      --param_prefix="${base_url}/${base_backup_type}/" \
-      --query "SELECT name
-                   FROM system.backups
-                  WHERE status = 'BACKUP_CREATED'
-                    AND startsWith(name, concat('S3(''', {prefix:String}))
-                  ORDER BY end_time DESC
-                  LIMIT 1" \
-      --format=TSVRaw 2> /dev/null || true; } \
-      | tr -d '\r\n'
-  )
+  completed_bases=$(completed_backups "${base_backup_type}")
+  base_backup=$(printf '%s\n' "${completed_bases}" | sort | tail -n 1)
 
   if [ -n "${base_backup}" ]; then
-    # NOTE: we extract the S3 URL and discard the old s3 credentials so you can change change buckets later on
-    base_backup_url=$(printf '%s\n' "${base_backup}" | sed -e "s/^S3('\([^']*\)'.*/\1/")
-    if [ -n "${base_backup_url}" ]; then
-      echo "Found ${base_backup_type} base backup at ${base_backup_url}"
-      settings="SETTINGS base_backup = S3('${base_backup_url}', '${S3_ACCESS_KEY}', '${S3_SECRET_KEY}'),
+    base_backup_url="${base_url}/${base_backup_type}/${base_backup%/.backup}"
+    echo "Found ${base_backup_type} base backup at ${base_backup_url}"
+    settings="SETTINGS base_backup = S3({base_backup_url:String}, {s3_access_key:String}, {s3_secret_key:String}),
                 use_same_password_for_base_backup = 1"
-    else
-      echo "Unable to parse ${base_backup_type} base backup; running full backup instead"
-    fi
   else
-    echo "No ${base_backup_type} base backup found; running full backup instead"
+    echo "No ${base_backup_type} base backup exists yet; running full backup instead"
   fi
 fi
 
@@ -80,32 +70,36 @@ clickhouse-client \
   --host "${clickhouse_host}" \
   --user user \
   --password "${CLICKHOUSE_CLIENT_PASSWORD}" \
+  --param_backup_url="${base_url}/${BACKUP_TYPE}/${timestamp}" \
+  --param_base_backup_url="${base_backup_url}" \
+  --param_s3_access_key="${S3_ACCESS_KEY}" \
+  --param_s3_secret_key="${S3_SECRET_KEY}" \
   --query "BACKUP ALL EXCEPT DATABASES system, INFORMATION_SCHEMA, information_schema
                ON CLUSTER '${CLUSTER_NAME}'
-               TO S3('${base_url}/${BACKUP_TYPE}/${timestamp}', '${S3_ACCESS_KEY}', '${S3_SECRET_KEY}')
+               TO S3({backup_url:String}, {s3_access_key:String}, {s3_secret_key:String})
            ${settings}"
 echo "✓ Backup complete"
 
 echo "Cleaning up old backups..."
-rel_path="${clean_backup_path#/}"
-target_path="${rel_path:+${rel_path}/}${BACKUP_TYPE}/"
-if ! entries=$(rclone_cmd lsf --dirs-only --format=p --max-depth 1 ":s3:${BACKUP_BUCKET}/${target_path}" | sed 's#/$##' | sed "/^$/d" | sed "s#^#${target_path}#" | sort); then
-  echo "⚠️  Failed to enumerate existing backups; skipping retention cleanup"
+if ! completed=$(completed_backups "${BACKUP_TYPE}") \
+  || ! entries=$(rclone_cmd lsf --dirs-only "${backup_root}/${BACKUP_TYPE}/") \
+  || ! dependents=$(rclone_cmd cat --head 4096 --include "/{diff,incr}/*/.backup" "${backup_root}/"); then
+  echo "⚠️  Failed to read existing backups; skipping retention cleanup"
   exit 0
 fi
-echo "Entries found:"
-echo "${entries}"
 
-count=$(printf '%s\n' "${entries}" | grep -c '.')
-if [ "${count}" -gt "${RETENTION}" ]; then
-  backups_to_delete=$(printf '%s\n' "${entries}" | head -n $((count - RETENTION)))
-  echo "Deleting backups:"
-  echo "${backups_to_delete}"
-  printf '%s\n' "${backups_to_delete}" | while read -r victim; do
-    rclone_cmd purge ":s3:${BACKUP_BUCKET}/${victim}" > /dev/null 2>&1 \
-      || rclone_cmd delete --rmdirs ":s3:${BACKUP_BUCKET}/${victim}"
-  done
-  echo "✓ Backup cleanup complete"
-else
-  echo "✓ No backups to cleanup"
-fi
+oldest_kept=$(printf '%s\n' "${completed}" | sort -r | sed -n "${RETENTION}s#/.backup##p")
+printf '%s\n' "${entries}" | awk -v oldest_kept="${oldest_kept}" 'NF && $0 < oldest_kept' | while IFS= read -r entry; do
+  victim="${BACKUP_TYPE}/${entry%/}"
+  case "${dependents}" in
+    *"/${victim}"*)
+      echo "Keeping ${victim}; a newer backup is based on it"
+      ;;
+    *)
+      echo "Deleting ${victim}"
+      rclone_cmd purge "${backup_root}/${victim}" > /dev/null 2>&1 \
+        || rclone_cmd delete --rmdirs "${backup_root}/${victim}"
+      ;;
+  esac
+done
+echo "✓ Backup cleanup complete"
