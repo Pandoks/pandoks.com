@@ -660,6 +660,17 @@ pgdog:
   readWriteSplit: include_primary_if_replica_banned
 ```
 
+### Client Disconnected Mid-Transaction
+
+`terminating connection due to idle-in-transaction timeout` means a `client` session sat idle inside
+an open transaction for 60 seconds, which includes waiting between reads from a cursor. With
+node-postgres, a checked-out client without an `error` listener then makes the whole process exit.
+If a transaction has to pause longer, raise its limit inside it:
+
+```sql
+SET LOCAL idle_in_transaction_session_timeout = '10min';
+```
+
 ## Local Development
 
 Local k3d clusters pull the images and chart from the local registry (`localhost:12345` on your
