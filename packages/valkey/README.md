@@ -159,8 +159,9 @@ configure the users that can access the cluster.
 
 [valkey.conf](./chart/files/valkey.conf) is used to configure the valkey cluster.
 
-`cluster_state` stays `ok` when a master without a replica dies and only its keys fail.
-`cluster_slots_ok` is 16384 only when every key is served.
+With `cluster-require-full-coverage no`, `cluster_state` stays `ok` when a master without a replica
+dies and only its keys fail. `cluster_slots_ok` drops below 16384 once the other masters notice,
+after `cluster-node-timeout`.
 
 For more information about the configuration options, visit
 [valkey.io/topics/configuration](https://valkey.io/topics/valkey.conf/).
