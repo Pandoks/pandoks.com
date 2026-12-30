@@ -47,6 +47,33 @@ test('the wallet spotlight turns on only near the wallets', async ({ page }) => 
   await expect(wallet).toHaveCSS('background-image', 'none');
 });
 
+test('pages never fall back to another font while the full fonts load', async ({ page }) => {
+  let releaseFonts = () => {};
+  const fontsReleased = new Promise<void>((resolve) => (releaseFonts = resolve));
+  await page.route('**/fonts/*-Italic.woff2', async (route) => {
+    await fontsReleased;
+    await route.continue();
+  });
+
+  await page.goto('/blog/the-human-experience', { waitUntil: 'domcontentloaded' });
+  await expect(async () => {
+    await page.keyboard.press('l');
+    await expect(page.getByRole('link', { name: 'Work' })).toHaveClass(/bg-highlight/, {
+      timeout: 100
+    });
+  }).toPass();
+  await page.evaluate(() => document.fonts.load('1em "EB Garamond"'));
+  const inlinedFonts = page.locator('style[data-critical-font]');
+  await expect(inlinedFonts).toHaveCount(3);
+
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL('/work');
+  await expect(inlinedFonts).toHaveCount(2);
+
+  releaseFonts();
+  await expect(inlinedFonts).toHaveCount(0);
+});
+
 test('fonts are cached by the browser', async ({ request }) => {
   test.skip(!process.env.CI, 'vite preview ignores _headers');
   const response = await request.get('/fonts/Inter.woff2');

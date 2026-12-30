@@ -1,7 +1,7 @@
 <script lang="ts">
   import '../app.css';
   import { page } from '$app/state';
-  import { afterNavigate, goto } from '$app/navigation';
+  import { afterNavigate, goto, onNavigate } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { onMount } from 'svelte';
   import { setVimState } from '#lib/vim.svelte.js';
@@ -10,12 +10,23 @@
 
   const { children }: LayoutProps = $props();
 
-  onMount(() => {
-    for (const [key, { file, family, weight, style }] of Object.entries(FONTS)) {
-      void new FontFace(family, `url(/fonts/${file})`, { weight, style }).load().then(() => {
-        document.querySelector(`style[data-critical-font="${key}"]`)?.remove();
-      });
-    }
+  let fontsLoaded = false;
+
+  onMount(async () => {
+    await Promise.all(
+      Object.values(FONTS).map(({ family, style }) =>
+        document.fonts.load(`${style} 1em "${family}"`)
+      )
+    );
+    for (const style of document.querySelectorAll('style[data-critical-font]')) style.remove();
+    fontsLoaded = true;
+  });
+
+  // NOTE: a page only inlines its own characters, so until the full fonts load, open the next page from its HTML
+  onNavigate(({ to }) => {
+    if (fontsLoaded || !to) return;
+    location.href = to.url.href;
+    return new Promise(() => {});
   });
 
   const navLinks = [
