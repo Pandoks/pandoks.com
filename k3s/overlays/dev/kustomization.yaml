@@ -4,6 +4,7 @@ resources:
   - ../cluster
   - ../../bootstrap/dev
   - ../sandbox
+  - ../workspace-access/dev
   - sandbox-gateway.yaml
 patches:
   - target:

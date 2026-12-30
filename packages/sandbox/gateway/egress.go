@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -61,6 +62,12 @@ func newEgressProxy(allowlist map[string]struct{}) *egressProxy {
 		},
 		sem: make(chan struct{}, maxConcurrentTunnels),
 	}
+}
+
+func newWorkspaceEgressProxy(allowlist, workspaceHosts map[string]struct{}) *egressProxy {
+	hosts := maps.Clone(allowlist)
+	maps.Copy(hosts, workspaceHosts)
+	return newEgressProxy(hosts)
 }
 
 func (proxy *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {

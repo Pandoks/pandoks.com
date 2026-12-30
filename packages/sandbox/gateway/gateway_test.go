@@ -137,6 +137,44 @@ func TestEgressProxyRejections(t *testing.T) {
 	}
 }
 
+func TestWorkspaceHostsStayOffSharedEgress(t *testing.T) {
+	allowlist := map[string]struct{}{"github.com": {}}
+	workspace := newWorkspaceEgressProxy(allowlist, map[string]struct{}{"api.anthropic.com": {}})
+	shared := newEgressProxy(allowlist)
+
+	for _, tc := range []struct {
+		name       string
+		proxy      *egressProxy
+		host       string
+		wantStatus int
+	}{
+		{"workspace provider host", workspace, "api.anthropic.com", http.StatusBadGateway},
+		{"workspace developer host", workspace, "github.com", http.StatusBadGateway},
+		{"workspace unlisted subdomain", workspace, "sub.api.anthropic.com", http.StatusForbidden},
+		{"shared provider host", shared, "api.anthropic.com", http.StatusForbidden},
+		{"shared developer host", shared, "github.com", http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.proxy.dialer.Resolver = &net.Resolver{
+				PreferGo: true,
+				Dial: func(context.Context, string, string) (net.Conn, error) {
+					return nil, errors.New("resolver unavailable")
+				},
+			}
+			srv := httptest.NewServer(tc.proxy)
+			defer srv.Close()
+
+			conn, _, resp := sendRawConnect(t, strings.TrimPrefix(srv.URL, "http://"),
+				"CONNECT "+tc.host+":443 HTTP/1.1\r\nHost: "+tc.host+":443\r\n\r\n")
+			defer func() { _ = conn.Close() }()
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("CONNECT %s status = %d, want %d", tc.host, resp.StatusCode, tc.wantStatus)
+			}
+		})
+	}
+}
+
 func TestEgressDialControl(t *testing.T) {
 	cases := []struct {
 		name        string

@@ -70,6 +70,14 @@ on:
         description: 'Image · workspace-web'
         type: boolean
         default: false
+      workspace-access:
+        description: 'Image · workspace-access'
+        type: boolean
+        default: false
+      workspace-ardia:
+        description: 'Image · workspace-ardia'
+        type: boolean
+        default: false
       postgres-chart:
         description: 'Chart · postgres'
         type: boolean

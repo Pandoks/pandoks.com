@@ -48,6 +48,8 @@ jobs:
           - workspace-blender
           - workspace-video
           - workspace-web
+          - workspace-access
+          - workspace-ardia
           - charts/postgres
           - charts/valkey
           - charts/clickhouse

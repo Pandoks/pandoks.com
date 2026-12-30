@@ -42,12 +42,17 @@ mise exec -- go tool ginkgo -p ./packages/sandbox/e2e -- \
   --workspace-coding-image=local-registry:5000/workspace-coding:latest \
   --workspace-blender-image=local-registry:5000/workspace-blender:latest \
   --workspace-video-image=local-registry:5000/workspace-video:latest \
-  --workspace-web-image=local-registry:5000/workspace-web:latest
+  --workspace-web-image=local-registry:5000/workspace-web:latest \
+  --workspace-access-image=local-registry:5000/workspace-access:latest
 ```
 
-Each run reads the chart or overlay from the checkout. Omitted image flags default to main's images
-on GHCR, which are `linux/amd64` only. On Apple Silicon, pass every image and rebuild and push any
-image you change.
+The workspace access specs need `curl`, `ssh`, and `ssh-keygen`. The Ardia spec skips unless you add
+`--workspace-ardia-image=local-registry:5000/workspace-ardia:latest` on a
+[prepared cluster](../../k3s/README.md#workspace-access).
+
+Each run reads the chart or overlay from the checkout. Other omitted image flags default to main's
+images on GHCR, which are `linux/amd64` only. On Apple Silicon, pass every image and rebuild and
+push any image you change.
 
 Run some specs with `--label-filter`, list them with `--dry-run -v`, and tear the cluster down with
 `pnpm local:destroy`.

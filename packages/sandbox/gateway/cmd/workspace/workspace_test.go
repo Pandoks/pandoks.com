@@ -1,0 +1,516 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+)
+
+const (
+	testHost = "workspaces.example.ts.net"
+	alice    = "alice@example.com"
+	bob      = "bob@example.com"
+	mallory  = "mallory@example.com"
+
+	templateJSON = `{"metadata":{"name":"workspace-coding"},"spec":{
+		"networkPolicyManagement":"Unmanaged","failedPodPolicy":"Recreate",
+		"podTemplate":{
+			"metadata":{"labels":{"app.kubernetes.io/name":"workspace","app.kubernetes.io/part-of":"sandbox","app.kubernetes.io/component":"coding"}},
+			"spec":{
+				"runtimeClassName":"gvisor","automountServiceAccountToken":false,"enableServiceLinks":false,
+				"dnsPolicy":"None","dnsConfig":{"nameservers":["127.0.0.1"]},
+				"securityContext":{"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+				"containers":[{
+					"name":"sandbox","image":"registry/workspace-coding:latest","imagePullPolicy":"Always",
+					"env":[{"name":"HOME","value":"/home/sandbox"}],
+					"securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}},
+					"resources":{"requests":{"cpu":"500m","memory":"512Mi","ephemeral-storage":"256Mi"},"limits":{"cpu":"2","memory":"2Gi","ephemeral-storage":"4Gi"}},
+					"volumeMounts":[{"name":"home","mountPath":"/home/sandbox"},{"name":"workspace","mountPath":"/workspace"},{"name":"tmp","mountPath":"/tmp"}]
+				}],
+				"volumes":[{"name":"tmp","emptyDir":{}}]
+			}
+		},
+		"volumeClaimTemplates":[
+			{"metadata":{"name":"home"},"spec":{"accessModes":["ReadWriteOnce"],"storageClassName":"local-path","resources":{"requests":{"storage":"10Gi"}}}},
+			{"metadata":{"name":"workspace"},"spec":{"accessModes":["ReadWriteOnce"],"storageClassName":"local-path","resources":{"requests":{"storage":"20Gi"}}}}
+		]}}`
+)
+
+// fakeKube stores what the API writes, applies JSON merge patches and pages lists like the Kubernetes API.
+type fakeKube struct {
+	mu       sync.Mutex
+	objects  map[string]map[string]any
+	template string
+	failPost string
+}
+
+func merge(target, patch map[string]any) {
+	for key, value := range patch {
+		child, isMap := value.(map[string]any)
+		existing, hasMap := target[key].(map[string]any)
+		if isMap && hasMap {
+			merge(existing, child)
+		} else {
+			target[key] = value
+		}
+	}
+}
+
+func (fake *fakeKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	var input map[string]any
+	if r.Method == http.MethodPost || r.Method == http.MethodPatch {
+		if err := json.UnmarshalRead(r.Body, &input); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	path := r.URL.Path
+	object := fake.objects[path]
+	switch {
+	case r.Header.Get("Authorization") != "Bearer test-token":
+		http.Error(w, "", http.StatusUnauthorized)
+	case strings.HasPrefix(path, templatesPath+"/"):
+		_, _ = io.WriteString(w, fake.template)
+	case path == limitRangePath:
+		_, _ = io.WriteString(w, `{"spec":{"limits":[{"type":"Container","max":{"cpu":"2","memory":"2Gi"}}]}}`)
+	case r.Method == http.MethodPost && path == fake.failPost:
+		w.WriteHeader(http.StatusInternalServerError)
+	case r.Method == http.MethodPost:
+		metadata := input["metadata"].(map[string]any)
+		metadata["uid"] = "uid-" + metadata["name"].(string)
+		fake.objects[path+"/"+metadata["name"].(string)] = input
+		_ = json.MarshalWrite(w, input)
+	case path == sandboxesPath || path == podsPath:
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		items, metadata, last := []any{}, map[string]any{}, ""
+		for _, key := range slices.Sorted(maps.Keys(fake.objects)) {
+			if !strings.HasPrefix(key, path+"/") || key <= r.URL.Query().Get("continue") {
+				continue
+			}
+			if limit > 0 && len(items) == limit {
+				metadata["continue"] = last
+				break
+			}
+			items, last = append(items, fake.objects[key]), key
+		}
+		_ = json.MarshalWrite(w, map[string]any{"metadata": metadata, "items": items})
+	case object == nil:
+		w.WriteHeader(http.StatusNotFound)
+	case r.Method == http.MethodDelete:
+		delete(fake.objects, path)
+	default:
+		merge(object, input)
+		_ = json.MarshalWrite(w, object)
+	}
+}
+
+func newTestServer(t *testing.T) (*server, *fakeKube) {
+	t.Helper()
+	fake := &fakeKube{objects: map[string]map[string]any{}, template: templateJSON}
+	api := httptest.NewTLSServer(fake)
+	t.Cleanup(api.Close)
+
+	credentials := t.TempDir()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: api.Certificate().Raw})
+	for name, data := range map[string][]byte{"ca.crt": ca, "token": []byte("test-token\n")} {
+		if err := os.WriteFile(filepath.Join(credentials, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kube, err := newKubeClient(api.URL, credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &server{
+		kube: kube, host: testHost, users: []string{alice, bob}, usersFile: alice + "\n" + bob + "\n", registries: []string{"ghcr.io"},
+		maxStorage: "100Gi", relayHost: "relay.example.ts.net", relayPort: "22", relayKey: "ssh-ed25519 RELAY",
+	}, fake
+}
+
+func call(t *testing.T, handler http.Handler, user, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(data)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	req.Host = testHost
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(identityHeader, user)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, req)
+	var result map[string]any
+	if recorder.Body.Len() > 0 {
+		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+			t.Fatalf("%s %s returned %q: %v", method, path, recorder.Body, err)
+		}
+	}
+	return recorder.Code, result
+}
+
+func mustCreate(t *testing.T, handler http.Handler, user, name, key string) map[string]any {
+	t.Helper()
+	status, view := call(t, handler, user, "POST", "/api/workspaces", map[string]any{"name": name, "profile": "coding", "publicKeys": []string{key}})
+	if status != http.StatusCreated {
+		t.Fatalf("create %s for %s = %d %v", name, user, status, view)
+	}
+	return view
+}
+
+func lookupKey(srv *server, fingerprint string) (int, string) {
+	req := httptest.NewRequest("GET", "/authorized-keys", nil)
+	query := req.URL.Query()
+	query.Set("fingerprint", fingerprint)
+	query.Set("users", srv.usersFile)
+	req.URL.RawQuery = query.Encode()
+	recorder := httptest.NewRecorder()
+	srv.relayHandler().ServeHTTP(recorder, req)
+	return recorder.Code, recorder.Body.String()
+}
+
+func TestRequestsNeedOneInvitedTailscaleUser(t *testing.T) {
+	srv, fake := newTestServer(t)
+	handler := srv.publicHandler()
+
+	for _, tc := range []struct {
+		name    string
+		method  string
+		host    string
+		headers http.Header
+		want    int
+	}{
+		{"invited", "GET", testHost, http.Header{identityHeader: {alice}}, 200},
+		{"no identity", "GET", testHost, http.Header{}, 401},
+		{"empty identity", "GET", testHost, http.Header{identityHeader: {""}}, 403},
+		{"uninvited", "GET", testHost, http.Header{identityHeader: {mallory}}, 403},
+		{"different case", "GET", testHost, http.Header{identityHeader: {"Alice@example.com"}}, 403},
+		{"duplicate header", "GET", testHost, http.Header{identityHeader: {alice, alice}}, 401},
+		{"joined users", "GET", testHost, http.Header{identityHeader: {alice + ", " + bob}}, 403},
+		{"funnel", "GET", testHost, http.Header{identityHeader: {alice}, funnelHeader: {"?1"}}, 401},
+		{"wrong host", "GET", "evil.example", http.Header{identityHeader: {alice}}, 421},
+		{"cross-site post", "POST", testHost, http.Header{identityHeader: {alice}, "Sec-Fetch-Site": {"cross-site"}}, 403},
+		{"cross-origin post", "POST", testHost, http.Header{identityHeader: {alice}, "Origin": {"https://evil.example"}}, 403},
+		{"form post", "POST", testHost, http.Header{identityHeader: {alice}, "Content-Type": {"text/plain"}}, 415},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/api/workspaces", strings.NewReader("{}"))
+			req.Host = tc.host
+			req.Header = tc.headers
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, req)
+			if recorder.Code != tc.want {
+				t.Fatalf("status = %d %s, want %d", recorder.Code, recorder.Body, tc.want)
+			}
+		})
+	}
+	if len(fake.objects) != 0 {
+		t.Fatalf("a refused request created %v", slices.Collect(maps.Keys(fake.objects)))
+	}
+}
+
+func TestOwnersCannotTouchEachOther(t *testing.T) {
+	srv, fake := newTestServer(t)
+	handler := srv.publicHandler()
+	aliceKey, bobKey, spareKey := newUserKey(t), newUserKey(t), newUserKey(t)
+	first := mustCreate(t, handler, alice, "app", aliceKey.public)
+	second := mustCreate(t, handler, alice, "video", aliceKey.public)
+	bobID := mustCreate(t, handler, bob, "app", bobKey.public)["id"].(string)
+
+	path := "/api/workspaces/" + first["id"].(string)
+	before := fmt.Sprint(fake.objects)
+	for _, tc := range []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", path, nil},
+		{"POST", path + "/suspend", nil},
+		{"POST", path + "/resume", nil},
+		{"PUT", path + "/keys", map[string]any{"publicKeys": []string{spareKey.public}}},
+		{"DELETE", path, nil},
+	} {
+		if status, body := call(t, handler, bob, tc.method, tc.path, tc.body); status != http.StatusNotFound {
+			t.Errorf("bob %s %s = %d %v, want 404", tc.method, tc.path, status, body)
+		}
+	}
+	if after := fmt.Sprint(fake.objects); after != before {
+		t.Fatal("bob's requests changed stored objects")
+	}
+	if _, list := call(t, handler, bob, "GET", "/api/workspaces", nil); len(list["workspaces"].([]any)) != 1 {
+		t.Fatalf("bob lists %v", list)
+	}
+
+	stolen := map[string]any{"name": "steal", "profile": "coding", "publicKeys": []string{aliceKey.normalized + " renamed"}}
+	if status, _ := call(t, handler, bob, "POST", "/api/workspaces", stolen); status != http.StatusConflict {
+		t.Fatalf("bob registering alice's key = %d, want 409", status)
+	}
+
+	status, line := lookupKey(srv, aliceKey.fingerprint)
+	want := fmt.Sprintf(`permitopen="%s.sandbox.svc.cluster.local:2222"`, first["id"])
+	wantSecond := fmt.Sprintf(`permitopen="%s.sandbox.svc.cluster.local:2222"`, second["id"])
+	if status != 200 || !strings.HasPrefix(line, "restrict,port-forwarding,permitopen=") || strings.Count(line, "permitopen=") != 2 ||
+		!strings.Contains(line, want) || !strings.Contains(line, wantSecond) {
+		t.Fatalf("relay lookup = %d %q", status, line)
+	}
+	if status, line := lookupKey(srv, bobKey.fingerprint); status != 200 || strings.Count(line, "permitopen=") != 1 || !strings.Contains(line, bobID) {
+		t.Fatalf("bob's relay lookup = %d %q", status, line)
+	}
+	if status, line := lookupKey(srv, spareKey.fingerprint); status != 404 {
+		t.Fatalf("unknown key = %d %q", status, line)
+	}
+
+	if status, body := call(t, handler, alice, "PUT", path+"/keys", map[string]any{"publicKeys": []string{spareKey.public}}); status != 200 {
+		t.Fatalf("replace keys = %d %v", status, body)
+	}
+	if keys := mountedFiles(t, fake, first["id"].(string))["authorized_keys"]; strings.TrimSpace(keys) != spareKey.normalized {
+		t.Fatalf("authorized_keys = %q", keys)
+	}
+
+	srv.users = []string{bob}
+	if status, line := lookupKey(srv, spareKey.fingerprint); status != 403 {
+		t.Fatalf("a user removed from the allowlist = %d %q, want 403", status, line)
+	}
+}
+
+func TestSharedKeyOpensNothing(t *testing.T) {
+	srv, fake := newTestServer(t)
+	aliceKey, bobKey := newUserKey(t), newUserKey(t)
+	mustCreate(t, srv.publicHandler(), alice, "app", aliceKey.public)
+	id := mustCreate(t, srv.publicHandler(), bob, "app", bobKey.public)["id"].(string)
+	merge(fake.objects[sandboxesPath+"/"+id], map[string]any{"spec": map[string]any{"podTemplate": map[string]any{"metadata": map[string]any{
+		"annotations": map[string]any{annotationKeys: aliceKey.normalized},
+	}}}})
+
+	if status, line := lookupKey(srv, aliceKey.fingerprint); status != 403 {
+		t.Fatalf("shared key = %d %q, want 403", status, line)
+	}
+}
+
+func TestManyWorkspacesDoNotLockOwnersOut(t *testing.T) {
+	srv, fake := newTestServer(t)
+	handler := srv.publicHandler()
+	key := newUserKey(t)
+	id := mustCreate(t, handler, alice, "app", key.public)["id"].(string)
+	padding := strings.Repeat("x", 64<<10)
+	for i := range maxAPIResponseBytes/len(padding) + 1 {
+		name := fmt.Sprintf("other-%04d", i)
+		metadata := map[string]any{"name": name, "annotations": map[string]any{annotationOwner: bob, "padding": padding}}
+		fake.objects[sandboxesPath+"/"+name] = map[string]any{"metadata": metadata}
+		fake.objects[podsPath+"/"+name] = map[string]any{"metadata": metadata}
+	}
+
+	if status, line := lookupKey(srv, key.fingerprint); status != 200 {
+		t.Errorf("relay lookup = %d %q", status, line)
+	}
+	if status, list := call(t, handler, alice, "GET", "/api/workspaces", nil); status != 200 || len(list["workspaces"].([]any)) != 1 {
+		t.Errorf("list = %d %v", status, list)
+	}
+	if status, body := call(t, handler, alice, "DELETE", "/api/workspaces/"+id, nil); status != http.StatusNoContent {
+		t.Errorf("delete = %d %v", status, body)
+	}
+}
+
+func TestCreateKeepsTemplateLockdown(t *testing.T) {
+	srv, fake := newTestServer(t)
+	handler := srv.publicHandler()
+	image := "ghcr.io/owner/tools@sha256:" + strings.Repeat("a", 64)
+	status, view := call(t, handler, alice, "POST", "/api/workspaces", map[string]any{
+		"name": "app", "profile": "coding", "publicKeys": []string{newUserKey(t).public},
+		"cpu": "1500m", "memory": "1Gi", "storage": "40Gi", "image": image,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create = %d %v", status, view)
+	}
+	if view["cpu"] != "1500m" || view["memory"] != "1Gi" || view["storage"] != "40Gi" || view["image"] != image || view["state"] != "starting" {
+		t.Fatalf("view = %v", view)
+	}
+
+	id := view["id"].(string)
+	data, err := json.Marshal(fake.objects[sandboxesPath+"/"+id])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored sandbox
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	pod := stored.Spec.PodTemplate.Spec
+	if pod.RuntimeClassName != "gvisor" || *pod.AutomountServiceAccountToken || pod.SecurityContext["runAsNonRoot"] != true ||
+		stored.container().SecurityContext["readOnlyRootFilesystem"] != true || pod.DNSPolicy != "None" ||
+		stored.Spec.FailedPodPolicy != "Recreate" || !stored.Spec.Service || len(stored.Spec.VolumeClaimTemplates) != 2 {
+		t.Fatalf("stored sandbox lost template settings: %s", data)
+	}
+	if requests := stored.container().Resources.Requests; requests["cpu"] != "500m" || requests["memory"] != "512Mi" {
+		t.Fatalf("requests = %v", requests)
+	}
+	owners := fake.objects[secretsPath+"/"+id]["metadata"].(map[string]any)["ownerReferences"].([]any)
+	if owner := owners[0].(map[string]any); owner["uid"] != "uid-"+id || owner["kind"] != "Sandbox" {
+		t.Fatalf("secret owner = %v", owner)
+	}
+}
+
+func TestCreateRejections(t *testing.T) {
+	srv, fake := newTestServer(t)
+	handler := srv.publicHandler()
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	key := newUserKey(t)
+
+	for field, tc := range map[string]struct {
+		value any
+		want  string
+	}{
+		"name":       {"App", "name must be"},
+		"profile":    {"../sandbox", "profile must be one of"},
+		"cpu":        {"3", "cpu must be between 500m and 2"},
+		"memory":     {"4Gi", "memory must be between 512Mi and 2Gi"},
+		"storage":    {"1Ti", "storage must be between 1Gi and 100Gi"},
+		"hardware":   {"gpu", `hardware "gpu" is not available; use standard`},
+		"image":      {"ghcr.io/owner/tools:latest", "pinned by digest"},
+		"publicKeys": {[]string{key.public, "ssh-ed25519 AAAA"}, "publicKeys[1]"},
+		"nodeName":   {"node-1", "nodeName"},
+	} {
+		request := map[string]any{"name": "app", "profile": "coding", "publicKeys": []string{key.public}}
+		request[field] = tc.value
+		status, body := call(t, handler, alice, "POST", "/api/workspaces", request)
+		if status != http.StatusBadRequest || !strings.Contains(body["error"].(string), tc.want) {
+			t.Errorf("%s=%v = %d %v, want 400 with %q", field, tc.value, status, body, tc.want)
+		}
+	}
+	for _, image := range []string{"docker.io/library/debian" + digest, "ghcr.io.evil.example/owner/tools" + digest} {
+		request := map[string]any{"name": "app", "profile": "coding", "publicKeys": []string{key.public}, "image": image}
+		if status, body := call(t, handler, alice, "POST", "/api/workspaces", request); status != http.StatusBadRequest || !strings.Contains(body["error"].(string), "is not allowed; use ghcr.io") {
+			t.Errorf("%s = %d %v", image, status, body)
+		}
+	}
+
+	request := map[string]any{"name": "app", "profile": "coding", "publicKeys": []string{key.public}}
+	for _, change := range [][2]string{
+		{`"dnsPolicy":"None"`, `"dnsPolicy":"None","serviceAccountName":"admin"`},
+		{`"env":[`, `"envFrom":[{"secretRef":{"name":"shared"}}],"env":[`},
+		{`"emptyDir":{}`, `"secret":{"secretName":"shared"}`},
+		{`"emptyDir":{}`, `"projected":{"sources":[{"secret":{"name":"shared"}}]}`},
+		{`"runtimeClassName":"gvisor"`, `"runtimeClassName":"runc"`},
+	} {
+		fake.template = strings.Replace(templateJSON, change[0], change[1], 1)
+		if status, body := call(t, handler, alice, "POST", "/api/workspaces", request); status != http.StatusBadGateway {
+			t.Errorf("template with %s = %d %v, want 502", change[1], status, body)
+		}
+	}
+
+	fake.template, fake.failPost = templateJSON, secretsPath
+	if status, body := call(t, handler, alice, "POST", "/api/workspaces", request); status != http.StatusBadGateway {
+		t.Errorf("failed Secret = %d %v, want 502", status, body)
+	}
+	if len(fake.objects) != 0 {
+		t.Fatalf("rejected creates left %v", slices.Collect(maps.Keys(fake.objects)))
+	}
+}
+
+func TestStateAndMessage(t *testing.T) {
+	srv, fake := newTestServer(t)
+	handler := srv.publicHandler()
+	id := mustCreate(t, handler, alice, "app", newUserKey(t).public)["id"].(string)
+	object := fake.objects[sandboxesPath+"/"+id]
+	setConditions := func(generation int, conditions ...map[string]any) {
+		object["metadata"].(map[string]any)["generation"] = generation
+		list := make([]any, 0, len(conditions))
+		for _, item := range conditions {
+			list = append(list, item)
+		}
+		object["status"] = map[string]any{"conditions": list}
+	}
+	expect := func(method, action, state, message string) {
+		t.Helper()
+		status, view := call(t, handler, alice, method, "/api/workspaces/"+id+action, nil)
+		if status != 200 || view["state"] != state || view["message"] != message {
+			t.Fatalf("%s%s = %d %v %q, want %s %q", method, action, status, view["state"], view["message"], state, message)
+		}
+	}
+
+	setConditions(1, map[string]any{"type": "Ready", "status": "True", "observedGeneration": 1})
+	expect("GET", "", "running", "")
+	expect("POST", "/suspend", "suspending", "")
+	setConditions(2, map[string]any{"type": "Suspended", "status": "True", "observedGeneration": 2},
+		map[string]any{"type": "Ready", "status": "False", "message": "Sandbox is suspended", "observedGeneration": 2})
+	expect("GET", "", "suspended", "")
+	object["metadata"].(map[string]any)["generation"] = 3
+	expect("POST", "/resume", "starting", "")
+	setConditions(3, map[string]any{"type": "Ready", "status": "False", "message": "exceeded quota", "observedGeneration": 3})
+	expect("GET", "", "starting", "exceeded quota")
+	fake.objects[podsPath+"/"+id] = map[string]any{
+		"metadata": map[string]any{"name": id},
+		"status": map[string]any{"containerStatuses": []any{map[string]any{
+			"state":     map[string]any{"waiting": map[string]any{"message": "back-off restarting"}},
+			"lastState": map[string]any{"terminated": map[string]any{"message": "incompatible workspace image: /usr/sbin/sshd is missing\n"}},
+		}}},
+	}
+	expect("GET", "", "starting", "incompatible workspace image: /usr/sbin/sshd is missing")
+}
+
+func TestArdiaProfileIsOptInAndFixed(t *testing.T) {
+	srv, fake := newTestServer(t)
+	handler := srv.publicHandler()
+	key := newUserKey(t)
+	image := "ghcr.io/owner/tools@sha256:" + strings.Repeat("a", 64)
+	create := func(hardware string) (int, map[string]any) {
+		return call(t, handler, alice, "POST", "/api/workspaces", map[string]any{
+			"name": "browse-" + hardware, "profile": "ardia", "publicKeys": []string{key.public}, "hardware": hardware, "image": image,
+		})
+	}
+	useTemplate := func(selector string) {
+		fake.template = strings.NewReplacer(
+			`"volumes":[`, `"nodeSelector":{`+selector+`},"volumes":[`,
+			`"mountPath":"/tmp"}]
+				}]`, `"mountPath":"/tmp"}]
+				},{"name":"ardia","image":"registry/ardia:fixed","imagePullPolicy":"Always","args":["--headless"],"env":[],"securityContext":{},"resources":{},"volumeMounts":[]}]`,
+		).Replace(templateJSON)
+	}
+
+	useTemplate(`"sandbox.pandoks.com/ardia":"true"`)
+	if status, body := create("standard"); status != 400 || !strings.Contains(body["error"].(string), "profile must be one of coding, blender, video, web") {
+		t.Fatalf("ardia while disabled = %d %v", status, body)
+	}
+	srv.ardia, srv.gpu = true, true
+	for _, hardware := range []string{"standard", "gpu"} {
+		status, view := create(hardware)
+		if status != http.StatusCreated {
+			t.Fatalf("create on %s = %d %v", hardware, status, view)
+		}
+		spec := fake.objects[sandboxesPath+"/"+view["id"].(string)]["spec"].(map[string]any)["podTemplate"].(map[string]any)["spec"].(map[string]any)
+		selector, containers := spec["nodeSelector"].(map[string]any), spec["containers"].([]any)
+		main, sidecar := containers[0].(map[string]any), containers[1].(map[string]any)
+		if selector["sandbox.pandoks.com/ardia"] != "true" || (selector[archLabel] == "amd64") != (hardware == "gpu") {
+			t.Errorf("%s nodeSelector = %v", hardware, selector)
+		}
+		if main["image"] != image || sidecar["image"] != "registry/ardia:fixed" || sidecar["command"] != nil || len(sidecar["volumeMounts"].([]any)) != 0 {
+			t.Errorf("%s containers = %v", hardware, containers)
+		}
+	}
+
+	clear(fake.objects)
+	useTemplate(`"kubernetes.io/arch":"arm64"`)
+	if status, body := create("gpu"); status != 400 || body["error"] != `hardware "gpu" needs amd64 nodes, but profile "ardia" runs on arm64` {
+		t.Errorf("gpu on an arm64 profile = %d %v", status, body)
+	}
+	if status, _ := call(t, handler, alice, "POST", "/api/workspaces", map[string]any{"name": "app", "profile": "coding", "publicKeys": []string{key.public}}); status != http.StatusBadGateway {
+		t.Errorf("sidecar in the coding template = %d, want 502", status)
+	}
+}
