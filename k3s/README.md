@@ -5,8 +5,6 @@ are not hosted in this cluster are hosted either in AWS or Cloudflare usually fo
 applications. For databases, it is better to use a managed database as it reduces the operational
 overhead.
 
-As it stands, the dev and prod clusters are hosted on Hetzner VPS's.
-
 ## Directory Structure
 
 Keep app resources in `apps/<app>/kube/` and cluster resources in `k3s/`. On a fresh cluster,
@@ -132,9 +130,8 @@ pnpm local:build && pnpm local:push
 
 ## Cloud Clusters
 
-The dev and prod clusters are provisioned by Pulumi (`infra/vps`) with cloud-config that bootstraps
-k3s + tailscale. The tailscale operator provides secure access to the cluster API without needing
-SSH tunnels.
+Pulumi provisions no dev or prod nodes. These commands require a running cluster with the Tailscale
+operator exposing its API.
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)
@@ -175,10 +172,7 @@ kubectl config use-context <context-name>
 with a remote k3s API forwarded to the default port 6443 (e.g. through SSH tunneling).
 
 You'll also see in `scripts/cluster/k3d.sh` that we forward port 30080 in _docker_ to port 8080 on
-the machine (`localhost`). This is because `k3d` runs k3s inside of docker and we need to expose the
-ports that we're exposing from `NodePort` to the host machine. This also mimics the behavior of
-production clusters because the cluster is inside a private networks and the only thing that is
-exposed is through a load balancer that points into the private network at the forwarded port.
+the machine (`localhost`). This exposes the ingress controller's HTTP `NodePort` to the host.
 
 ### Cloud Clusters
 
@@ -192,18 +186,10 @@ kubectl --context <tailscale-context> get pods
 
 ## Public Exposure
 
-To expose the cluster's services to the public internet, you need to use ingress controllers. Load
-balancers should only be used for external services that are in the same private network as the
-cluster. Basically, services that are not in the cluster but they're in the same private network as
-the VPS's.
-
 ### HAProxy Ingress Controller
 
-`bootstrap/core/haproxy-ingress.yaml` is a helm chart that installs the HAProxy ingress controller
-and also configures `NodePort` services to expose to the Hetzner load balancer. Ports `30000-32767`
-are reserved ports just for `nodePort` services. The cluster is entirely in a private network so we
-only expose services via the load balancer which is exposed to the public internet but is also
-connected to the private network.
+`bootstrap/core/haproxy-ingress.yaml` installs the HAProxy ingress controller and exposes HTTP and
+HTTPS on node ports `30080` and `30443`.
 
 Example `Ingress` resource:
 
@@ -261,7 +247,7 @@ patches in its etcd endpoints with a `HelmChartConfig` because they're environme
 ```
 k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, HelmChart
 k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig that finds the k3d control plane by label
-k3s/overlays/shared/prom-etcd-config.yaml      → HelmChartConfig with Hetzner IPs (10.0.1.10+)
+k3s/overlays/shared/prom-etcd-config.yaml      → HelmChartConfig with control plane IPs (10.0.1.10-12)
 k3s/base/core/monitoring.yaml                  → Grafana Service and ExternalSecret
 k3s/overlays/<stage>/<stage>-patch.yaml        → Tailscale access to <stage>-grafana (dev and prod)
 k3s/base/monitoring/                           → HAProxy Grafana dashboards
@@ -273,7 +259,7 @@ k3s embedded etcd requires `--etcd-expose-metrics` flag to expose metrics on por
 
 - **k3d**: Set via `--k3s-arg "--etcd-expose-metrics@server:*"` in `scripts/cluster/k3d.sh`, with
   `--cluster-init@server:0` so the single server runs etcd instead of SQLite
-- **Hetzner**: Set in `infra/vps/cloud-config.yaml`
+- **Cloud-init**: Set in `infra/vps/cloud-config.yaml`
 
 K3s doesn't create pods with `component=etcd` labels (embedded etcd), so the cloud overlays list
 control plane IPs in `kubeEtcd.endpoints`. k3d's IPs change, so the local overlay scrapes nodes
