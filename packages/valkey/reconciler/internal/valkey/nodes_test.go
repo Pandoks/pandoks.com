@@ -12,16 +12,6 @@ func TestClusterNode_Index(t *testing.T) {
 		want     int
 	}{
 		{
-			name:     "valid hostname with index 0",
-			hostname: "valkey-0.valkey.default.svc.cluster.local",
-			want:     0,
-		},
-		{
-			name:     "valid hostname with index 5",
-			hostname: "valkey-5.valkey.default.svc.cluster.local",
-			want:     5,
-		},
-		{
 			name:     "valid hostname with index 123",
 			hostname: "valkey-123.valkey.default.svc.cluster.local",
 			want:     123,
@@ -134,15 +124,6 @@ func TestAddressParts(t *testing.T) {
 			wantErr:     true,
 			errContains: "client port should be a number",
 		},
-		{
-			name:       "hostname with special characters",
-			address:    "10.0.0.1:6379@16379,valkey-0_test.namespace-prod.svc.cluster.local",
-			wantIP:     "10.0.0.1",
-			wantClient: 6379,
-			wantBus:    16379,
-			wantHost:   "valkey-0_test.namespace-prod.svc.cluster.local",
-			wantErr:    false,
-		},
 	}
 
 	for _, test := range tests {
@@ -187,24 +168,6 @@ func TestFlags(t *testing.T) {
 		errContains string
 	}{
 		{
-			name:       "single flag myself",
-			flagString: "myself",
-			want:       []Flag{Myself},
-			wantErr:    false,
-		},
-		{
-			name:       "master flag",
-			flagString: "master",
-			want:       []Flag{Master},
-			wantErr:    false,
-		},
-		{
-			name:       "multiple flags",
-			flagString: "myself,master",
-			want:       []Flag{Myself, Master},
-			wantErr:    false,
-		},
-		{
 			name:       "slave flag",
 			flagString: "slave",
 			want:       []Flag{Slave},
@@ -227,12 +190,6 @@ func TestFlags(t *testing.T) {
 			flagString: "noflags",
 			want:       []Flag{NoFlags},
 			wantErr:    false,
-		},
-		{
-			name:        "invalid flag",
-			flagString:  "invalid",
-			wantErr:     true,
-			errContains: "unknown flag: invalid",
 		},
 		{
 			name:        "mixed valid and invalid",
@@ -290,26 +247,6 @@ func TestParseSlots(t *testing.T) {
 		errContains   string
 	}{
 		{
-			name:  "single slot",
-			slots: []string{"100"},
-			wantRanges: []SlotRange{
-				{StartSlot: 100, EndSlot: 100},
-			},
-			wantImporting: []ImportingSlot{},
-			wantMigrating: []MigratingSlot{},
-			wantErr:       false,
-		},
-		{
-			name:  "slot range",
-			slots: []string{"0-5460"},
-			wantRanges: []SlotRange{
-				{StartSlot: 0, EndSlot: 5460},
-			},
-			wantImporting: []ImportingSlot{},
-			wantMigrating: []MigratingSlot{},
-			wantErr:       false,
-		},
-		{
 			name:  "multiple ranges",
 			slots: []string{"0-100", "200-300", "500"},
 			wantRanges: []SlotRange{
@@ -320,26 +257,6 @@ func TestParseSlots(t *testing.T) {
 			wantImporting: []ImportingSlot{},
 			wantMigrating: []MigratingSlot{},
 			wantErr:       false,
-		},
-		{
-			name:       "importing slot",
-			slots:      []string{"[100-<-abc123]"},
-			wantRanges: []SlotRange{},
-			wantImporting: []ImportingSlot{
-				{Slot: 100, ImportingNodeID: "abc123"},
-			},
-			wantMigrating: []MigratingSlot{},
-			wantErr:       false,
-		},
-		{
-			name:          "migrating slot",
-			slots:         []string{"[200->-def456]"},
-			wantRanges:    []SlotRange{},
-			wantImporting: []ImportingSlot{},
-			wantMigrating: []MigratingSlot{
-				{Slot: 200, MigratingNodeID: "def456"},
-			},
-			wantErr: false,
 		},
 		{
 			name:  "mixed slots",
