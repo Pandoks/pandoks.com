@@ -149,8 +149,15 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
+      # NOTE: allowlist, since a job that never gets a runner is neither failure nor cancelled here
+      - &require-passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "${RESULTS}"
+          for result in ${RESULTS}; do
+            [[ "${result}" == success || "${result}" == skipped ]] || exit 1
+          done
 
   security-pass:
     needs:
@@ -159,8 +166,7 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
+      - *require-passed
 
   tests-pass:
     needs:
@@ -169,8 +175,7 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
+      - *require-passed
 
   build-and-publish-pass:
     needs:
@@ -181,5 +186,4 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
+      - *require-passed
