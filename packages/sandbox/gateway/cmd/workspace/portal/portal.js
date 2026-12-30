@@ -504,7 +504,7 @@ function renderSetup() {
   setup.images.textContent = images.map(({ inspect }) => inspect).join('\n');
   setup.build.textContent = images.map(({ build }) => build).join('\n');
   setup.buildWindows.hidden = !isWindows;
-  setup.download.href = `/api/downloads/${file}`;
+  setup.download.href = `/api/downloads/${encodeURIComponent(file)}`;
   setup.download.textContent = `Download ${file}`;
   setup.unsigned.textContent = UNSIGNED_HINTS[setup.os.value];
   setAllText('[data-setup-shell]', isWindows ? 'PowerShell' : 'a terminal');
