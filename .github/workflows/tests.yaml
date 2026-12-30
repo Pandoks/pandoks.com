@@ -77,11 +77,39 @@ jobs:
 
       - uses: ./.github/actions/setup-node-pnpm
 
-      - uses: ./.github/actions/setup-mise
+      - &mobile-build-key
+        name: Hash everything the native build reads
+        id: mobile-build
+        run: |
+          inputs="${RUNNER_TEMP}/mobile-build-inputs"
+          {
+            echo "${ImageOS} ${ImageVersion}"
+            if [[ "${RUNNER_OS}" == macOS ]]; then xcodebuild -version; fi
+            grep -E '^(node|java|ruby|cocoapods) = ' mise.toml
+            grep '"packageManager"' package.json
+            git ls-tree HEAD .github/actions .github/workflows/tests.yaml patches pnpm-workspace.yaml
+            pnpm --filter '@pandoks.com/mobile...' exec git rev-parse HEAD:./
+            pnpm --filter '@pandoks.com/mobile...' list --depth Infinity --json
+          } > "${inputs}"
+          inputs_hash=$(git hash-object "${inputs}")
+          echo "key=mobile-build-${GITHUB_JOB}-${inputs_hash}" >> "${GITHUB_OUTPUT}"
+
+      - &mobile-build-passed
+        name: Look for a passed build of the same inputs
+        id: passed-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mobile-build-inputs
+          key: ${{ steps.mobile-build.outputs.key }}
+          lookup-only: true
+
+      - if: steps.passed-build.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-mise
         with:
           tools: java
 
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - if: steps.passed-build.outputs.cache-hit != 'true'
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-provider: basic
 
@@ -94,11 +122,21 @@ jobs:
           restore-keys: android-compilation-
 
       - name: Generate Android project
+        if: steps.passed-build.outputs.cache-hit != 'true'
         run: pnpm --filter @pandoks.com/mobile exec expo prebuild --platform android --no-install
 
       - name: Compile Android release
+        if: steps.passed-build.outputs.cache-hit != 'true'
         working-directory: templates/mobile/android
         run: ./gradlew assembleRelease --build-cache -PreactNativeArchitectures=arm64-v8a
+
+      - &save-passed-build
+        name: Record the passed build
+        if: steps.passed-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mobile-build-inputs
+          key: ${{ steps.mobile-build.outputs.key }}
 
   test-mobile-template-ios:
     if: contains(fromJSON(inputs.jobs), 'mobile-template')
@@ -110,14 +148,21 @@ jobs:
 
       - uses: ./.github/actions/setup-node-pnpm
 
-      - uses: ./.github/actions/setup-mise
+      - *mobile-build-key
+
+      - *mobile-build-passed
+
+      - if: steps.passed-build.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-mise
         with:
           tools: ruby cocoapods
 
       - name: Generate iOS project
+        if: steps.passed-build.outputs.cache-hit != 'true'
         run: pnpm --filter @pandoks.com/mobile exec expo prebuild --platform ios --no-install
 
       - name: Install pods
+        if: steps.passed-build.outputs.cache-hit != 'true'
         working-directory: templates/mobile/ios
         run: pod install
 
@@ -132,6 +177,7 @@ jobs:
           restore-keys: xcode-compilation-${{ steps.xcode.outputs.build }}-
 
       - name: Compile iOS simulator release
+        if: steps.passed-build.outputs.cache-hit != 'true'
         working-directory: templates/mobile/ios
         run: >-
           xcodebuild build -workspace MobileTemplate.xcworkspace -scheme MobileTemplate
@@ -139,6 +185,8 @@ jobs:
           ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES
           COMPILATION_CACHE_CAS_PATH="${HOME}/Library/Caches/xcode-compilation"
           COMPILATION_CACHE_LIMIT_SIZE=1G
+
+      - *save-passed-build
 
   test-svelte-pkg:
     if: contains(fromJSON(inputs.jobs), 'svelte')
