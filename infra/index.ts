@@ -13,6 +13,7 @@ if (isCoreStack) {
     import('./kubernetes.ts'),
     import('./cloudflare.ts'),
     import('./storage.ts'),
+    import('./vps/vps.ts'),
     import('./runner/runner.ts')
   ]);
   coreOutputs = kubernetes.outputs;

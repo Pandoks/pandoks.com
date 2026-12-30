@@ -29,6 +29,7 @@ spec:
       extraArgs:
         report-node-internal-ip-address: "true"
       service:
+        type: NodePort
         httpPorts:
           - port: 80
             targetPort: http

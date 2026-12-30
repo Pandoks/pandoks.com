@@ -57,7 +57,7 @@ Ask an admin for repo access and `pandoks-dev` AWS SSO, then run setup.
 > [!NOTE]
 > **`Setup complete` confirms Pulumi access and you're ready for local work.**
 >
-> No personal stack or production, Cloudflare, or Hetzner credentials required.
+> No personal stack or production, Cloudflare, OVH, or Hetzner credentials required.
 
 | Common task                            | Command                       |
 | :------------------------------------- | :---------------------------- |
@@ -133,7 +133,7 @@ Related guides: [Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README
 | Stack        | Deployment                                                     |
 | :----------- | :------------------------------------------------------------- |
 | Personal     | Developer · isolated per-stack app API                         |
-| `dev`        | Admin · shared runners, backups, device login                  |
+| `dev`        | Admin · shared K3s, runners, backups, device login             |
 | `production` | CI on `main` only · site, prod API, Tailscale ACL, GitHub, OVH |
 
 - **AWS accounts** — Personal and `dev` use `pandoks-dev`; `production` uses `pandoks-production`.
@@ -433,23 +433,26 @@ Once live, [enroll hosts](#device-login) or bring up cloud clusters below.
 
 #### Cloud clusters
 
-Pulumi provisions no dev or prod nodes yet. Once a cluster exposes `<dev|prod>-cluster` via the
-Tailscale operator, deploy `dev` with the commands below.
+1. Configure `CLUSTERS` in [`infra/vps/vps.ts`](./infra/vps/vps.ts) (see
+   [k3s/README.md](./k3s/README.md#cloud-clusters)) and merge to deploy `production`.
+2. From updated `main`, run `pulumi up --stack dev`.
+3. Wait for Tailscale proxy `<dev|prod>-cluster` (nodes join as `<stage>-<cluster>-<pool>-<n>`),
+   then deploy `dev`.
 
-```sh
-tailscale configure kubeconfig dev-cluster \
-  && pnpm cluster deploy dev --bootstrap \
-  && pnpm cluster deploy dev
-```
+   ```sh
+   tailscale configure kubeconfig dev-cluster \
+     && pnpm cluster deploy dev --bootstrap \
+     && pnpm cluster deploy dev
+   ```
 
-For one-time `prod` cluster bring-up (separate from the `production` Pulumi stack, with Argo CD
-syncing `main` afterward) run the following commands.
+4. For one-time `prod` cluster bring-up (separate from the `production` Pulumi stack, with Argo CD
+   syncing `main` afterward) run the following commands.
 
-```sh
-tailscale configure kubeconfig prod-cluster \
-  && pnpm cluster deploy prod --bootstrap \
-  && pnpm cluster deploy prod
-```
+   ```sh
+   tailscale configure kubeconfig prod-cluster \
+     && pnpm cluster deploy prod --bootstrap \
+     && pnpm cluster deploy prod
+   ```
 
 #### Resource names
 

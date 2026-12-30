@@ -17,7 +17,7 @@ base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 | Path from the repo root | What goes here                                                                                                                                     |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `k3s/bootstrap/core/`   | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress.    |
-| `k3s/bootstrap/local/`  | Add k3d prerequisites. Currently imports only the shared controllers.                                                                              |
+| `k3s/bootstrap/local/`  | Add k3d prerequisites and set HAProxy ingress to `LoadBalancer` for MetalLB.                                                                       |
 | `k3s/bootstrap/dev/`    | Add dev prerequisites, including the system upgrade CRDs.                                                                                          |
 | `k3s/bootstrap/prod/`   | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                      |
 | `k3s/base/core/`        | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
@@ -80,13 +80,15 @@ too.
 
 ### Rotating the External Secrets access key
 
-The bootstrap node writes `external-secrets/external-secrets-aws` on first boot. Changing the key in
-**dev** replaces every server on the next `pulumi up --stack dev`, wiping cluster data.
+Only the bootstrap control-plane server writes `external-secrets/external-secrets-aws` on first
+boot, and VMs ignore user-data changes in every stage. In **dev**, updating the key does not replace
+servers, so update `external-secrets/external-secrets-aws` in the running cluster after
+`pulumi up --stack dev`.
 
-**Prod** ignores user-data changes. Renaming `ExternalSecretsAccessKey` fails because
-[`protect`](https://www.pulumi.com/docs/iac/concepts/resources/options/protect/) blocks deletion.
-[`retainOnDelete`](https://www.pulumi.com/docs/iac/concepts/resources/options/retainondelete/) would
-also leave the old key active in AWS.
+In **prod**, renaming `ExternalSecretsAccessKey` fails because
+[`protect`](https://www.pulumi.com/docs/iac/concepts/resources/options/protect/) blocks deletion,
+and [`retainOnDelete`](https://www.pulumi.com/docs/iac/concepts/resources/options/retainondelete/)
+would also leave the old key active in AWS.
 
 1. In `infra/kubernetes.ts`, keep the existing key. For prod only, create a second key for the same
    IAM user and export it as `externalSecretsAccessKey`. Merge to `main`. After Pulumi runs,
@@ -130,8 +132,76 @@ pnpm local:build && pnpm local:push
 
 ## Cloud Clusters
 
-Pulumi provisions no dev or prod nodes. These commands require a running cluster with the Tailscale
-operator exposing its API.
+Pulumi provisions dev and prod nodes on OVHcloud from `CLUSTERS` in `infra/vps/vps.ts`, and
+`infra/vps/cloud-config.yaml` installs k3s and Tailscale. A cluster with no nodes creates no
+resources, and `CLUSTERS` ships with `count: 0` everywhere. On `dev`, slot `2` in the
+`control-plane` pool of `cluster` is `dev-cluster-control-plane-2` (hostname, Kubernetes node,
+Tailscale device) at `10.0.1.2`. Shared etcd scrape targets assume the first three control-plane
+slots (`10.0.1.2-4`) at the default `10.0.0.0/16` CIDR, so create the first three control-plane
+servers before adding any worker.
+
+Count `control-plane` machines across all pools and rows. One server is enough for dev if downtime
+is acceptable. For [high availability](https://docs.k3s.io/datastore/ha-embedded), start with 3
+servers in one location on a low-latency private network. Writes need a majority, so 2 servers
+tolerate no failures and 3 or 4 tolerate 1. Use 5 if you need to survive a second failure during
+maintenance. A leader election can briefly pause writes. Choose separate hosts where possible.
+`CLUSTERS` sets no placement groups or anti-affinity, so VMs may share a physical host.
+
+K3s servers can also run applications by default. With 3 machines, use all 3 as servers if the apps
+fit on 2 after reserving
+[CPU and memory for K3s](https://docs.k3s.io/installation/requirements#server-sizing-guide). Add
+workers for capacity and leave room for a node failure. For example, 10 machines could run as 3
+servers and 7 workers, and 30 as 3 servers and 27 workers.
+
+- **Add or start nodes** — set `{ machine, count }` rows under `pools` (`count: 0` disables a row).
+  Pulumi reads existing slots from `pulumi stack export` (secret values stay encrypted) and assigns
+  the lowest confirmed-free slot from 2 to 99 (98-slot capacity), setting the last octet of the
+  vRack private IP while MetalLB owns `.100-.200`. Stored node identities stay tied to their slot
+  independent of row order, and duplicate machine rows in a pool are rejected. On a brand-new
+  cluster, Pulumi picks the lowest control-plane slot to bootstrap automatically, even when starting
+  with more than one server or multiple pools in one deploy, and never auto-bootstraps once a
+  provisioned control-plane server exists.
+- **Change hardware** — add a new `{ machine, count }` row in the pool instead of editing an active
+  row, and never change a cluster's `network` in place.
+- **Add a pool** — add a key under `pools` with its `role`, `machines` (rows of
+  `{ machine, count }`), and optional `labels` and `taints` applied when a node first registers.
+- **Add a cluster** — add a one-word key in `CLUSTERS` with
+  `network: ovh.vrack({ cidr, vlan, region })`. A cluster's nodes share one region, and each cluster
+  needs its own VLAN and private `/16` outside `10.42` and `10.43`. Each cluster gets its own join
+  token, etcd snapshots (`kubernetes/<cluster>/etcd`), and API proxy (`<stage>-<cluster>`).
+- **Add a provider** — follow `infra/vps/ovh.ts` for the machine and network constructors,
+  `createNetwork`, and `createMachine`. In `infra/vps/vps.ts`, add its type to the `Provider` union
+  and its module to `PROVIDERS`. Register the explicit Pulumi provider in `infra/providers.ts`, add
+  its credentials to `infra/secrets.ts`, and list it under `pulumi:disable-default-providers` in
+  `Pulumi.yaml`. Add `tag:<provider>` to `tagOwners` and the SSH rule in `infra/tailscale.ts` for
+  the node keys.
+
+Pulumi protects active nodes and rejects count reductions, removals, reassignments, and network
+changes. A failed create can reserve a slot that cannot yet be removed. Fix the cause and retry with
+unchanged counts. Use `pulumi up --refresh --run-program --stack dev` in dev or a fresh
+`deploy-infra.yaml` run on the current `main` in production. If only the key is in state, the retry
+can replace an invalid 30-minute Tailscale key. The machine stays protected. The next update that
+sees the machine in state protects the key again. Without refresh, an expired key can be reused.
+
+Before a stack's first node, attach its Public Cloud project to a vRack, set the project ID, and
+grant OVHcloud VM credentials `securityGroup` IAM permission. For production, only the owner sets
+`OvhCloudProjectId` on the `production` stack before merging a node change to `main`.
+
+```sh
+pulumi config set --stack dev OvhCloudProjectId <project-id>
+```
+
+OVHcloud VMs use an explicit security group allowing IPv4 and IPv6 UDP `41641` and the vRack private
+CIDR, and host nftables accepts nothing new on the public interface except Tailscale's UDP port and
+ICMPv6, NodePorts included. The API stays reachable on the private network and the tailnet, and the
+Tailscale operator (`<stage>-cluster`) is the supported login path. Workers receive only the K3s
+agent token, with no server join token, S3 backup keys, Tailscale operator OAuth secret, or External
+Secrets AWS key. Control-plane servers add the server join token and R2 backup keys, and only the
+bootstrap control-plane server receives the `external-secrets-aws` and Tailscale operator OAuth
+keys. Host nftables drops forwarded pod and non-root IPv4 and IPv6 access to cloud instance
+metadata, while root on `hostNetwork` keeps access because cloud-init runs as root and host-network
+root is trusted. Root `hostNetwork` pods (such as the MetalLB speaker on every node) can read that
+node's VM user data, including the role-scoped secrets above.
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)
@@ -188,8 +258,10 @@ kubectl --context <tailscale-context> get pods
 
 ### HAProxy Ingress Controller
 
-`bootstrap/core/haproxy-ingress.yaml` installs the HAProxy ingress controller and exposes HTTP and
-HTTPS on node ports `30080` and `30443`.
+HAProxy exposes HTTP and HTTPS on node ports `30080` and `30443`. Dev and prod use `NodePort`
+because [OpenStack port security](https://metallb.io/installation/clouds/#metallb-on-openstack) can
+block MetalLB's Layer 2 announcements on OVHcloud VMs. Use the private network or Tailscale to reach
+those ports. Local k3d keeps `LoadBalancer` with MetalLB.
 
 Example `Ingress` resource:
 
@@ -247,7 +319,7 @@ patches in its etcd endpoints with a `HelmChartConfig` because they're environme
 ```
 k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, HelmChart
 k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig that finds the k3d control plane by label
-k3s/overlays/shared/prom-etcd-config.yaml      → HelmChartConfig with control plane IPs (10.0.1.10-12)
+k3s/overlays/shared/prom-etcd-config.yaml      → HelmChartConfig with control plane IPs (10.0.1.2-4)
 k3s/base/core/monitoring.yaml                  → Grafana Service and ExternalSecret
 k3s/overlays/<stage>/<stage>-patch.yaml        → Tailscale access to <stage>-grafana (dev and prod)
 k3s/base/monitoring/                           → HAProxy Grafana dashboards
