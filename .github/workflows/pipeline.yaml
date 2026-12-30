@@ -149,15 +149,11 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      # NOTE: allowlist, since a job that never gets a runner is neither failure nor cancelled here
-      - &require-passed
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "${RESULTS}"
-          for result in ${RESULTS}; do
-            [[ "${result}" == success || "${result}" == skipped ]] || exit 1
-          done
+      # NOTE: allowlist, since a job that never got a runner is neither failure nor cancelled here
+      - if: >-
+          !(needs.changes.result == 'success' &&
+          contains(fromJSON('["success","skipped"]'), needs.checks.result))
+        run: exit 1
 
   security-pass:
     needs:
@@ -166,7 +162,10 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - *require-passed
+      - if: >-
+          !(needs.changes.result == 'success' &&
+          contains(fromJSON('["success","skipped"]'), needs.security.result))
+        run: exit 1
 
   tests-pass:
     needs:
@@ -175,7 +174,10 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - *require-passed
+      - if: >-
+          !(needs.changes.result == 'success' &&
+          contains(fromJSON('["success","skipped"]'), needs.tests.result))
+        run: exit 1
 
   build-and-publish-pass:
     needs:
@@ -186,4 +188,9 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - *require-passed
+      - if: >-
+          !(needs.changes.result == 'success' &&
+          contains(fromJSON('["success","skipped"]'), needs.build.result) &&
+          contains(fromJSON('["success","skipped"]'), needs.e2e.result) &&
+          contains(fromJSON('["success","skipped"]'), needs.publish.result))
+        run: exit 1
