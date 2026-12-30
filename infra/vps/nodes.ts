@@ -11,13 +11,26 @@ const cloudInitConfig = readFileSync(join(import.meta.dirname, 'cloud-config.yam
 
 type ProviderSpec = Hardware & { resources: unknown };
 
+type InstallOptions = {
+  dependsOn?: pulumi.CustomResource;
+  installTimeoutSeconds?: number;
+};
+
+type PartialInstall = {
+  resources: Set<string>;
+  release: (install?: InstallOptions) => pulumi.CustomResource;
+};
+
 export type MachineArgs<P extends ProviderSpec> = {
+  partial?: PartialInstall;
   node: Node<P['machine']>;
   network: P['resources'];
-  renderUserData: (install: {
-    privateInterface: string;
-    netplan: pulumi.Input<Record<string, unknown>>;
-  }) => pulumi.Output<string>;
+  renderUserData: (
+    install: InstallOptions & {
+      privateInterface: string;
+      netplan: pulumi.Input<Record<string, unknown>>;
+    }
+  ) => pulumi.Output<string>;
   options: pulumi.CustomResourceOptions;
 };
 
@@ -51,11 +64,23 @@ export function createClusters<P extends ProviderSpec>({
   assignmentHooks: pulumi.ResourceHookBinding;
   dependsOn?: pulumi.Resource;
 }) {
+  const owners = new Map<string, string>();
   const names = new Set([...Object.keys(clusters), ...inventory.clusters.keys()]);
   const plans = [...names].map((name) => {
     const previous = inventory.clusters.get(name) ?? [];
     const cluster = clusters[name] ?? { network: previous[0].network, pools: {} };
     const nodes = planCluster<P>({ stage, name, cluster, previous });
+    for (const node of [...previous, ...nodes]) {
+      const { provider, physicalId } = node.machine;
+      if (physicalId === undefined) continue;
+
+      const id = `${provider}:${physicalId}`;
+      const owner = owners.get(id);
+      if (owner && owner !== node.name) {
+        throw new Error(`${id} is assigned to both ${owner} and ${node.name}`);
+      }
+      owners.set(id, node.name);
+    }
     return { name, network: cluster.network, nodes };
   });
 
@@ -65,7 +90,7 @@ export function createClusters<P extends ProviderSpec>({
 
     const providerName: P['network']['provider'] = network.provider;
     const provider = providers[providerName];
-    let resources: P['resources'] | undefined;
+    const resources = provider.createNetwork({ name, network });
     const serverToken = pulumi
       .output(k3sToken)
       .apply((token) => createHmac('sha256', token).update(name).digest('hex'));
@@ -88,57 +113,73 @@ export function createClusters<P extends ProviderSpec>({
         retainOnDelete: !node.retiring,
         hooks: node.retiring ? { beforeCreate: retirementHooks.beforeCreate } : undefined
       };
-
-      const assignment = new pulumi.Stash(
-        `${name}-${node.number}`,
-        { input: { name: node.name, machine: node.machine, role: node.role, network } },
-        {
-          protect: false,
-          retainOnDelete: false,
-          hooks: { ...assignmentHooks, ...options.hooks },
-          deletedWith: release
-        }
-      );
+      const { provider: machineProvider, physicalId } = node.machine;
+      const assignmentOptions = {
+        protect: false,
+        retainOnDelete: false,
+        hooks: { ...assignmentHooks, ...options.hooks }
+      };
+      const assignments = [
+        new pulumi.Stash(
+          `${name}-${node.number}`,
+          { input: { name: node.name, machine: node.machine, role: node.role, network } },
+          { ...assignmentOptions, deletedWith: release }
+        )
+      ];
+      if (
+        physicalId !== undefined &&
+        (!release || inventory.resources.has(`${machineProvider}:${physicalId}`))
+      ) {
+        assignments.push(
+          new pulumi.Stash(
+            `${machineProvider}:${physicalId}`,
+            { input: node.name },
+            { ...assignmentOptions, dependsOn: assignments[0] }
+          )
+        );
+      }
 
       const keyName = `${node.name}-tailnet-key`;
-      const partial = release && !inventory.resources.has(node.name);
-      if (partial && !inventory.resources.has(keyName)) {
-        release.confirm(assignment);
-        continue;
-      }
-
       const retryKey =
         !node.retiring && inventory.resources.has(keyName) && !inventory.resources.has(node.name);
-      const registrationTailnetAuthKey = new tailscale.TailnetKey(
-        keyName,
-        {
-          reusable: false,
-          recreateIfInvalid: retryKey ? 'always' : undefined,
-          expiry: 30 * 60,
-          preauthorized: true,
-          tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
-        },
-        {
-          ...(retryKey ? { protect: false, retainOnDelete: false } : options),
-          dependsOn: [dependsOn, assignment, bootstrap].filter((resource) => resource !== undefined)
-        }
-      );
+      const createKey = (install: InstallOptions = {}) =>
+        new tailscale.TailnetKey(
+          keyName,
+          {
+            reusable: false,
+            recreateIfInvalid: retryKey ? 'always' : undefined,
+            expiry: 30 * 60 + (install.installTimeoutSeconds ?? 0),
+            preauthorized: true,
+            tags: [`tag:${machineProvider}`, `tag:${stage}`, `tag:${node.role}`]
+          },
+          {
+            ...(retryKey ? { protect: false, retainOnDelete: false } : options),
+            dependsOn: [dependsOn, ...assignments, bootstrap, install.dependsOn].filter(
+              (resource) => resource !== undefined
+            )
+          }
+        );
 
-      if (partial) {
-        release.confirm(registrationTailnetAuthKey);
-        continue;
-      }
-
-      resources ??= provider.createNetwork({ name, network });
+      const partial =
+        release && !inventory.resources.has(node.name)
+          ? {
+              resources: inventory.resources,
+              release: (install?: InstallOptions) =>
+                inventory.resources.has(keyName)
+                  ? createKey(install)
+                  : (install?.dependsOn ?? assignments[0])
+            }
+          : undefined;
 
       // NOTE: Pulumi runs beforeDelete before it checks protect, so only a retiring node gets hooks
       const machineOptions = {
         ...options,
-        dependsOn: bootstrap ? [assignment, bootstrap] : [assignment],
+        dependsOn: bootstrap ? [...assignments, bootstrap] : assignments,
         hooks: node.retiring ? retirementHooks : undefined
       };
 
       const machine = provider.createMachine({
+        partial,
         node,
         network: resources,
         options: machineOptions,
@@ -172,7 +213,7 @@ export function createClusters<P extends ProviderSpec>({
                 ...node.taints.map((taint) => `--node-taint=${taint}`)
               ].join(' '),
               TAILSCALE_HOSTNAME: node.hostname,
-              REGISTRATION_TAILNET_AUTH_KEY: registrationTailnetAuthKey.key,
+              REGISTRATION_TAILNET_AUTH_KEY: createKey(install).key,
               EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID: node.initialize
                 ? environment.EXTERNAL_SECRETS_AWS_ACCESS_KEY_ID
                 : '',

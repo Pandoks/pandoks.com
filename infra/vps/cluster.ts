@@ -1,7 +1,7 @@
 import { isIPv4 } from 'node:net';
 
 export type Hardware = {
-  machine: { provider: string };
+  machine: { provider: string; physicalId?: string };
   network: { provider: string; cidr: string };
 };
 
@@ -105,6 +105,11 @@ export function planCluster<P extends Hardware>({
       total += count;
       if (total > 98) {
         throw new Error(`Cluster ${name} exceeds its capacity of 98 nodes (numbers 2 to 99)`);
+      }
+      if (machine.physicalId !== undefined && count > 1) {
+        throw new Error(
+          `Physical machine ${machine.provider}:${machine.physicalId} can have count at most 1`
+        );
       }
 
       const key = getGroupKey({ pool, role, machine });

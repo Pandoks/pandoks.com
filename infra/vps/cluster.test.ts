@@ -390,6 +390,15 @@ void test('two pools cannot own the same stored number', () => {
 
 const refusals: [string, () => unknown, RegExp][] = [
   [
+    'two copies of a physical machine',
+    () =>
+      plan({
+        server: servers(1),
+        worker: workers(2, ovh.metal({ serviceName: 'ns1.example.com' }))
+      }),
+    /count at most 1/
+  ],
+  [
     'combined counts above capacity',
     () => plan({ server: servers(1), worker: workers(98) }),
     /capacity of 98 nodes/
