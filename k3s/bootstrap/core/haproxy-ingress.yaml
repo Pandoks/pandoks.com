@@ -25,6 +25,10 @@ spec:
       ingressClassResource:
         enabled: true
       kind: DaemonSet
+      readinessProbe:
+        initialDelaySeconds: 0
+        periodSeconds: 1
+        failureThreshold: 30
       # NOTE: nodes have no external IP; keeps Ingress status set so Argo sees it Healthy
       extraArgs:
         report-node-internal-ip-address: "true"
