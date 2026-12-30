@@ -90,6 +90,7 @@ func (srv *server) publicHandler() http.Handler {
 	mux.Handle("GET /api/workspaces/{id}", apiHandler(srv.handleGet))
 	mux.Handle("DELETE /api/workspaces/{id}", apiHandler(srv.handleDelete))
 	mux.Handle("PUT /api/workspaces/{id}/keys", apiHandler(srv.handleKeys))
+	mux.Handle("PUT /api/workspaces/{id}/tools", apiHandler(srv.handleTools))
 	mux.Handle("POST /api/workspaces/{id}/suspend", srv.handleMode("Suspended"))
 	mux.Handle("POST /api/workspaces/{id}/resume", srv.handleMode("Running"))
 

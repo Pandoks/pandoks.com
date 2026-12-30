@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -137,7 +138,7 @@ func newTestServer(t *testing.T) (*server, *fakeKube) {
 		t.Fatal(err)
 	}
 	return &server{
-		kube: kube, host: testHost, users: []string{alice, bob}, usersFile: alice + "\n" + bob + "\n", registries: []string{"ghcr.io"},
+		kube: kube, host: testHost, users: []string{alice, bob}, usersFile: alice + "\n" + bob + "\n", registries: []string{"ghcr.io"}, tools: []string{"blender", "firefox"},
 		maxStorage: "100Gi", relayHost: "relay.example.ts.net", relayPort: "22", relayKey: "ssh-ed25519 RELAY",
 	}, fake
 }
@@ -245,6 +246,7 @@ func TestOwnersCannotTouchEachOther(t *testing.T) {
 		{"POST", path + "/suspend", nil},
 		{"POST", path + "/resume", nil},
 		{"PUT", path + "/keys", map[string]any{"publicKeys": []string{spareKey.public}}},
+		{"PUT", path + "/tools", map[string]any{"tools": []string{"blender"}}},
 		{"DELETE", path, nil},
 	} {
 		if status, body := call(t, handler, bob, tc.method, tc.path, tc.body); status != http.StatusNotFound {
@@ -367,6 +369,105 @@ func TestCreateKeepsTemplateLockdown(t *testing.T) {
 	}
 }
 
+func TestOptionsListEverythingTheAPIAccepts(t *testing.T) {
+	srv, _ := newTestServer(t)
+	expect := func(hardware, tools []any) {
+		t.Helper()
+		var profiles []any
+		for _, name := range []string{"coding", "blender", "video", "web"} {
+			profiles = append(profiles, map[string]any{
+				"name":    name,
+				"image":   "registry/workspace-coding:latest",
+				"cpu":     map[string]any{"default": "2", "min": "500m", "max": "2"},
+				"memory":  map[string]any{"default": "2Gi", "min": "512Mi", "max": "2Gi"},
+				"storage": map[string]any{"default": "20Gi", "min": "1Gi", "max": "100Gi"},
+			})
+		}
+		want := map[string]any{
+			"user": alice, "profiles": profiles, "hardware": hardware, "imageRegistries": []any{"ghcr.io"}, "tools": tools,
+		}
+		if status, got := call(t, srv.publicHandler(), alice, "GET", "/api/options", nil); status != http.StatusOK || !reflect.DeepEqual(got, want) {
+			t.Errorf("options = %d %v, want %v", status, got, want)
+		}
+	}
+
+	expect([]any{"standard"}, []any{"blender", "firefox"})
+	srv.gpu = true
+	expect([]any{"standard", "gpu"}, []any{"blender", "firefox", "blender-gpu"})
+	srv.gpu, srv.tools = false, nil
+	expect([]any{"standard"}, []any{})
+}
+
+func TestToolGrantsChangeWithoutTouchingThePod(t *testing.T) {
+	srv, fake := newTestServer(t)
+	handler := srv.publicHandler()
+	id := mustCreate(t, handler, alice, "app", newUserKey(t).public)["id"].(string)
+	other := mustCreate(t, handler, alice, "other", newUserKey(t).public)["id"].(string)
+	object, path := fake.objects[sandboxesPath+"/"+id], "/api/workspaces/"+id
+	spec := fmt.Sprint(object["spec"])
+	expect := func(annotation string, tools ...any) {
+		t.Helper()
+		if tools == nil {
+			tools = []any{}
+		}
+		if _, view := call(t, handler, alice, "GET", path, nil); !reflect.DeepEqual(view["tools"], tools) {
+			t.Errorf("tools = %#v, want %#v", view["tools"], tools)
+		}
+		annotations := object["metadata"].(map[string]any)["annotations"].(map[string]any)
+		if got := annotations["sandbox.pandoks.com/tools"]; got != annotation || annotations[annotationOwner] != alice {
+			t.Errorf("annotations = %v, want tools %q", annotations, annotation)
+		}
+	}
+	expect("")
+
+	grant := map[string]any{"tools": []string{"firefox", "blender", "firefox"}}
+	if status, view := call(t, handler, alice, "PUT", path+"/tools", grant); status != http.StatusOK || !reflect.DeepEqual(view["tools"], []any{"blender", "firefox"}) {
+		t.Fatalf("grant = %d %v", status, view)
+	}
+	expect("blender,firefox", "blender", "firefox")
+	if _, view := call(t, handler, alice, "GET", "/api/workspaces/"+other, nil); !reflect.DeepEqual(view["tools"], []any{}) {
+		t.Errorf("the grant reached another workspace: %v", view["tools"])
+	}
+
+	for _, body := range []any{
+		map[string]any{},
+		map[string]any{"tools": nil},
+		map[string]any{"tools": "blender"},
+		map[string]any{"tools": []any{nil}},
+		map[string]any{"tools": []string{"blender,firefox"}},
+		map[string]any{"tools": []string{"*"}},
+		map[string]any{"tools": []string{"blender-gpu"}},
+		map[string]any{"tools": []string{}, "args": []string{"--gpu"}},
+	} {
+		if status, response := call(t, handler, alice, "PUT", path+"/tools", body); status != http.StatusBadRequest {
+			t.Errorf("%v = %d %v, want 400", body, status, response)
+		}
+	}
+	revoke := map[string]any{"tools": []string{}}
+	for user, want := range map[string]int{"": http.StatusForbidden, mallory: http.StatusForbidden, bob: http.StatusNotFound} {
+		if status, response := call(t, handler, user, "PUT", path+"/tools", revoke); status != want {
+			t.Errorf("revoke by %q = %d %v, want %d", user, status, response, want)
+		}
+	}
+	expect("blender,firefox", "blender", "firefox")
+
+	if status, view := call(t, handler, alice, "PUT", path+"/tools", revoke); status != http.StatusOK {
+		t.Fatalf("revoke = %d %v", status, view)
+	}
+	expect("")
+	if got := fmt.Sprint(object["spec"]); got != spec {
+		t.Errorf("tool grants changed the spec from %s to %s", spec, got)
+	}
+
+	srv.gpu = true
+	status, view := call(t, handler, alice, "POST", "/api/workspaces", map[string]any{
+		"name": "granted", "profile": "coding", "publicKeys": []string{newUserKey(t).public}, "tools": []string{"blender-gpu"},
+	})
+	if status != http.StatusCreated || !reflect.DeepEqual(view["tools"], []any{"blender-gpu"}) {
+		t.Errorf("create with a tool = %d %v", status, view)
+	}
+}
+
 func TestCreateRejections(t *testing.T) {
 	srv, fake := newTestServer(t)
 	handler := srv.publicHandler()
@@ -384,6 +485,7 @@ func TestCreateRejections(t *testing.T) {
 		"storage":    {"1Ti", "storage must be between 1Gi and 100Gi"},
 		"hardware":   {"gpu", `hardware "gpu" is not available; use standard`},
 		"image":      {"ghcr.io/owner/tools:latest", "pinned by digest"},
+		"tools":      {[]string{"blender", "blender-gpu"}, `tool "blender-gpu" is not available`},
 		"publicKeys": {[]string{key.public, "ssh-ed25519 AAAA"}, "publicKeys[1]"},
 		"nodeName":   {"node-1", "nodeName"},
 	} {
@@ -502,6 +604,22 @@ func TestArdiaProfileIsOptInAndFixed(t *testing.T) {
 		}
 		if main["image"] != image || sidecar["image"] != "registry/ardia:fixed" || sidecar["command"] != nil || len(sidecar["volumeMounts"].([]any)) != 0 {
 			t.Errorf("%s containers = %v", hardware, containers)
+		}
+
+		var tokens []any
+		for _, vol := range spec["volumes"].([]any) {
+			projected, _ := vol.(map[string]any)["projected"].(map[string]any)
+			sources, _ := projected["sources"].([]any)
+			for _, source := range sources {
+				if token := source.(map[string]any)["serviceAccountToken"]; token != nil {
+					tokens = append(tokens, vol.(map[string]any)["name"], token)
+				}
+			}
+		}
+		wantTokens := []any{"workspace-config", map[string]any{"audience": "workspace-runs", "expirationSeconds": 600.0, "path": "run_token"}}
+		wantMount := map[string]any{"name": "workspace-config", "mountPath": "/etc/workspace", "readOnly": true}
+		if !reflect.DeepEqual(tokens, wantTokens) || !slices.ContainsFunc(main["volumeMounts"].([]any), func(mount any) bool { return reflect.DeepEqual(mount, wantMount) }) {
+			t.Errorf("%s tokens = %v, agent mounts = %v", hardware, tokens, main["volumeMounts"])
 		}
 	}
 

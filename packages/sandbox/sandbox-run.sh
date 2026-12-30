@@ -2,8 +2,13 @@
 
 set -eu
 
-readonly GATEWAY_URL='http://10.43.0.50:8080'
-readonly TOKEN_FILE='/var/run/secrets/sandbox-gateway/token'
+if [ -d /etc/workspace ]; then
+  readonly GATEWAY_URL='http://10.43.0.50:8082'
+  readonly TOKEN_FILE='/etc/workspace/run_token'
+else
+  readonly GATEWAY_URL='http://10.43.0.50:8080'
+  readonly TOKEN_FILE='/var/run/secrets/sandbox-gateway/token'
+fi
 readonly WORKSPACE_DIR='/workspace'
 
 CHILD_PID=''
@@ -21,6 +26,7 @@ usage() {
   printf '  sandbox-run TOOL INPUT OUTPUT\n' >&2
   printf '  sandbox-run --detach TOOL [INPUT]\n' >&2
   printf '  sandbox-run TOOL <INPUT >OUTPUT\n' >&2
+  printf '  sandbox-run --list\n' >&2
   printf '  sandbox-run output NAME [OUTPUT]\n' >&2
   printf '  sandbox-run <status|delete> NAME\n' >&2
   printf 'File paths must be under %s (existing regular input, new output).\n' "${WORKSPACE_DIR}" >&2
@@ -126,6 +132,11 @@ fetch_output() {
 detach=0
 case "${1:-}" in
   -h | --help) usage 0 ;;
+  --list)
+    [ $# -eq 1 ] || usage 1
+    request GET /v1/tools
+    exit
+    ;;
   status | delete)
     [ $# -eq 2 ] || usage 1
     check_name run "$2"

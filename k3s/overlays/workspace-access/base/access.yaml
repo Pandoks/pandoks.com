@@ -106,6 +106,9 @@ spec:
           args:
             - --max-storage=100Gi
             - --image-registry=ghcr.io
+            - --tool=blender
+            - --tool=firefox
+            - --tool=video-frame
             - --users-file=/etc/workspace-users/users.txt
           ports:
             - name: public

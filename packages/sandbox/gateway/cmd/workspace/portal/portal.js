@@ -1,12 +1,12 @@
 /** @typedef {{ default: string, min: string, max: string }} Bounds */
 /** @typedef {{ name: string, image: string, cpu: Bounds, memory: Bounds, storage: Bounds }} Profile */
-/** @typedef {{ user: string, profiles: Profile[], hardware: string[], imageRegistries: string[] }} Options */
+/** @typedef {{ user: string, profiles: Profile[], hardware: string[], tools: string[], imageRegistries: string[] }} Options */
 /** @typedef {'starting' | 'running' | 'suspending' | 'suspended' | 'deleting'} State */
 /**
  * @typedef {{
  *   id: string, name: string, profile: string, image: string, cpu: string, memory: string,
  *   storage: string, hardware: string, createdAt: string, state: State, message: string,
- *   keys: { type: string, fingerprint: string }[],
+ *   tools: string[], keys: { type: string, fingerprint: string }[],
  *   ssh: { host: string, config: string, knownHosts: string }
  * }} Workspace
  */
@@ -30,6 +30,30 @@ const PROFILES = {
   ardia: {
     label: 'Ardia',
     text: 'Web tools plus a separate Ardia browser. Its session ends on suspend.'
+  }
+};
+
+/** @type {Record<string, { label: string, text: string, command: string }>} */
+const TOOLS = {
+  blender: {
+    label: 'Blender',
+    text: 'Renders a packed .blend file or runs a Blender Python script on the CPU.',
+    command: 'sandbox-run blender scene.blend render.png'
+  },
+  'blender-gpu': {
+    label: 'Blender GPU',
+    text: 'Renders a packed .blend file on a GPU. Waits until a GPU node is free.',
+    command: 'sandbox-run blender-gpu scene.blend render.png'
+  },
+  firefox: {
+    label: 'Firefox',
+    text: "Runs a Playwright script in a separate worker. It can't see a dev server in the workspace.",
+    command: 'sandbox-run firefox page.cjs page.png'
+  },
+  'video-frame': {
+    label: 'Video frame',
+    text: 'Saves the first frame of a video as a PNG.',
+    command: 'sandbox-run video-frame clip.mp4 frame.png'
   }
 };
 
@@ -68,7 +92,9 @@ const page = {
   user: find(document, '#user', HTMLElement),
   copyStatus: find(document, '#copy-status', HTMLElement),
   workspaceItem: find(document, '#workspace-item', HTMLTemplateElement),
-  profileChoice: find(document, '#profile-choice', HTMLTemplateElement)
+  profileChoice: find(document, '#profile-choice', HTMLTemplateElement),
+  toolChoice: find(document, '#tool-choice', HTMLTemplateElement),
+  toolItem: find(document, '#tool-item', HTMLTemplateElement)
 };
 
 const detail = {
@@ -94,6 +120,9 @@ const detail = {
   hardware: find(document, '#detail-hardware', HTMLElement),
   created: find(document, '#detail-created', HTMLElement),
   image: find(document, '#detail-image', HTMLElement),
+  tools: find(document, '#detail-tools', HTMLElement),
+  toolsEmpty: find(document, '#detail-tools-empty', HTMLElement),
+  editTools: find(document, '#edit-tools', HTMLButtonElement),
   keys: find(document, '#detail-keys', HTMLElement)
 };
 
@@ -103,6 +132,7 @@ const launch = {
   optionsStatus: find(document, '#options-status', HTMLElement),
   fields: find(document, '#launch-fields', HTMLElement),
   profiles: find(document, '#profile-choices', HTMLElement),
+  tools: find(document, '#launch-tools', HTMLElement),
   name: find(document, '#launch-name', HTMLInputElement),
   keys: find(document, '#launch-keys', HTMLTextAreaElement),
   cpu: find(document, '#launch-cpu', HTMLInputElement),
@@ -120,11 +150,14 @@ const launch = {
 };
 
 const suspendDialog = find(document, '#suspend-dialog', HTMLDialogElement);
+const toolsDialog = find(document, '#tools-dialog', HTMLDialogElement);
 const keysDialog = find(document, '#keys-dialog', HTMLDialogElement);
 const deleteDialog = find(document, '#delete-dialog', HTMLDialogElement);
+const toolChoices = find(document, '#tool-choices', HTMLElement);
 const newKeys = find(document, '#new-keys', HTMLTextAreaElement);
 const deleteName = find(document, '#delete-name', HTMLInputElement);
 const suspendSubmit = find(suspendDialog, 'button:not([type])', HTMLButtonElement);
+const toolsSubmit = find(toolsDialog, 'button:not([type])', HTMLButtonElement);
 const keysSubmit = find(keysDialog, 'button:not([type])', HTMLButtonElement);
 const deleteSubmit = find(deleteDialog, 'button:not([type])', HTMLButtonElement);
 
@@ -209,6 +242,11 @@ function getHardwareLabel(hardware) {
   return HARDWARE[hardware] ?? hardware;
 }
 
+/** @param {string} tool */
+function getTool(tool) {
+  return TOOLS[tool] ?? { label: tool, text: '', command: `sandbox-run ${tool} input output` };
+}
+
 /** @param {Workspace[]} current */
 function renderList(current) {
   const ids = new Set(current.map((workspace) => workspace.id));
@@ -244,6 +282,29 @@ function renderList(current) {
   }
 }
 
+/** @param {string[]} tools */
+function renderTools(tools) {
+  detail.toolsEmpty.hidden = tools.length > 0;
+  if (detail.tools.dataset.names === tools.join()) return;
+  detail.tools.dataset.names = tools.join();
+  detail.tools.replaceChildren(
+    ...tools.map((name) => {
+      const { label, text, command } = getTool(name);
+      const item = cloneTemplate(page.toolItem);
+      const button = find(item, 'button', HTMLButtonElement);
+      const example = find(item, 'pre', HTMLElement);
+      find(item, 'strong', HTMLElement).textContent = label;
+      find(item, '.hint', HTMLElement).textContent = text;
+      example.id = `tool-${name}`;
+      example.ariaLabel = `${label} command`;
+      example.textContent = command;
+      button.dataset.copy = example.id;
+      button.addEventListener('click', () => void copyText(button));
+      return item;
+    })
+  );
+}
+
 /** @param {Workspace} workspace */
 function renderDetail(workspace) {
   const state = STATES[workspace.state];
@@ -261,6 +322,7 @@ function renderDetail(workspace) {
   detail.resume.hidden = !isSuspended;
   detail.delete.hidden = isDeleting;
   detail.replaceKeys.hidden = isDeleting;
+  detail.editTools.hidden = isDeleting;
 
   setText(detail.sshConfig, workspace.ssh.config);
   setText(detail.sshKnownHosts, workspace.ssh.knownHosts);
@@ -277,6 +339,7 @@ function renderDetail(workspace) {
     new Date(workspace.createdAt).toLocaleDateString([], { dateStyle: 'medium' })
   );
   setText(detail.image, workspace.image);
+  renderTools(workspace.tools);
 
   if (
     detail.keys.textContent !== workspace.keys.map((key) => key.type + key.fingerprint).join('')
@@ -299,7 +362,10 @@ function renderPending() {
   const targetPath = `${WORKSPACES_PATH}/${dialogTarget?.id}`;
   launch.fields.inert = launch.submit.disabled = pendingPaths.has(WORKSPACES_PATH);
   detail.resume.disabled = pendingPaths.has(`${WORKSPACES_PATH}/${selected?.id}/resume`);
+  detail.editTools.disabled =
+    !options || pendingPaths.has(`${WORKSPACES_PATH}/${selected?.id}/tools`);
   suspendSubmit.disabled = pendingPaths.has(`${targetPath}/suspend`);
+  toolsSubmit.disabled = pendingPaths.has(`${targetPath}/tools`);
   keysSubmit.disabled = pendingPaths.has(`${targetPath}/keys`);
   deleteSubmit.disabled = pendingPaths.has(targetPath) || deleteName.value !== dialogTarget?.name;
 }
@@ -411,6 +477,35 @@ function renderHardwareHint() {
   launch.gpuHint.hidden = launch.hardware.value !== 'gpu';
 }
 
+/**
+ * @param {HTMLElement} container
+ * @param {string[]} available
+ * @param {string[]} enabled
+ */
+function renderToolChoices(container, available, enabled) {
+  container.replaceChildren(
+    ...[...new Set([...available, ...enabled])].map((name) => {
+      const { label, text } = getTool(name);
+      const choice = cloneTemplate(page.toolChoice);
+      const input = find(choice, 'input', HTMLInputElement);
+      input.value = name;
+      input.defaultChecked = enabled.includes(name);
+      find(choice, '.choice-name', HTMLElement).textContent = label;
+      find(choice, '.choice-text', HTMLElement).textContent = available.includes(name)
+        ? text
+        : 'No longer available.';
+      return choice;
+    })
+  );
+}
+
+/** @param {HTMLElement} container */
+function readTools(container) {
+  return [...container.querySelectorAll('input')]
+    .filter((input) => input.checked)
+    .map((input) => input.value);
+}
+
 /** @param {Options} loaded */
 function renderOptions(loaded) {
   page.user.textContent = `Signed in as ${loaded.user}`;
@@ -433,6 +528,7 @@ function renderOptions(loaded) {
     })
   );
   applyProfile(loaded.profiles[0].name);
+  renderToolChoices(launch.tools, loaded.tools, []);
 
   launch.optionsStatus.hidden = true;
   launch.fields.hidden = false;
@@ -443,6 +539,7 @@ async function loadOptions() {
   try {
     options = /** @type {Options} */ (await request('GET', '/api/options'));
     renderOptions(options);
+    renderPending();
   } catch (error) {
     launch.optionsStatus.textContent = `Can't load profiles: ${getErrorMessage(error)}. Reload the page to try again.`;
   }
@@ -481,6 +578,7 @@ async function launchWorkspace() {
       name: launch.name.value,
       profile: find(launch.profiles, ':checked', HTMLInputElement).value,
       publicKeys: readPublicKeys(launch.keys),
+      tools: readTools(launch.tools),
       cpu: cpu && `${Math.round(cpu * 1000)}m`,
       memory: memory && `${Math.round(memory * 1024)}Mi`,
       storage: storage && `${storage}Gi`,
@@ -491,6 +589,7 @@ async function launchWorkspace() {
 
   launch.name.value = '';
   launch.image.value = '';
+  for (const input of launch.tools.querySelectorAll('input')) input.checked = false;
   workspaces = [...(workspaces ?? []), created];
   if (location.hash === submittedHash) location.hash = created.id;
 }
@@ -529,7 +628,11 @@ function handleDialogSubmit(dialog, method, action, readBody) {
       path,
       find(dialog, '.error', HTMLElement),
       async () => {
-        await request(method, path, body);
+        const updated = /** @type {Workspace | undefined} */ (await request(method, path, body));
+        if (updated) {
+          workspaces = workspaces?.map((item) => (item.id === updated.id ? updated : item));
+          render();
+        }
         if (isCurrent()) dialog.close();
       },
       isCurrent
@@ -559,6 +662,11 @@ async function copyText(button) {
 }
 
 detail.suspend.addEventListener('click', () => openDialog(suspendDialog));
+detail.editTools.addEventListener('click', () => {
+  if (!selected || !options) return;
+  renderToolChoices(toolChoices, options.tools, selected.tools);
+  openDialog(toolsDialog);
+});
 detail.replaceKeys.addEventListener('click', () => openDialog(keysDialog));
 detail.delete.addEventListener('click', () => openDialog(deleteDialog));
 detail.resume.addEventListener('click', () => {
@@ -576,6 +684,7 @@ detail.resume.addEventListener('click', () => {
 });
 
 handleDialogSubmit(suspendDialog, 'POST', '/suspend', () => undefined);
+handleDialogSubmit(toolsDialog, 'PUT', '/tools', () => ({ tools: readTools(toolChoices) }));
 handleDialogSubmit(keysDialog, 'PUT', '/keys', () => ({ publicKeys: readPublicKeys(newKeys) }));
 handleDialogSubmit(deleteDialog, 'DELETE', '', ({ name }) => {
   deleteName.setCustomValidity(deleteName.value === name ? '' : `Type ${name} to confirm.`);

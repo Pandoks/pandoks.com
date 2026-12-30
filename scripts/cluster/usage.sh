@@ -187,7 +187,7 @@ usage_sandbox() {
   printf "  %b--tool%b <name>\n" "${YELLOW}" "${NORMAL}" >&2
   printf "      Grant async worker tool access (repeatable, lowercase DNS label,\n" >&2
   printf "      not 'run', sets sandbox.pandoks.com/tools). Enabled tools are\n" >&2
-  printf "      blender, blender-gpu, and firefox. Inside the sandbox, use\n" >&2
+  printf "      blender, blender-gpu, firefox, and video-frame. Inside the sandbox, use\n" >&2
   printf "      sandbox-run --detach blender-gpu scene.blend to queue a GPU render.\n\n" >&2
 
   printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2

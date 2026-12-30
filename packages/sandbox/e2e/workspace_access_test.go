@@ -25,6 +25,12 @@ const (
 	relayHost  = "pandoks-workspace-relay"
 
 	workspaceAccessOverlay = "../../../k3s/overlays/workspace-access/local"
+
+	// One green 32x32 H.264 frame in Matroska.
+	greenVideo = "GkXfo6NChoEBQveBAULygQRC84EIQoKIbWF0cm9za2FCh4EEQoWBAhhTgGcBAAAAAAACERFNm3TAv4QclcT6TbuLU6uEFUmpZlOsgaFNu4tTq4QWVK5rU6yBzE27jFOrhBJUw2dTrIIBaE27jFOrhBxTu2tTrIIB9ewBAAAAAAAAUwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFUmpZqa/hEdLJvQq17GDD0JATYCETGF2ZldBhExhdmZEiYhARAAAAAAAABZUrmtAlr+E+8dJyK4BAAAAAAAAh9eBAXPFiAAAAAAAAAABnIEAIrWcg3VuZIiBAIaPVl9NUEVHNC9JU08vQVZDg4EBI+ODhAJiWgDgkLCBILqBIJqBAlWwhFW5gQFV7oEA7AEAAAAAAAACAABjoqwBZAAK/+EAF2dkAAqs2UlsBEAAAAMAQAAADIPEiWWAAQAGaOvjyyLA/fj4ABJUw2fXv4SZRyVvc3POY8CLY8WIAAAAAAAAAAFnyJlFo4dFTkNPREVSRIeMTGF2YyBsaWJ4MjY0Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowMC4wNDAwMDAwMDAAH0O2day/hMMp/tXngQCjoYEAAIAAAAAZZYiEACv//tjn8ywq8KuxsNNat8qlmrEL8RxTu2uXv4Si0r/Bu4+zgQC3iveBAfGCAcTwgQk="
+
+	// A gzipped AVI with a video stream and no frames.
+	emptyVideo = "H4sIAAAAAAACAwvydHP7DwSOYZ4KPp7BITyMDAwZKUU5iWWZGRYMDAwOc4DENAYI4GSAA0YwKcCgACQVGDAByKwDQLq4pCgHiMFmlWWmFHuaGBkgqwOZI4ngOoDMBLkHJqAAhED9aRpAtgbULgWwPh4GsFlsmHaXFRQVuCDxJVH0MSKxEeL4/CEFpD393Pw9g91C+EBiiWVpZsZ6hmZ6hgYGDF6hft4/mBlGwSgYBSMQgEoIUImVm1+WCQCVhWEaTgUAAA=="
 )
 
 var (
@@ -39,9 +45,10 @@ func init() {
 }
 
 type workspaceView struct {
-	ID      string `json:"id"`
-	State   string `json:"state"`
-	Message string `json:"message"`
+	ID      string   `json:"id"`
+	State   string   `json:"state"`
+	Message string   `json:"message"`
+	Tools   []string `json:"tools"`
 	SSH     struct {
 		Host       string `json:"host"`
 		Config     string `json:"config"`
@@ -210,6 +217,35 @@ Host *
 		return strings.TrimSpace(output)
 	}
 
+	readPodUID := func(id string) string {
+		GinkgoHelper()
+		return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pod", id, "-o", "jsonpath={.metadata.uid}")
+	}
+
+	setTools := func(tools ...string) {
+		GinkgoHelper()
+		tools = append([]string{}, tools...)
+		view := parseWorkspace(callAs(aliceLogin, "PUT", "/api/workspaces/"+alice.ID+"/tools", map[string]any{"tools": tools}, "200"))
+		Expect(view.Tools).To(Equal(tools))
+		listed, err := json.Marshal(map[string][]string{"tools": tools})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run --list")).To(MatchJSON(listed))
+	}
+
+	startSleepingBlender := func() string {
+		GinkgoHelper()
+		run := mustSSH(aliceConfig, alice.SSH.Host, "echo 'import time; time.sleep(600)' | sandbox-run --detach blender")
+		Expect(run).To(HavePrefix("run-"))
+		return run
+	}
+
+	waitForToolRun := func(run, phase string) {
+		GinkgoHelper()
+		Eventually(func() (string, error) {
+			return runSSH(aliceConfig, alice.SSH.Host, "sandbox-run status "+run+" | jq -r .phase")
+		}).WithTimeout(3 * time.Minute).Should(Equal(phase + "\n"))
+	}
+
 	BeforeAll(func() {
 		aliceKey, aliceRotatedKey, bobKey = newKey("alice"), newKey("alice-rotated"), newKey("bob")
 		applyWorkspaceAccess(workspaceAccessOverlay)
@@ -261,7 +297,7 @@ Host *
 		status, _ := callAPI("GET", "/api/options", nil)
 		Expect(status).To(Equal("401"))
 		callAs("mallory@example.com", "GET", "/api/options", nil, "403")
-		callAs(aliceLogin, "GET", "/api/options", nil, "200")
+		Expect(callAs(aliceLogin, "GET", "/api/options", nil, "200")).To(ContainSubstring(`"tools":["blender","firefox","video-frame"]`))
 
 		Expect(callAs(aliceLogin, "GET", "/api/workspaces", nil, "200")).To(ContainSubstring(alice.ID))
 		Expect(callAs(bobLogin, "GET", "/api/workspaces", nil, "200")).NotTo(ContainSubstring(alice.ID))
@@ -269,6 +305,7 @@ Host *
 		callAs(bobLogin, "GET", alicePath, nil, "404")
 		callAs(bobLogin, "POST", alicePath+"/suspend", nil, "404")
 		callAs(bobLogin, "PUT", alicePath+"/keys", map[string]any{"publicKeys": []string{readPublicKey(bobKey)}}, "404")
+		callAs(bobLogin, "PUT", alicePath+"/tools", map[string]any{"tools": []string{"video-frame"}}, "404")
 		callAs(bobLogin, "DELETE", alicePath, nil, "404")
 		Expect(waitForState(aliceLogin, alice.ID, "running").ID).To(Equal(alice.ID))
 
@@ -319,7 +356,9 @@ spec:
 			Expect(canConnect(namespace, peer, aliceIP, 2222)).To(BeFalse(), "workspace from %s", namespace)
 		}
 
-		Expect(canConnect(sandboxNamespace, alice.ID, gatewayClusterIP, 3129)).To(BeTrue())
+		for _, port := range []int{3129, 8082} {
+			Expect(canConnect(sandboxNamespace, alice.ID, gatewayClusterIP, port)).To(BeTrue(), "workspace gateway port %d", port)
+		}
 		for _, port := range []int{3128, 8080, 8081} {
 			Expect(canConnect(sandboxNamespace, alice.ID, gatewayClusterIP, port)).To(BeFalse(), "job gateway port %d", port)
 		}
@@ -332,16 +371,98 @@ spec:
 		Expect(mustSSH(aliceConfig, alice.SSH.Host, connectStatus+"example.com/ || true")).To(Equal("403"))
 
 		unmanaged := waitForWorkspace(createWorkspace("coding"))
-		Expect(canConnect(sandboxNamespace, unmanaged, gatewayClusterIP, 3129)).To(BeFalse())
+		for _, port := range []int{3129, 8082} {
+			Expect(canConnect(sandboxNamespace, unmanaged, gatewayClusterIP, port)).To(BeFalse(), "workspace gateway port %d", port)
+		}
 		Expect(canConnect(sandboxNamespace, unmanaged, aliceIP, 2222)).To(BeFalse())
 		Expect(canConnect(sandboxNamespace, unmanaged, accessIP, 8080)).To(BeFalse())
 	})
 
-	It("replaces a key in the running pod without changing its host key", func() {
-		readPodUID := func() string {
-			return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pod", alice.ID, "-o", "jsonpath={.metadata.uid}")
+	It("grants and revokes tools without disturbing the workspace", func() {
+		notAuthorized := MatchError(ContainSubstring("is not authorized for tool"))
+		extractFrame := func(config string, view workspaceView, output string) error {
+			_, err := runSSH(config, view.SSH.Host, "sandbox-run video-frame /workspace/clip.mkv /workspace/"+output)
+			return err
 		}
-		podUID, retiredConfig := readPodUID(), aliceConfig
+		expectGreenFrame := func(output string) {
+			GinkgoHelper()
+			frame, err := runSSH(aliceConfig, alice.SSH.Host, "cat /workspace/"+output)
+			Expect(err).NotTo(HaveOccurred())
+			red, green, blue, _ := expectPNG32(frame).At(16, 16).RGBA()
+			Expect([]uint32{red >> 8, green >> 8, blue >> 8}).To(HaveExactElements(
+				BeNumerically("<", 16), BeNumerically(">", 240), BeNumerically("<", 16)))
+		}
+
+		podUID := readPodUID(alice.ID)
+		for _, workspace := range []struct {
+			config string
+			view   workspaceView
+		}{{aliceConfig, alice}, {bobConfig, bob}} {
+			mustSSH(workspace.config, workspace.view.SSH.Host, "echo "+greenVideo+" | base64 -d >/workspace/clip.mkv")
+		}
+
+		session := exec.Command("ssh", "-F", aliceConfig+".forwarded", alice.SSH.Host, "cat")
+		sessionInput, err := session.StdinPipe()
+		Expect(err).NotTo(HaveOccurred())
+		sessionOutput, err := session.StdoutPipe()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(session.Start()).To(Succeed())
+		DeferCleanup(func() {
+			_ = session.Process.Kill()
+			_ = session.Wait()
+		})
+		sessionReader := bufio.NewReader(sessionOutput)
+		expectSessionAlive := func() {
+			GinkgoHelper()
+			_, err := fmt.Fprintln(sessionInput, "alive")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sessionReader.ReadString('\n')).To(Equal("alive\n"))
+		}
+		expectSessionAlive()
+
+		Expect(waitForState(aliceLogin, alice.ID, "running").Tools).To(BeEmpty())
+		Expect(extractFrame(aliceConfig, alice, "denied.png")).To(notAuthorized)
+
+		setTools("blender", "video-frame")
+		Expect(extractFrame(bobConfig, bob, "denied.png")).To(notAuthorized)
+		blenderRun := startSleepingBlender()
+		waitForToolRun(blenderRun, "Running")
+		Expect(e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaims",
+			"-l", "sandbox.pandoks.com/parent-uid="+podUID, "-o", "jsonpath={.items[*].metadata.name}")).To(Equal(blenderRun))
+		_, err = runSSH(aliceConfig, alice.SSH.Host, "echo pass | sandbox-run --detach blender")
+		Expect(err).To(MatchError(ContainSubstring("already has an active or retained run")))
+		_, err = runSSH(bobConfig, bob.SSH.Host, "sandbox-run status "+blenderRun)
+		Expect(err).To(MatchError(ContainSubstring("run is not owned by")))
+
+		videoRun := mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run --detach video-frame /workspace/clip.mkv")
+		waitForToolRun(videoRun, "Succeeded")
+
+		setTools("video-frame")
+		_, err = runSSH(aliceConfig, alice.SSH.Host, "echo pass | sandbox-run --detach blender")
+		Expect(err).To(notAuthorized)
+		// The gateway cancels revoked runs once a minute, then the pod gets its 30s grace period.
+		e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "wait", "--for=delete", "sandboxclaim/"+blenderRun, "--timeout=2m")
+		waitForWorkerRemoval(blenderRun)
+
+		mustSSH(aliceConfig, alice.SSH.Host, fmt.Sprintf("sandbox-run output %[1]s /workspace/retained.png && sandbox-run delete %[1]s", videoRun))
+		expectGreenFrame("retained.png")
+		waitForWorkerRemoval(videoRun)
+		Expect(extractFrame(aliceConfig, alice, "direct.png")).To(Succeed())
+		expectGreenFrame("direct.png")
+
+		mustSSH(aliceConfig, alice.SSH.Host, "echo "+emptyVideo+" | base64 -d | gunzip >/workspace/empty.avi")
+		_, err = runSSH(aliceConfig, alice.SSH.Host, "sandbox-run video-frame /workspace/empty.avi /workspace/empty.png")
+		Expect(err).To(MatchError(ContainSubstring("phase=Failed")))
+
+		setTools()
+		Expect(extractFrame(aliceConfig, alice, "revoked.png")).To(notAuthorized)
+
+		expectSessionAlive()
+		Expect(readPodUID(alice.ID)).To(Equal(podUID))
+	})
+
+	It("replaces a key in the running pod without changing its host key", func() {
+		podUID, retiredConfig := readPodUID(alice.ID), aliceConfig
 		aliceConfig = writeSSHConfig(alice, aliceRotatedKey)
 		publicKey := readPublicKey(aliceRotatedKey)
 
@@ -352,11 +473,14 @@ spec:
 		Eventually(func() (string, error) {
 			return runSSH(aliceConfig, alice.SSH.Host, "cat /etc/workspace/authorized_keys")
 		}).WithTimeout(3 * time.Minute).Should(Equal(strings.Join(strings.Fields(publicKey)[:2], " ") + "\n"))
-		Expect(readPodUID()).To(Equal(podUID))
+		Expect(readPodUID(alice.ID)).To(Equal(podUID))
 		Expect(waitForState(aliceLogin, alice.ID, "running").SSH).To(Equal(alice.SSH))
 	})
 
-	It("keeps files and the pinned host key across suspension", func() {
+	It("keeps files and the pinned host key across suspension, which ends tool runs", func() {
+		setTools("blender")
+		blenderRun := startSleepingBlender()
+		waitForToolRun(blenderRun, "Running")
 		mustSSH(aliceConfig, alice.SSH.Host, "echo project >/workspace/kept && echo login >/home/sandbox/kept")
 
 		callAs(aliceLogin, "POST", "/api/workspaces/"+alice.ID+"/suspend", nil, "200")
@@ -368,6 +492,7 @@ spec:
 		Eventually(func() (string, error) {
 			return runSSH(aliceConfig, alice.SSH.Host, "cat /workspace/kept /home/sandbox/kept")
 		}).Should(Equal("project\nlogin\n"))
+		waitForWorkerRemoval(blenderRun)
 	})
 
 	It("disconnects a user removed from users.txt and keeps the others", func() {

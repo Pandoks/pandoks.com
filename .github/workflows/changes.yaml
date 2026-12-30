@@ -220,6 +220,7 @@ jobs:
               - *sandbox-image
             workspace-video:
               - *sandbox-image
+              - 'packages/sandbox/worker.sh'
             workspace-web:
               - *sandbox-image
             workspace-access:

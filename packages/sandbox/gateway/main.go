@@ -17,6 +17,7 @@ const (
 	workspaceAddr     = ":3129"
 	apiAddr           = ":8080"
 	workerAddr        = ":8081"
+	workspaceRunsAddr = ":8082"
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 30 * time.Second
 	idleTimeout       = 60 * time.Second
@@ -77,7 +78,7 @@ func main() {
 
 	api := http.NewServeMux()
 	api.Handle("POST /github/token", tokens)
-	runs.registerAgentRoutes(api)
+	runs.registerRunRoutes(api, runs.authenticateAgent)
 	api.Handle("/", llmHandler)
 
 	egressListener, err := net.Listen("tcp4", egressAddr) // #nosec G102 -- sandbox pods must connect; NetworkPolicy restricts access
@@ -96,18 +97,23 @@ func main() {
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
+	workspaceRunsListener, err := net.Listen("tcp4", workspaceRunsAddr) // #nosec G102 -- workspace pods must connect; NetworkPolicy restricts access
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
 
-	errCh := make(chan error, 4)
+	errCh := make(chan error, 5)
 	go func() { errCh <- newHTTPServer(newEgressProxy(allowlist)).Serve(egressListener) }()
 	go func() {
 		errCh <- newHTTPServer(newWorkspaceEgressProxy(allowlist, workspaceHosts)).Serve(workspaceListener)
 	}()
 	go func() { errCh <- newHTTPServer(api).Serve(apiListener) }()
 	go func() { errCh <- newHTTPServer(runs.workerHandler()).Serve(workerListener) }()
+	go func() { errCh <- newHTTPServer(runs.workspaceHandler()).Serve(workspaceRunsListener) }()
 	go runs.startGC(context.Background())
 
-	log.Printf("sandbox-gateway listening (egress=%s workspace=%s api=%s worker=%s allowlist=%d workspace_hosts=%d tools=%d upstream_configured=%t)",
-		egressListener.Addr(), workspaceListener.Addr(), apiListener.Addr(), workerListener.Addr(), len(allowlist), len(workspaceHosts), len(tools), llmUpstream != "")
+	log.Printf("sandbox-gateway listening (egress=%s workspace=%s api=%s worker=%s workspace_runs=%s allowlist=%d workspace_hosts=%d tools=%d upstream_configured=%t)",
+		egressListener.Addr(), workspaceListener.Addr(), apiListener.Addr(), workerListener.Addr(), workspaceRunsListener.Addr(), len(allowlist), len(workspaceHosts), len(tools), llmUpstream != "")
 
 	log.Fatalf("sandbox-gateway: %v", <-errCh)
 }

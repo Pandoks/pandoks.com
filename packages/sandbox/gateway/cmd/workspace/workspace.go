@@ -36,6 +36,7 @@ type server struct {
 	users      []string
 	usersFile  string
 	registries []string
+	tools      []string
 	gpu        bool
 	ardia      bool
 	maxStorage string
@@ -55,10 +56,15 @@ type createRequest struct {
 	Storage    string   `json:"storage"`
 	Hardware   string   `json:"hardware"`
 	Image      string   `json:"image"`
+	Tools      []string `json:"tools"`
 }
 
 type keysRequest struct {
 	PublicKeys []string `json:"publicKeys"`
+}
+
+type toolsRequest struct {
+	Tools []string `json:"tools"`
 }
 
 type sshAccess struct {
@@ -76,6 +82,7 @@ type workspace struct {
 	Memory    string      `json:"memory"`
 	Storage   string      `json:"storage"`
 	Hardware  string      `json:"hardware"`
+	Tools     []string    `json:"tools"`
 	CreatedAt time.Time   `json:"createdAt"`
 	State     string      `json:"state"`
 	Message   string      `json:"message"`
@@ -96,6 +103,25 @@ func (srv *server) hardware() []string {
 		return []string{"standard", "gpu"}
 	}
 	return []string{"standard"}
+}
+
+func (srv *server) availableTools() []string {
+	tools := slices.Clone(srv.tools)
+	if srv.gpu {
+		tools = append(tools, gpuTool)
+	}
+	return tools
+}
+
+func (srv *server) parseTools(names []string) (string, error) {
+	available := srv.availableTools()
+	for _, name := range names {
+		if !slices.Contains(available, name) {
+			return "", httpError{http.StatusBadRequest, fmt.Sprintf("tool %q is not available; choose from %v", name, available)}
+		}
+	}
+	granted := slices.DeleteFunc(available, func(tool string) bool { return !slices.Contains(names, tool) })
+	return strings.Join(granted, ","), nil
 }
 
 func (srv *server) listSandboxes(ctx context.Context) ([]sandbox, error) {
@@ -201,6 +227,7 @@ func (srv *server) describe(ctx context.Context, items ...sandbox) ([]workspace,
 			Memory:    limits["memory"],
 			Storage:   item.storage(),
 			Hardware:  "standard",
+			Tools:     strings.FieldsFunc(annotations[annotationTools], func(char rune) bool { return char == ',' }),
 			CreatedAt: item.Metadata.CreationTimestamp,
 			State:     item.state(),
 			Keys:      item.publicKeys(),
@@ -304,6 +331,7 @@ func (srv *server) handleOptions(r *http.Request, owner string) (int, any, error
 		"user":            owner,
 		"profiles":        options,
 		"hardware":        srv.hardware(),
+		"tools":           srv.availableTools(),
 		"imageRegistries": srv.registries,
 	}, nil
 }
@@ -330,6 +358,10 @@ func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error)
 		return 0, nil, httpError{http.StatusBadRequest, "profile must be one of " + strings.Join(srv.profiles(), ", ")}
 	}
 	authorizedKeys, keys, err := parseKeys(request.PublicKeys)
+	if err != nil {
+		return 0, nil, err
+	}
+	tools, err := srv.parseTools(request.Tools)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -370,6 +402,7 @@ func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error)
 		annotationOwner: owner,
 		annotationName:  request.Name,
 		annotationHost:  publicHostKey,
+		annotationTools: tools,
 	}
 	item.Spec.PodTemplate.Metadata.Annotations = map[string]string{annotationKeys: authorizedKeys}
 
@@ -451,6 +484,32 @@ func (srv *server) handleKeys(r *http.Request, owner string) (int, any, error) {
 	patch := map[string]any{"spec": map[string]any{"podTemplate": map[string]any{"metadata": map[string]any{
 		"annotations": map[string]string{annotationKeys: authorizedKeys},
 	}}}}
+	if err := srv.kube.do(r.Context(), http.MethodPatch, sandboxesPath+"/"+item.Metadata.Name, patch, &updated); err != nil {
+		return 0, nil, err
+	}
+	view, err := srv.describeOne(r.Context(), &updated)
+	return http.StatusOK, view, err
+}
+
+func (srv *server) handleTools(r *http.Request, owner string) (int, any, error) {
+	var request toolsRequest
+	if err := readJSON(r, &request); err != nil {
+		return 0, nil, err
+	}
+	if request.Tools == nil {
+		return 0, nil, httpError{http.StatusBadRequest, "tools must be a list; send [] to revoke every tool"}
+	}
+	tools, err := srv.parseTools(request.Tools)
+	if err != nil {
+		return 0, nil, err
+	}
+
+	item, err := srv.findSandbox(r, owner)
+	if err != nil {
+		return 0, nil, err
+	}
+	var updated sandbox
+	patch := map[string]any{"metadata": map[string]any{"annotations": map[string]string{annotationTools: tools}}}
 	if err := srv.kube.do(r.Context(), http.MethodPatch, sandboxesPath+"/"+item.Metadata.Name, patch, &updated); err != nil {
 		return 0, nil, err
 	}

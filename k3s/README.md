@@ -133,10 +133,17 @@ while the lists differ. Removed users' workloads keep running. An admin must che
 it to stop processes or delete it to release both volumes. Before sharing with untrusted tenants,
 use storage that enforces per-volume limits. A workspace can fill the node's `local-path` disk.
 
+The `workspace-access` Deployment offers
+[workspace tools](../packages/sandbox/README.md#workspace-tools) with one `--tool` flag each for
+`blender`, `firefox`, and `video-frame`. Keep these names enabled on `sandbox-gateway` too. Owners
+select tools at launch or change them with **Edit tools** or `PUT /api/workspaces/{id}/tools`.
+Workers share the namespace quota with workspaces and warm pods.
+
 Both options below are off by default. Add flags to the `workspace-access` Deployment in the target
 overlay only after preparing the nodes.
 
-- `--gpu` offers `hardware: gpu` on the NVIDIA nodes described above.
+- `--gpu` offers both `hardware: gpu` and the separate `blender-gpu` worker on the NVIDIA nodes
+  described above. A standard workspace can use that worker.
 - `--ardia` requires `../workspace-ardia` in the overlay's resources. Build the `seccomp` target of
   `packages/sandbox/ardia/Dockerfile` for the node architecture, install `ardia.json` under the
   kubelet's `seccomp/` directory, then label the gVisor node `sandbox.pandoks.com/ardia=true`. The

@@ -172,6 +172,10 @@ func mountedFiles(t *testing.T, fake *fakeKube, id string) map[string]string {
 			}
 			continue
 		}
+		if token, ok := source.(map[string]any)["serviceAccountToken"].(map[string]any); ok {
+			files[token["path"].(string)] = "token for " + token["audience"].(string)
+			continue
+		}
 		for _, item := range source.(map[string]any)["downwardAPI"].(map[string]any)["items"].([]any) {
 			field := item.(map[string]any)["fieldRef"].(map[string]any)["fieldPath"].(string)
 			annotation := strings.TrimSuffix(strings.TrimPrefix(field, "metadata.annotations['"), "']")

@@ -149,6 +149,8 @@ spec:
       ports:
         - protocol: TCP
           port: 3129
+        - protocol: TCP
+          port: 8082
   egress:
     - to:
         - namespaceSelector:

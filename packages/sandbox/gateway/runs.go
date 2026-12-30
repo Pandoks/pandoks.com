@@ -35,6 +35,16 @@ type runStatusResponse struct {
 	Reason   string `json:"reason"`
 }
 
+var errToolNotGranted = httpError{http.StatusForbidden, "workspace is not authorized for tool"}
+
+type runParent struct {
+	ref          ownerReference
+	annotations  map[string]string
+	shutdownTime string
+}
+
+func (parent *runParent) isWorkspace() bool { return parent.ref.Kind == "Pod" }
+
 type runGateway struct {
 	kube     *kubeClient
 	root     *os.Root
@@ -70,11 +80,31 @@ func handleErr(fn func(http.ResponseWriter, *http.Request) error) http.HandlerFu
 	}
 }
 
-func (gw *runGateway) registerAgentRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /v1/runs/{tool}", handleErr(gw.handleSubmitRun))
-	mux.HandleFunc("GET /v1/runs/{name}", handleErr(gw.handleGetRun))
-	mux.HandleFunc("GET /v1/runs/{name}/output", handleErr(gw.handleGetOutput))
-	mux.HandleFunc("DELETE /v1/runs/{name}", handleErr(gw.handleDeleteRun))
+func (gw *runGateway) registerRunRoutes(mux *http.ServeMux, authenticate func(*http.Request) (*runParent, error)) {
+	for pattern, handler := range map[string]func(http.ResponseWriter, *http.Request, *runParent) error{
+		"GET /v1/tools":              gw.handleListTools,
+		"POST /v1/runs/{tool}":       gw.handleSubmitRun,
+		"GET /v1/runs/{name}":        gw.handleGetRun,
+		"GET /v1/runs/{name}/output": gw.handleGetOutput,
+		"DELETE /v1/runs/{name}":     gw.handleDeleteRun,
+	} {
+		mux.HandleFunc(pattern, handleErr(func(w http.ResponseWriter, r *http.Request) error {
+			caller, err := authenticate(r)
+			if err != nil {
+				return err
+			}
+			if r.URL.RawQuery != "" {
+				return httpError{http.StatusBadRequest, "query parameters are not allowed"}
+			}
+			return handler(w, r, caller)
+		}))
+	}
+}
+
+func (gw *runGateway) workspaceHandler() http.Handler {
+	mux := http.NewServeMux()
+	gw.registerRunRoutes(mux, gw.authenticateWorkspace)
+	return mux
 }
 
 func (gw *runGateway) workerHandler() http.Handler {
@@ -120,9 +150,6 @@ func (gw *runGateway) gcOnce(ctx context.Context) {
 			candidates = append(candidates, entry.Name())
 		}
 	}
-	if len(candidates) == 0 {
-		return
-	}
 
 	claims, err := gw.kube.listClaims(ctx, labelParentUID)
 	if err != nil {
@@ -132,6 +159,7 @@ func (gw *runGateway) gcOnce(ctx context.Context) {
 	live := make(map[string]struct{}, len(claims))
 	for _, claim := range claims {
 		live[claim.Metadata.Name] = struct{}{}
+		gw.cancelUnauthorizedWorkspaceRun(ctx, &claim)
 	}
 	for _, name := range candidates {
 		if _, ok := live[name]; !ok {
@@ -142,7 +170,51 @@ func (gw *runGateway) gcOnce(ctx context.Context) {
 	}
 }
 
-func (gw *runGateway) authenticateAgent(r *http.Request) (*sandboxClaim, error) {
+func (gw *runGateway) cancelUnauthorizedWorkspaceRun(ctx context.Context, claim *sandboxClaim) {
+	ref, tool, ok := claim.workerParent()
+	if !ok || ref.Kind != "Pod" || claim.Metadata.DeletionTimestamp != "" {
+		return
+	}
+	parent, err := gw.getWorkspaceParent(ctx, ref.Name, ref.UID)
+	if err == nil && gw.allowsTool(parent, tool) {
+		return
+	}
+	if err != nil && !errors.Is(err, errUnboundSandbox) {
+		log.Printf("run gc: check workspace of run=%q: %v", claim.Metadata.Name, err)
+		return
+	}
+	if err := gw.kube.do(ctx, http.MethodDelete, sandboxClaimsPath+"/"+claim.Metadata.Name, nil, nil); err != nil && !errors.Is(err, errNotFound) {
+		log.Printf("run gc: cancel run=%q: %v", claim.Metadata.Name, err)
+		return
+	}
+	log.Printf("run gc: canceled unauthorized workspace run=%q tool=%q", claim.Metadata.Name, tool)
+}
+
+func (gw *runGateway) allowsTool(parent *runParent, tool string) bool {
+	_, enabled := gw.tools[tool]
+	return enabled && claimAllowsTool(parent.annotations, tool)
+}
+
+func (gw *runGateway) getWorkspaceParent(ctx context.Context, podName, podUID string) (*runParent, error) {
+	workspace, err := gw.kube.resolveWorkspace(ctx, podName, podUID)
+	if err != nil {
+		return nil, err
+	}
+	return &runParent{
+		ref:         ownerReference{APIVersion: "v1", Kind: "Pod", Name: podName, UID: podUID},
+		annotations: workspace.Metadata.Annotations,
+	}, nil
+}
+
+func (gw *runGateway) authenticateWorkspace(r *http.Request) (*runParent, error) {
+	podName, podUID, err := gw.kube.authenticatePod(r.Context(), r, workspaceRunsAudience)
+	if err != nil {
+		return nil, err
+	}
+	return gw.getWorkspaceParent(r.Context(), podName, podUID)
+}
+
+func (gw *runGateway) authenticateAgent(r *http.Request) (*runParent, error) {
 	claim, err := gw.kube.authenticate(r.Context(), r)
 	if err != nil {
 		return nil, err
@@ -150,32 +222,47 @@ func (gw *runGateway) authenticateAgent(r *http.Request) (*sandboxClaim, error) 
 	if !claim.isAgent() || !labelValueRe.MatchString(claim.Metadata.UID) {
 		return nil, httpError{http.StatusForbidden, "only top-level agent sandboxes may access runs"}
 	}
-	if r.URL.RawQuery != "" {
-		return nil, httpError{http.StatusBadRequest, "query parameters are not allowed"}
-	}
-	return claim, nil
+	return &runParent{
+		ref: ownerReference{
+			APIVersion: sandboxClaimAPIVersion, Kind: "SandboxClaim",
+			Name: claim.Metadata.Name, UID: claim.Metadata.UID,
+		},
+		annotations:  claim.Metadata.Annotations,
+		shutdownTime: claim.Spec.Lifecycle.ShutdownTime,
+	}, nil
 }
 
-func (gw *runGateway) authenticateOwnedRun(r *http.Request) (*sandboxClaim, *sandboxClaim, error) {
-	caller, err := gw.authenticateAgent(r)
-	if err != nil {
-		return nil, nil, err
-	}
+func (gw *runGateway) getOwnedRun(r *http.Request, caller *runParent) (*sandboxClaim, string, error) {
 	name := r.PathValue("name")
 	if !runNameRe.MatchString(name) {
-		return nil, nil, httpError{http.StatusBadRequest, "invalid run name"}
+		return nil, "", httpError{http.StatusBadRequest, "invalid run name"}
 	}
 	claim, err := gw.kube.getClaim(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, errNotFound) {
-			return nil, nil, httpError{http.StatusNotFound, "run not found"}
+			return nil, "", httpError{http.StatusNotFound, "run not found"}
 		}
-		return nil, nil, err
+		return nil, "", err
 	}
-	if parentRef, _, ok := claim.workerParent(); !ok || parentRef.UID != caller.Metadata.UID {
-		return nil, nil, httpError{http.StatusForbidden, "run is not owned by this sandbox claim"}
+	ref, tool, ok := claim.workerParent()
+	if !ok || ref.Kind != caller.ref.Kind || ref.UID != caller.ref.UID {
+		if caller.isWorkspace() {
+			return nil, "", httpError{http.StatusForbidden, "run is not owned by this workspace"}
+		}
+		return nil, "", httpError{http.StatusForbidden, "run is not owned by this sandbox claim"}
 	}
-	return caller, claim, nil
+	return claim, tool, nil
+}
+
+func (gw *runGateway) getReadableRun(r *http.Request, caller *runParent) (*sandboxClaim, error) {
+	claim, tool, err := gw.getOwnedRun(r, caller)
+	if err != nil {
+		return nil, err
+	}
+	if caller.isWorkspace() && !gw.allowsTool(caller, tool) {
+		return nil, errToolNotGranted
+	}
+	return claim, nil
 }
 
 func (gw *runGateway) authenticateWorker(r *http.Request) (string, error) {
@@ -189,6 +276,17 @@ func (gw *runGateway) authenticateWorker(r *http.Request) (string, error) {
 	parentRef, tool, ok := claim.workerParent()
 	if _, enabled := gw.tools[tool]; !ok || !enabled {
 		return "", httpError{http.StatusForbidden, "caller is not an authorized worker claim"}
+	}
+
+	if parentRef.Kind == "Pod" {
+		workspace, err := gw.getWorkspaceParent(r.Context(), parentRef.Name, parentRef.UID)
+		if err != nil {
+			return "", err
+		}
+		if !gw.allowsTool(workspace, tool) {
+			return "", errToolNotGranted
+		}
+		return claim.Metadata.Name, nil
 	}
 
 	parent, err := gw.kube.getClaim(r.Context(), parentRef.Name)
@@ -208,12 +306,15 @@ func (gw *runGateway) authenticateWorker(r *http.Request) (string, error) {
 	return claim.Metadata.Name, nil
 }
 
-func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request) error {
-	caller, err := gw.authenticateAgent(r)
-	if err != nil {
-		return err
-	}
+func (gw *runGateway) handleListTools(w http.ResponseWriter, _ *http.Request, caller *runParent) error {
+	granted := slices.DeleteFunc(slices.Sorted(maps.Keys(gw.tools)), func(tool string) bool {
+		return !gw.allowsTool(caller, tool)
+	})
+	writeJSON(w, http.StatusOK, map[string][]string{"tools": granted})
+	return nil
+}
 
+func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, caller *runParent) error {
 	tool := r.PathValue("tool")
 	if !isValidToolName(tool) {
 		return httpError{http.StatusBadRequest, "invalid tool name"}
@@ -221,10 +322,13 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request) er
 	if _, enabled := gw.tools[tool]; !enabled {
 		return httpError{http.StatusNotFound, "tool is not enabled"}
 	}
-	if !claimAllowsTool(caller.Metadata.Annotations, tool) {
+	if !claimAllowsTool(caller.annotations, tool) {
+		if caller.isWorkspace() {
+			return errToolNotGranted
+		}
 		return httpError{http.StatusForbidden, "sandbox claim is not authorized for tool"}
 	}
-	shutdownAt, err := childShutdownTime(caller.Spec.Lifecycle.ShutdownTime)
+	shutdownAt, err := childShutdownTime(caller.shutdownTime)
 	if err != nil {
 		return err
 	}
@@ -232,15 +336,22 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request) er
 		return httpError{http.StatusRequestEntityTooLarge, "input exceeds maximum size"}
 	}
 
+	slot, pool := caller.ref.UID, "sandbox-"+tool
+	errBusy := httpError{http.StatusConflict, "sandbox claim already has an active or retained run"}
+	if caller.isWorkspace() {
+		slot += "/" + tool
+		errBusy.msg = "workspace already has an active or retained run for this tool"
+	}
+
 	runName := "run-" + strings.ToLower(rand.Text()[:16])
 	gw.mu.Lock()
-	_, busy := gw.inFlight[caller.Metadata.UID]
+	_, busy := gw.inFlight[slot]
 	if !busy {
-		gw.inFlight[caller.Metadata.UID] = runName
+		gw.inFlight[slot] = runName
 	}
 	gw.mu.Unlock()
 	if busy {
-		return httpError{http.StatusConflict, "sandbox claim already has an active or retained run"}
+		return errBusy
 	}
 	cleanup := true
 	defer func() {
@@ -248,16 +359,18 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request) er
 			_ = gw.root.RemoveAll(runName)
 		}
 		gw.mu.Lock()
-		delete(gw.inFlight, caller.Metadata.UID)
+		delete(gw.inFlight, slot)
 		gw.mu.Unlock()
 	}()
 
-	existing, err := gw.kube.listClaims(r.Context(), labelParentUID+"="+caller.Metadata.UID)
+	existing, err := gw.kube.listClaims(r.Context(), labelParentUID+"="+caller.ref.UID)
 	if err != nil {
 		return err
 	}
-	if len(existing) > 0 {
-		return httpError{http.StatusConflict, "sandbox claim already has an active or retained run"}
+	if slices.ContainsFunc(existing, func(claim sandboxClaim) bool {
+		return !caller.isWorkspace() || claim.Spec.WarmPoolRef.Name == pool
+	}) {
+		return errBusy
 	}
 
 	if err := gw.root.Mkdir(runName, 0o700); err != nil {
@@ -268,21 +381,31 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 
+	if caller.isWorkspace() {
+		current, err := gw.getWorkspaceParent(r.Context(), caller.ref.Name, caller.ref.UID)
+		if err != nil {
+			return err
+		}
+		if !gw.allowsTool(current, tool) {
+			return errToolNotGranted
+		}
+	}
+
 	claim := map[string]any{
 		"apiVersion": sandboxClaimAPIVersion,
 		"kind":       "SandboxClaim",
 		"metadata": map[string]any{
 			"name":      runName,
 			"namespace": sandboxNamespace,
-			"labels":    map[string]string{labelParentUID: caller.Metadata.UID},
+			"labels":    map[string]string{labelParentUID: caller.ref.UID},
 			"ownerReferences": []map[string]any{{
-				"apiVersion": sandboxClaimAPIVersion, "kind": "SandboxClaim",
-				"name": caller.Metadata.Name, "uid": caller.Metadata.UID,
+				"apiVersion": caller.ref.APIVersion, "kind": caller.ref.Kind,
+				"name": caller.ref.Name, "uid": caller.ref.UID,
 				"controller": false, "blockOwnerDeletion": false,
 			}},
 		},
 		"spec": map[string]any{
-			"warmPoolRef": map[string]string{"name": "sandbox-" + tool},
+			"warmPoolRef": map[string]string{"name": pool},
 			"lifecycle": map[string]any{
 				"shutdownTime": shutdownAt.Format(time.RFC3339), "shutdownPolicy": "Delete",
 				"ttlSecondsAfterFinished": runResultTTLSeconds,
@@ -295,13 +418,13 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request) er
 	}
 
 	cleanup = false
-	log.Printf("run submitted name=%q tool=%q owner=%q bytes=%d", runName, tool, caller.Metadata.Name, written) // #nosec G706 -- tool is validated DNS label and quoted
+	log.Printf("run submitted name=%q tool=%q owner=%q bytes=%d", runName, tool, caller.ref.Name, written) // #nosec G706 -- tool is validated DNS label and quoted
 	writeJSON(w, http.StatusAccepted, map[string]string{"name": runName})
 	return nil
 }
 
-func (gw *runGateway) handleGetRun(w http.ResponseWriter, r *http.Request) error {
-	_, claim, err := gw.authenticateOwnedRun(r)
+func (gw *runGateway) handleGetRun(w http.ResponseWriter, r *http.Request, caller *runParent) error {
+	claim, err := gw.getReadableRun(r, caller)
 	if err != nil {
 		return err
 	}
@@ -313,8 +436,8 @@ func (gw *runGateway) handleGetRun(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
-func (gw *runGateway) handleGetOutput(w http.ResponseWriter, r *http.Request) error {
-	_, claim, err := gw.authenticateOwnedRun(r)
+func (gw *runGateway) handleGetOutput(w http.ResponseWriter, r *http.Request, caller *runParent) error {
+	claim, err := gw.getReadableRun(r, caller)
 	if err != nil {
 		return err
 	}
@@ -328,8 +451,8 @@ func (gw *runGateway) handleGetOutput(w http.ResponseWriter, r *http.Request) er
 	return gw.serveRunFile(w, r, claim.Metadata.Name, "output")
 }
 
-func (gw *runGateway) handleDeleteRun(w http.ResponseWriter, r *http.Request) error {
-	caller, claim, err := gw.authenticateOwnedRun(r)
+func (gw *runGateway) handleDeleteRun(w http.ResponseWriter, r *http.Request, caller *runParent) error {
+	claim, _, err := gw.getOwnedRun(r, caller)
 	if err != nil {
 		return err
 	}
@@ -337,7 +460,7 @@ func (gw *runGateway) handleDeleteRun(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	_ = gw.root.RemoveAll(claim.Metadata.Name)
-	log.Printf("run deleted name=%q owner=%q", claim.Metadata.Name, caller.Metadata.Name) // #nosec G706 -- name is validated DNS label and quoted
+	log.Printf("run deleted name=%q owner=%q", claim.Metadata.Name, caller.ref.Name) // #nosec G706 -- name is validated DNS label and quoted
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -398,7 +521,7 @@ func (gw *runGateway) runStatus(ctx context.Context, claim *sandboxClaim) (runSt
 				} `json:"containerStatuses"`
 			} `json:"status"`
 		}
-		if err := gw.kube.do(ctx, http.MethodGet, "/api/v1/namespaces/"+sandboxNamespace+"/pods/"+podName, nil, &pod); err == nil {
+		if err := gw.kube.do(ctx, http.MethodGet, podsPath+"/"+podName, nil, &pod); err == nil {
 			status := runStatusResponse{Phase: pod.Status.Phase, Reason: pod.Status.Reason}
 			if len(pod.Status.ContainerStatuses) > 0 {
 				if term := pod.Status.ContainerStatuses[0].State.Terminated; term != nil {

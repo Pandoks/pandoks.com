@@ -22,19 +22,23 @@ import (
 )
 
 const (
-	gatewayAudience        = "sandbox-gateway"
-	sandboxNamespace       = "sandbox"
-	sandboxClaimAPIVersion = "extensions.agents.x-k8s.io/v1beta1"
-	labelParentUID         = "sandbox.pandoks.com/parent-uid"
-	annotationTools        = "sandbox.pandoks.com/tools"
-	maxAPIResponseBytes    = 8 << 20
-	kubeCallTimeout        = 15 * time.Second
-	sandboxClaimsPath      = "/apis/extensions.agents.x-k8s.io/v1beta1/namespaces/" + sandboxNamespace + "/sandboxclaims"
-	errNotFound            = statusError(http.StatusNotFound)
+	gatewayAudience          = "sandbox-gateway"
+	workspaceRunsAudience    = "workspace-runs"
+	sandboxNamespace         = "sandbox"
+	sandboxClaimAPIVersion   = "extensions.agents.x-k8s.io/v1beta1"
+	labelParentUID           = "sandbox.pandoks.com/parent-uid"
+	annotationTools          = "sandbox.pandoks.com/tools"
+	annotationWorkspaceOwner = "sandbox.pandoks.com/workspace-owner"
+	maxAPIResponseBytes      = 8 << 20
+	kubeCallTimeout          = 15 * time.Second
+	podsPath                 = "/api/v1/namespaces/" + sandboxNamespace + "/pods"
+	sandboxesPath            = "/apis/agents.x-k8s.io/v1beta1/namespaces/" + sandboxNamespace + "/sandboxes"
+	sandboxClaimsPath        = "/apis/extensions.agents.x-k8s.io/v1beta1/namespaces/" + sandboxNamespace + "/sandboxclaims"
+	errNotFound              = statusError(http.StatusNotFound)
 )
 
 var (
-	errUnboundSandbox = httpError{http.StatusForbidden, "sandbox claim is not live or bound"}
+	errUnboundSandbox = httpError{http.StatusForbidden, "sandbox is not live or bound"}
 
 	kubeNameRe   = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
 	toolNameRe   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,53}[a-z0-9])?$`)
@@ -188,16 +192,24 @@ func (claim *sandboxClaim) workerParent() (ownerReference, string, bool) {
 	}
 	var matched ownerReference
 	for _, ref := range claim.Metadata.Owners {
-		if ref.Kind != "SandboxClaim" {
+		if ref.Kind != "SandboxClaim" && ref.Kind != "Pod" {
 			continue
 		}
 		if matched.UID != "" || ref.Controller || ref.UID != parentUID || !isValidKubeName(ref.Name) ||
-			(ref.APIVersion != "" && ref.APIVersion != sandboxClaimAPIVersion) {
+			(ref.Kind == "SandboxClaim" && ref.APIVersion != "" && ref.APIVersion != sandboxClaimAPIVersion) ||
+			(ref.Kind == "Pod" && ref.APIVersion != "v1") {
 			return ownerReference{}, "", false
 		}
 		matched = ref
 	}
 	return matched, tool, matched.UID != ""
+}
+
+type workspaceSandbox struct {
+	Metadata objectMeta `json:"metadata"`
+	Spec     struct {
+		OperatingMode string `json:"operatingMode"`
+	} `json:"spec"`
 }
 
 type kubeClient struct {
@@ -229,15 +241,23 @@ func (kube *kubeClient) do(ctx context.Context, method, path string, input, outp
 }
 
 func (kube *kubeClient) authenticate(ctx context.Context, r *http.Request) (*sandboxClaim, error) {
+	podName, podUID, err := kube.authenticatePod(ctx, r, gatewayAudience)
+	if err != nil {
+		return nil, err
+	}
+	return kube.resolveClaim(ctx, podName, podUID)
+}
+
+func (kube *kubeClient) authenticatePod(ctx context.Context, r *http.Request, audience string) (podName, podUID string, err error) {
 	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || strings.TrimSpace(bearer) == "" || !utf8.ValidString(bearer) {
-		return nil, httpError{http.StatusUnauthorized, "missing sandbox token"}
+		return "", "", httpError{http.StatusUnauthorized, "missing sandbox token"}
 	}
 
 	review := map[string]any{
 		"apiVersion": "authentication.k8s.io/v1",
 		"kind":       "TokenReview",
-		"spec":       map[string]any{"token": bearer, "audiences": []string{gatewayAudience}},
+		"spec":       map[string]any{"token": bearer, "audiences": []string{audience}},
 	}
 	var result struct {
 		Status struct {
@@ -250,64 +270,92 @@ func (kube *kubeClient) authenticate(ctx context.Context, r *http.Request) (*san
 		} `json:"status"`
 	}
 	if err := kube.do(ctx, http.MethodPost, "/apis/authentication.k8s.io/v1/tokenreviews", review, &result); err != nil {
-		return nil, err
+		return "", "", err
 	}
 
 	status := result.Status
 	names := status.User.Extra["authentication.kubernetes.io/pod-name"]
 	uids := status.User.Extra["authentication.kubernetes.io/pod-uid"]
-	if !status.Authenticated || !slices.Contains(status.Audiences, gatewayAudience) ||
+	if !status.Authenticated || !slices.Contains(status.Audiences, audience) ||
 		!strings.HasPrefix(status.User.Username, "system:serviceaccount:"+sandboxNamespace+":") ||
 		len(names) != 1 || !isValidKubeName(names[0]) || len(uids) != 1 || uids[0] == "" {
-		return nil, httpError{http.StatusUnauthorized, "invalid sandbox identity"}
+		return "", "", httpError{http.StatusUnauthorized, "invalid sandbox identity"}
 	}
-	return kube.resolveClaim(ctx, names[0], uids[0])
+	return names[0], uids[0], nil
+}
+
+func (kube *kubeClient) getController(ctx context.Context, path, name, uid, kind, group string) (ownerReference, error) {
+	var obj struct {
+		Metadata objectMeta `json:"metadata"`
+	}
+	if err := kube.do(ctx, http.MethodGet, path+"/"+name, nil, &obj); err != nil {
+		if errors.Is(err, errNotFound) {
+			return ownerReference{}, errUnboundSandbox
+		}
+		return ownerReference{}, err
+	}
+	if obj.Metadata.UID != uid || obj.Metadata.DeletionTimestamp != "" {
+		return ownerReference{}, errUnboundSandbox
+	}
+	idx := slices.IndexFunc(obj.Metadata.Owners, func(ref ownerReference) bool {
+		return ref.Controller && ref.Kind == kind &&
+			(ref.APIVersion == "" || strings.HasPrefix(ref.APIVersion, group))
+	})
+	if idx < 0 {
+		return ownerReference{}, errUnboundSandbox
+	}
+	ref := obj.Metadata.Owners[idx]
+	if ref.UID == "" || !isValidKubeName(ref.Name) {
+		return ownerReference{}, errUnboundSandbox
+	}
+	return ref, nil
 }
 
 func (kube *kubeClient) resolveClaim(ctx context.Context, podName, podUID string) (*sandboxClaim, error) {
-	name, uid, sandboxName := podName, podUID, ""
-	for _, hop := range []struct{ path, kind, group string }{
-		{"/api/v1/namespaces/" + sandboxNamespace + "/pods/", "Sandbox", "agents.x-k8s.io/"},
-		{"/apis/agents.x-k8s.io/v1beta1/namespaces/" + sandboxNamespace + "/sandboxes/", "SandboxClaim", "extensions.agents.x-k8s.io/"},
-	} {
-		var obj struct {
-			Metadata objectMeta `json:"metadata"`
-		}
-		if err := kube.do(ctx, http.MethodGet, hop.path+name, nil, &obj); err != nil {
-			if errors.Is(err, errNotFound) {
-				return nil, errUnboundSandbox
-			}
-			return nil, err
-		}
-		if obj.Metadata.UID != uid || obj.Metadata.DeletionTimestamp != "" {
-			return nil, errUnboundSandbox
-		}
-		idx := slices.IndexFunc(obj.Metadata.Owners, func(ref ownerReference) bool {
-			return ref.Controller && ref.Kind == hop.kind &&
-				(ref.APIVersion == "" || strings.HasPrefix(ref.APIVersion, hop.group))
-		})
-		if idx < 0 {
-			return nil, errUnboundSandbox
-		}
-		ref := obj.Metadata.Owners[idx]
-		if ref.UID == "" || !isValidKubeName(ref.Name) {
-			return nil, errUnboundSandbox
-		}
-		sandboxName, name, uid = name, ref.Name, ref.UID
+	sandboxRef, err := kube.getController(ctx, podsPath, podName, podUID, "Sandbox", "agents.x-k8s.io/")
+	if err != nil {
+		return nil, err
+	}
+	claimRef, err := kube.getController(ctx, sandboxesPath, sandboxRef.Name, sandboxRef.UID, "SandboxClaim", "extensions.agents.x-k8s.io/")
+	if err != nil {
+		return nil, err
 	}
 
-	claim, err := kube.getClaim(ctx, name)
+	claim, err := kube.getClaim(ctx, claimRef.Name)
 	if err != nil {
 		if errors.Is(err, errNotFound) {
 			return nil, errUnboundSandbox
 		}
 		return nil, err
 	}
-	if claim.Metadata.UID != uid || claim.Metadata.DeletionTimestamp != "" ||
-		(claim.Status.Sandbox.Name != "" && claim.Status.Sandbox.Name != sandboxName) {
+	if claim.Metadata.UID != claimRef.UID || claim.Metadata.DeletionTimestamp != "" ||
+		(claim.Status.Sandbox.Name != "" && claim.Status.Sandbox.Name != sandboxRef.Name) {
 		return nil, errUnboundSandbox
 	}
 	return claim, nil
+}
+
+func (kube *kubeClient) resolveWorkspace(ctx context.Context, podName, podUID string) (*workspaceSandbox, error) {
+	ref, err := kube.getController(ctx, podsPath, podName, podUID, "Sandbox", "agents.x-k8s.io/")
+	if err != nil {
+		return nil, err
+	}
+
+	var workspace workspaceSandbox
+	if err := kube.do(ctx, http.MethodGet, sandboxesPath+"/"+ref.Name, nil, &workspace); err != nil {
+		if errors.Is(err, errNotFound) {
+			return nil, errUnboundSandbox
+		}
+		return nil, err
+	}
+	meta := workspace.Metadata
+	if meta.UID != ref.UID || meta.DeletionTimestamp != "" || len(meta.Owners) != 0 ||
+		meta.Labels["app.kubernetes.io/name"] != "workspace" ||
+		meta.Labels["app.kubernetes.io/managed-by"] != "workspace-access" ||
+		meta.Annotations[annotationWorkspaceOwner] == "" || workspace.Spec.OperatingMode != "Running" {
+		return nil, errUnboundSandbox
+	}
+	return &workspace, nil
 }
 
 func (kube *kubeClient) getClaim(ctx context.Context, name string) (*sandboxClaim, error) {

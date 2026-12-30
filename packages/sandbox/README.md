@@ -66,16 +66,17 @@ kubectl --context k3d-local-cluster -n sandbox-system port-forward deploy/worksp
 kubectl --context k3d-local-cluster -n sandbox-system port-forward deploy/workspace-relay 2222:2222
 ```
 
-`GET /api/options` lists your login (`user`), `profiles` with defaults and bounds, `hardware`, and
-`imageRegistries`. Choose `coding`, `blender`, `video`, or `web`. Ardia and GPU access are opt-in.
-At creation you can set `cpu` and `memory` limits, `storage` for `/workspace`, `hardware`, and
-`image`. The API keeps the profile's resource requests and gVisor restrictions. The namespace quota
-is shared.
+`GET /api/options` lists your login (`user`), `profiles` with defaults and bounds, `hardware`,
+`tools`, and `imageRegistries`. Choose `coding`, `blender`, `video`, or `web`. Ardia and GPU access
+are opt-in. At creation you can set `cpu` and `memory` limits, `storage` for `/workspace`,
+`hardware`, `image`, and `tools`. The API keeps the profile's resource requests and gVisor
+restrictions.
 
 A custom image needs an allowed registry and digest (`ghcr.io/owner/name@sha256:<64 hex digits>`),
 user `sandbox` (UID/GID 1000, home `/home/sandbox`, executable login shell), `/usr/sbin/sshd`,
-`/bin/sh`, `env`, `grep`, and `tr`. **Never sign in to accounts in an unreviewed image.** Code in
-the workspace can read saved credentials and send them to allowed hosts.
+`/bin/sh`, `env`, `grep`, and `tr`. To call workers, include a compatible `sandbox-run`, `curl`, and
+`jq`. **Never sign in to accounts in an unreviewed image.** Code in the workspace can read saved
+credentials and send them to allowed hosts.
 
 `GET /api/workspaces` returns your `workspaces` array. For a workspace at `/api/workspaces/{id}`:
 
@@ -84,6 +85,37 @@ the workspace can read saved credentials and send them to allowed hosts.
   between owners). The pod sees changes after the kubelet refreshes its Downward API volume. Suspend
   to end existing sessions.
 - **`DELETE` the workspace itself to remove both volumes and its SSH host key** (`204`).
+
+### Workspace tools
+
+A profile selects the software available inside the workspace. Tools run in separate pods, so even a
+`coding` workspace can extract a video frame without installing FFmpeg. Each worker receives one
+input and returns one output (up to 256 MiB each). It never mounts your home or project volumes.
+
+Owners can select **Tools** at launch (none by default) or use **Edit tools** without restarting.
+Every agent in the workspace can use the selected tools. Workspaces created before this feature lack
+the required run token.
+
+In the API, choose names from `GET /api/options` at creation or replace the entire list with
+`PUT /api/workspaces/{id}/tools`. For the new `app` workspace above, substitute its ID for `<id>`
+and run these commands locally with a clip in the current directory.
+
+```sh
+curl -fsS -X PUT "$api/workspaces/<id>/tools" --json '{"tools":["video-frame"]}' | jq .tools
+ssh workspace-app mkdir -p /workspace/app
+scp clip.mp4 workspace-app:/workspace/app/
+ssh workspace-app sandbox-run video-frame /workspace/app/clip.mp4 /workspace/app/first.png
+```
+
+Send `{"tools":[]}` to revoke all tools. Revocation blocks new runs, status and output reads, and
+worker transfers immediately. `sandbox-run delete <run-name>` still works. Workers, including
+Firefox with its HTTPS access, can keep running until terminated. Every minute the gateway deletes
+runs for tools still disabled and discards any unfetched output. Regranting before that check can
+preserve both. Suspending or deleting a workspace or replacing its pod also removes its runs.
+
+Each workspace can have one active or retained [run](#tool-workers) **per tool**. Workers, warm pods
+and workspaces share the [namespace quota](../../k3s/overlays/sandbox/quota.yaml) of eight pods, 2
+CPUs and 2 GiB of requested memory. Grants reserve no capacity.
 
 ### Offline claims
 
@@ -136,7 +168,7 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
 - **Workspace proxy (`:3129`)**: only API-managed workspaces get
   `HTTPS_PROXY=http://10.43.0.50:3129`. It adds `--workspace-allow-host` entries for OpenAI and
   Anthropic to the standard HTTPS allowlist. Use your own accounts. Workspaces have no direct
-  internet, DNS, or access to the gateway's other ports.
+  internet or DNS. Their only other gateway port is `:8082`.
 - **LLM proxy (`:8080`)**: reverse proxy accepting `POST` only on `/v1/messages`,
   `/v1/chat/completions`, and `/v1/responses`. It enforces an `api/` model prefix, replaces caller
   credentials with `--llm-api-key`, forwards only allowed request headers, caps bodies at `16 MiB`,
@@ -152,28 +184,28 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   failed Kubernetes or GitHub request `502`. Git uses the helper automatically for
   `https://github.com`. For the GitHub CLI, run
   `GH_TOKEN="$(sandbox-github-token)" gh repo view OWNER/REPO`.
-- **Tool runs (`:8080` agent API, `:8081` worker API)**: top-level agent claims (`sandbox` or
-  `sandbox-run`) whose `sandbox.pandoks.com/tools` annotation grants an enabled `--tool` name
-  (`blender`, `blender-gpu`, or `firefox`) can call `POST /v1/runs/{tool}`, `GET /v1/runs/{name}`,
-  `GET /v1/runs/{name}/output` (only after `Succeeded` with `exitCode` 0), and
-  `DELETE /v1/runs/{name}`. Workers authenticate on `:8081` for `GET /input` and single-write
-  `PUT /output` (removing `input` once stored); every worker call re-verifies that the parent claim
-  is still live, unexpired, and still grants that tool. Each run transfers one file up to `256 MiB`
-  each way and each parent may have at most one active or retained child run (`409` otherwise).
-  Child `run-*` claims target `sandbox-<tool>` (`envVarsInjectionPolicy: Disallowed`,
-  `failedPodPolicy: Retain`, `restartPolicy: Never`), carry a non-controller `ownerReference` and
-  `sandbox.pandoks.com/parent-uid` label for the parent, expire at
-  `min(now + 1h, parent.shutdownTime)` with `ttlSecondsAfterFinished: 300`, and enforce
-  `activeDeadlineSeconds` (`2700` / 45m for tool workers). Deleting or expiring the parent revokes
-  worker auth and garbage-collects the child claim; gateway GC removes orphaned `/data/run-*`
-  directories every minute. Operator `sandbox <env> status <run>` (JSON) and `logs <run>` inspect
-  worker claims directly.
+- **Tool runs**: temporary jobs (`:8080`) and managed workspaces (`:8082`) can call `GET /v1/tools`,
+  `POST /v1/runs/{tool}`, `GET /v1/runs/{name}`, `GET /v1/runs/{name}/output` (only after
+  `Succeeded` with `exitCode` 0), and `DELETE /v1/runs/{name}`. Managed workspaces use a projected
+  pod token at `/etc/workspace/run_token` with audience `workspace-runs`. The gateway checks
+  `sandbox.pandoks.com/tools` on the managed Sandbox or the temporary job's SandboxClaim. Workers
+  authenticate on `:8081` for `GET /input` and single-write `PUT /output` (removing `input` once
+  stored). Each worker request rechecks the live parent's grant. Temporary jobs allow one active or
+  retained run **total**. Managed workspaces allow one per tool (`409` on conflict). Child `run-*`
+  claims target `sandbox-<tool>` (`envVarsInjectionPolicy: Disallowed`, `failedPodPolicy: Retain`,
+  `restartPolicy: Never`), carry a non-controller `ownerReference` and
+  `sandbox.pandoks.com/parent-uid` label for the workspace pod or temporary claim, expire after an
+  hour (or sooner at the temporary claim's shutdown time) with `ttlSecondsAfterFinished: 300`, and
+  enforce `activeDeadlineSeconds` (`2700` / 45m for tool workers). Deleting or expiring the parent
+  revokes worker auth and garbage-collects the child claim. Gateway GC removes orphaned
+  `/data/run-*` directories every minute. Operator `sandbox <env> status <run>` (JSON) and
+  `logs <run>` inspect worker claims directly.
 
-**Network and RBAC:** `sandbox-worker` pods (`blender`, `blender-gpu`) can only connect to
-`sandbox-gateway:8081` (no `:3128` internet egress, no `:8080` LLM/GitHub/runs API, no DNS).
-`sandbox-firefox` pods also carry `app.kubernetes.io/component=firefox` and can reach allowlisted
-HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Gateway RBAC grants
-`create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
+**Network and RBAC:** `sandbox-worker` pods (`blender`, `blender-gpu`, `video-frame`) can only
+connect to `sandbox-gateway:8081` (no `:3128` internet egress, no `:8080` LLM/GitHub/runs API, no
+DNS). `sandbox-firefox` pods also carry `app.kubernetes.io/component=firefox` and can reach
+allowlisted HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Gateway
+RBAC grants `create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
 `get,list,create,delete` on `sandboxclaims` in `sandbox`.
 
 Each egress proxy has 512 tunnel slots. Gateway clients share 8 LLM request slots and 8 concurrent
@@ -184,7 +216,9 @@ exhaust gateway memory and force a restart, dropping every sandbox's connections
 
 ## Tool Workers
 
-Temporary agent sandboxes include `sandbox-run`:
+Temporary agent sandboxes and built-in SSH workspace images include `sandbox-run`. Use
+`sandbox-run --list` to print the tools granted to this sandbox and enabled on the gateway in
+alphabetical order, for example `{"tools":["firefox","video-frame"]}`.
 
 ```sh
 sandbox-run <tool> <input-path> <output-path>
@@ -203,6 +237,11 @@ With `--detach`, `sandbox-run --detach <tool> [<input-path>]` reads `<input-path
 prints `run-...` immediately. Inside the same live parent, use `status`, `output <run-name>`
 (stdout) or `output <run-name> <output-path>` (atomic no-clobber file without deleting the run), and
 `delete`. Failed detached runs retain logs until deletion or expiry.
+
+### Video frame (CPU)
+
+`video-frame` uses FFmpeg in `workspace-video` to extract the first frame as a PNG. Input is limited
+to MP4/MOV, MKV/WebM, AVI, and MPEG-TS. See the [workspace example](#workspace-tools).
 
 ### Blender (CPU)
 
@@ -238,16 +277,19 @@ magic) and rejects Python scripts, rendering frame 1 with
 
 The template requests `nvidia.com/gpu=1` on `kubernetes.io/arch=amd64` `role=sandbox` gVisor nodes
 with no CPU fallback. Without compatible hardware, runs stay `Pending` (`Unschedulable`) until
-deleted or expired. Grant `--tool blender-gpu` on the parent claim and use detached mode (for
-example `sandbox-run --detach blender-gpu scene.blend`) to inspect `status`, fetch `output` after
+deleted or expired. For a temporary claim, pass `--tool blender-gpu`. For a
+[managed workspace](#workspace-tools), the owner grants `blender-gpu` with
+`PUT /api/workspaces/{id}/tools` when `workspace-access` has `--gpu`. Use detached mode (for example
+`sandbox-run --detach blender-gpu scene.blend`) to inspect `status`, fetch `output` after
 `Succeeded`, or `delete` a `Pending` run. See [k3s/README.md](../../k3s/README.md#cloud-clusters)
 for GPU node prerequisites.
 
 ### Firefox (Playwright)
 
 `firefox` targets `sandbox-firefox` and runs `node /workspace/input` under `sandbox-worker` with
-Node 24, `playwright-core` on `NODE_PATH`, and Playwright Firefox. Grant `--tool firefox` on the
-parent claim. Input scripts run as CommonJS using `require('playwright-core')`.
+Node 24, `playwright-core` on `NODE_PATH`, and Playwright Firefox. For a temporary claim, pass
+`--tool firefox`. For a [managed workspace](#workspace-tools), the owner grants `firefox` with
+`PUT /api/workspaces/{id}/tools`. Input scripts run as CommonJS using `require('playwright-core')`.
 
 `sandbox-firefox` sets `HTTPS_PROXY=http://10.43.0.50:3128` for allowlisted public HTTPS hosts
 through `sandbox-gateway:3128`. Unlisted hosts, direct connections, `:8080`, and DNS are blocked.

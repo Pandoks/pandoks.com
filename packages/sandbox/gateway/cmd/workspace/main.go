@@ -25,7 +25,10 @@ const (
 	relaySecretName  = "workspace-relay"
 )
 
-var userRe = regexp.MustCompile(`^[^\s,*@]+@[^\s,*@]+$`)
+var (
+	userRe = regexp.MustCompile(`^[^\s,*@]+@[^\s,*@]+$`)
+	toolRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,53}[a-z0-9])?$`)
+)
 
 func main() {
 	srv := &server{}
@@ -39,6 +42,13 @@ func main() {
 	flag.StringVar(&usersPath, "users-file", "", "file with the Tailscale logins that may own workspaces, one per line")
 	flag.Func("image-registry", "registry for user-supplied images (repeatable)", func(registry string) error {
 		srv.registries = append(srv.registries, registry)
+		return nil
+	})
+	flag.Func("tool", "tool that owners may grant to workspaces (repeatable)", func(tool string) error {
+		if tool == "run" || tool == gpuTool || !toolRe.MatchString(tool) {
+			return fmt.Errorf("must be a lowercase DNS label other than run, and %s needs --gpu instead", gpuTool)
+		}
+		srv.tools = append(srv.tools, tool)
 		return nil
 	})
 	flag.Parse()

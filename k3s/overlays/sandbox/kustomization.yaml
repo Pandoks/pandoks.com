@@ -13,6 +13,7 @@ resources:
   - blender
   - blender-gpu
   - firefox
+  - video-frame
   - workspace-coding
   - workspace-blender
   - workspace-video

@@ -159,6 +159,18 @@
           </div>
 
           <div>
+            <section aria-labelledby="tools-heading">
+              <h2 id="tools-heading">Tools</h2>
+              <p id="detail-tools-empty">No tools are on.</p>
+              <ul id="detail-tools" class="tools"></ul>
+              <p class="hint">
+                Every agent here can run enabled tools from a project folder. Each tool has one
+                worker at a time, which takes one file and returns one, up to 256 MiB each. Files
+                left on a worker expire.
+              </p>
+              <button id="edit-tools" type="button" class="button">Edit tools</button>
+            </section>
+
             <section aria-labelledby="resources-heading">
               <h2 id="resources-heading">Resources</h2>
               <dl class="facts">
@@ -204,6 +216,16 @@
               several at once with your own accounts.
             </p>
             <div id="profile-choices" class="choices"></div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Tools (optional)</legend>
+            <p class="hint">
+              Every agent in the workspace can use the tools you turn on. Each tool has one worker
+              at a time, which takes one file and returns one, up to 256 MiB each. Files left on a
+              worker expire. You can change tools after launch.
+            </p>
+            <div id="launch-tools" class="choices"></div>
           </fieldset>
 
           <div class="field">
@@ -313,7 +335,8 @@
               replaces the profile's tools and can read your files and credentials. Include
               <code>/usr/sbin/sshd</code>, <code>/bin/sh</code>, env, grep, tr and a
               <code>sandbox</code> user with UID and GID 1000, a login shell and home
-              <code>/home/sandbox</code>.
+              <code>/home/sandbox</code>. Tools also need the <code>sandbox-run</code>
+              client, curl and jq.
             </p>
           </div>
 
@@ -340,6 +363,28 @@
             Cancel
           </button>
           <button class="button primary">Stop processes and suspend</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="tools-dialog" aria-labelledby="edit-tools-heading">
+      <form novalidate>
+        <h2 id="edit-tools-heading">Edit tools for <span data-target-name></span></h2>
+        <p>
+          Every agent in this workspace can use the tools you turn on. Changes need no restart.
+          Turning a tool off blocks new requests right away. A check that runs every minute cancels
+          its worker if the tool is still off.
+        </p>
+        <div id="tool-choices" class="choices" role="group" aria-label="Tools"></div>
+        <p class="hint">
+          A custom image needs the <code>sandbox-run</code> client, curl and jq to use tools.
+        </p>
+        <p class="error" role="alert"></p>
+        <div class="actions">
+          <button type="button" class="button" command="close" commandfor="tools-dialog">
+            Cancel
+          </button>
+          <button class="button primary">Save tools</button>
         </div>
       </form>
     </dialog>
@@ -432,6 +477,28 @@
         <span class="choice-name"></span>
         <span class="choice-text muted"></span>
       </label>
+    </template>
+
+    <template id="tool-choice">
+      <label class="choice">
+        <input type="checkbox" />
+        <span class="choice-name"></span>
+        <span class="choice-text muted"></span>
+      </label>
+    </template>
+
+    <template id="tool-item">
+      <li>
+        <div class="tool-title">
+          <strong></strong>
+          <button type="button" class="button quiet">
+            <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+            <span>Copy</span>
+          </button>
+        </div>
+        <p class="hint"></p>
+        <pre tabindex="0"></pre>
+      </li>
     </template>
   </body>
 </html>

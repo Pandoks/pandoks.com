@@ -121,6 +121,7 @@ spec:
             - --tool=blender
             - --tool=blender-gpu
             - --tool=firefox
+            - --tool=video-frame
           ports:
             - name: egress
               containerPort: 3128
@@ -133,6 +134,9 @@ spec:
               protocol: TCP
             - name: worker
               containerPort: 8081
+              protocol: TCP
+            - name: runs
+              containerPort: 8082
               protocol: TCP
           readinessProbe:
             tcpSocket:
@@ -192,4 +196,8 @@ spec:
     - name: worker
       port: 8081
       targetPort: worker
+      protocol: TCP
+    - name: runs
+      port: 8082
+      targetPort: runs
       protocol: TCP

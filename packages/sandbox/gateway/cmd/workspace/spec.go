@@ -29,10 +29,12 @@ const (
 	annotationName  = "sandbox.pandoks.com/workspace-name"
 	annotationKeys  = "sandbox.pandoks.com/workspace-public-keys"
 	annotationHost  = "sandbox.pandoks.com/workspace-host-key"
+	annotationTools = "sandbox.pandoks.com/tools"
 
 	mainContainer = "sandbox"
 	ardiaProfile  = "ardia"
 	gpuResource   = "nvidia.com/gpu"
+	gpuTool       = "blender-gpu"
 	archLabel     = "kubernetes.io/arch"
 	configVolume  = "workspace-config"
 	configDir     = "/etc/workspace"
@@ -365,6 +367,11 @@ func (srv *server) buildSandbox(id string, request *createRequest, base *bluepri
 				"path":     "authorized_keys",
 				"fieldRef": map[string]any{"fieldPath": "metadata.annotations['" + annotationKeys + "']"},
 			}}}},
+			map[string]any{"serviceAccountToken": map[string]any{
+				"audience":          "workspace-runs",
+				"expirationSeconds": 600,
+				"path":              "run_token",
+			}},
 		}},
 	})
 	// NOTE: sshd without root can only hand a terminal to group tty (5) as a member of it.

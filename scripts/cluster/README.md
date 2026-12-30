@@ -114,17 +114,19 @@ GitHub App installation. Git over HTTPS uses the [gateway](../../packages/sandbo
 automatically. Local records the names but has no GitHub App.
 
 `--tool` sets `sandbox.pandoks.com/tools` on the `SandboxClaim`; the gateway controls which tool
-names are enabled (`blender`, `blender-gpu`, and `firefox`). `tool <name>` runs
+names are enabled (`blender`, `blender-gpu`, `firefox`, and `video-frame`). `tool <name>` runs
 `run --tool <name> -- sandbox-run <name>` with no TTY so stdin/stdout stay binary-clean and stderr
 stays separate; invoke `./scripts/cluster/main.sh` or `pnpm --silent cluster` when redirecting
 binary streams so `pnpm` does not write a header to stdout. Each tool run transfers one file up to
-256 MiB each way, allows one active or retained `run-*` child per live parent, and can be inspected
-directly from the host CLI with `status` (JSON) and `logs`.
+256 MiB each way, allows one active or retained `run-*` child per temporary sandbox, and can be
+inspected directly from the host CLI with `status` (JSON) and `logs`.
 
 `blender-gpu` accepts one packed `.blend` file and requests `nvidia.com/gpu=1` on an `amd64`
 `role=sandbox` gVisor node with no CPU fallback (see
 [k3s/README.md](../../k3s/README.md#cloud-clusters) for GPU node prerequisites). `firefox` runs a
 CommonJS `playwright-core` script with allowlisted HTTPS egress through `sandbox-gateway:3128`.
+`video-frame` extracts the first frame as a PNG using FFmpeg on CPU. It accepts only MP4/MOV,
+MKV/WebM, AVI, and MPEG-TS.
 
 `exec` and attached `run` always forward stdin. They allocate a TTY only when stdin and stdout are
 both terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal
@@ -164,6 +166,7 @@ GPU node prerequisites.
 # Direct one-shot runs (binary stdin/stdout)
 pnpm --silent cluster sandbox local tool blender <scene.blend >frame.png
 pnpm --silent cluster sandbox local tool firefox <script.cjs >page.png
+pnpm --silent cluster sandbox local tool video-frame <clip.mp4 >first.png
 
 # Detached Blender CPU run inside a named live parent (max 256 MiB each way, 1 child per parent)
 parent=$(pnpm --silent cluster sandbox local create --ttl 30m --tool blender)
