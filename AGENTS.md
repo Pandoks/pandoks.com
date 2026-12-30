@@ -117,8 +117,9 @@ checkout.
 - Sandboxes: `pnpm cluster sandbox <local|dev> <create|exec|run|tool|status|logs|list|delete>`.
   Repeat `--repo <name>` (GitHub reads on dev) or `--tool <name>` (workers) on `create` or `run`
   (see `scripts/cluster/README.md`).
-- [Persistent workspaces](packages/sandbox/README.md#persistent-workspaces) use native claims
-  without expiry. Deleting a workspace claim deletes its home and project files.
+- [Persistent workspaces](packages/sandbox/README.md#persistent-workspaces) use offline claims or
+  API-managed Sandboxes with SSH on local and dev. Deleting either removes its home and project
+  files.
 
 ## Verifying
 
@@ -128,6 +129,7 @@ checkout.
     `k3s/overlays/cluster` (Tailscale operator, upgrade controller); for those, render the `dev` and
     `prod` overlays and build the image instead of forcing them onto k3d. Run a changed chart's e2e
     suite if present. Run `packages/sandbox/e2e` for `packages/sandbox`, `k3s/overlays/sandbox`,
+    `k3s/overlays/workspace-access`, `k3s/overlays/workspace-ardia`,
     `k3s/overlays/local/sandbox-patch.yaml`, `k3s/bootstrap/sandbox`, or the k3d sandbox hook.
   - `scripts/`: run the real CLI for each result and failure path you touched, argument errors
     included.

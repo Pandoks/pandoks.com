@@ -24,6 +24,8 @@ k3s/
   overlays/                  # deploy <env> (includes base + bootstrap/<env>)
     local/                   # k3d: MetalLB docker IPs, k3d etcd endpoints, sandbox (1 warm replica), apps/*/kube/dev-patch.yaml
     sandbox/                 # Shared by local + dev: gVisor RuntimeClass, namespace guardrails, gateway (4Gi local-path PVC), templates, job and workspace pools
+    workspace-access/        # Workspace API and OpenSSH relay (local + dev)
+    workspace-ardia/         # Optional Ardia sidecar on prepared sandbox nodes
     cluster/                 # Shared by dev + prod: Tailscale operator, system upgrades, Hetzner etcd endpoints
     dev/                     # cluster + bootstrap/dev + sandbox (2 warm replicas, CLIProxyAPI egress Service, GitHub App)
     prod/                    # cluster + bootstrap/prod + ArgoCD credentials, Pulumi plugin and Application
@@ -82,10 +84,9 @@ kubectl --context <tailscale-context> get pods
 
 For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Under
 `ghcr.io/pandoks/`, make `sandbox`, `sandbox-gateway`, `sandbox-blender`, `sandbox-firefox`,
-`workspace-coding`, `workspace-blender`, `workspace-video`, and `workspace-web` public in GitHub
-Packages settings right after each package’s first publish on `main`. `maintenance.yaml` pulls every
-package anonymously, the sandbox e2e suite defaults to each package’s `:latest` image without its
-image flag, and dev pulls them without a pull secret.
+`workspace-coding`, `workspace-blender`, `workspace-video`, `workspace-web`, `workspace-access`, and
+`workspace-ardia` public in GitHub Packages settings right after each package’s first publish on
+`main`. Maintenance checks and dev deployments pull images anonymously.
 
 `sandbox-gateway` runs as a single `Recreate` replica with a `4Gi` `ReadWriteOnce` `local-path` PVC
 (`sandbox-gateway-data`) for short-lived tool-run I/O with no backups.
@@ -111,6 +112,35 @@ mise exec -- pulumi config set --stack dev SandboxGithubInstallationId '<install
 mise exec -- pulumi config set --secret --raw --stack dev SandboxGithubPrivateKey < /path/to/private-key.pem
 mise exec -- pulumi up --stack dev
 ```
+
+### Workspace access
+
+**Before inviting untrusted users, narrow the wildcard grant in
+[`infra/tailscale.ts`](../infra/tailscale.ts) separately.** It allows every tailnet device to reach
+every other device on all ports. Adding
+[scoped grants](https://tailscale.com/docs/reference/syntax/grants) doesn't revoke that access.
+
+For [SSH workspaces](../packages/sandbox/README.md#ssh-access) on dev, list one exact Tailscale
+login per line in `overlays/workspace-access/dev/users.txt` (at least one). Users need access to
+`dev-workspaces:443` and `dev-workspace-ssh:22`. Call the API from a user-owned device.
+[Tailscale Serve](https://github.com/tailscale/tailscale/blob/v1.104.4/ipn/ipnlocal/serve.go#L1154-L1180)
+clears identity headers for tagged devices. Only the Tailscale Ingress proxy may supply
+`Tailscale-User-Login`. Keep Funnel off. Local uses port forwarding instead.
+
+Deploying a changed list restarts the API and relay, **disconnecting everyone**. New SSH logins fail
+while the lists differ. Removed users' workloads keep running. An admin must check the
+`sandbox.pandoks.com/workspace-owner` annotation on each managed `Sandbox` in `sandbox` and suspend
+it to stop processes or delete it to release both volumes. Before sharing with untrusted tenants,
+use storage that enforces per-volume limits. A workspace can fill the node's `local-path` disk.
+
+Both options below are off by default. Add flags to the `workspace-access` Deployment in the target
+overlay only after preparing the nodes.
+
+- `--gpu` offers `hardware: gpu` on the NVIDIA nodes described above.
+- `--ardia` requires `../workspace-ardia` in the overlay's resources. Build the `seccomp` target of
+  `packages/sandbox/ardia/Dockerfile` for the node architecture, install `ardia.json` under the
+  kubelet's `seccomp/` directory, then label the gVisor node `sandbox.pandoks.com/ardia=true`. The
+  `ardia` profile pairs the web image with a browser on `127.0.0.1:9222` inside the pod.
 
 ### ArgoCD (prod)
 

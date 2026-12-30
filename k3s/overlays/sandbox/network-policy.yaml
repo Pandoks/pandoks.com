@@ -137,6 +137,18 @@ spec:
       ports:
         - protocol: TCP
           port: 3128
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sandbox
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: workspace
+              app.kubernetes.io/part-of: sandbox
+              app.kubernetes.io/managed-by: workspace-access
+      ports:
+        - protocol: TCP
+          port: 3129
   egress:
     - to:
         - namespaceSelector:

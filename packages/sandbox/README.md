@@ -2,7 +2,8 @@
 
 Local and dev run temporary jobs and persistent workspaces under gVisor (`runsc`). The package
 `Dockerfile` builds `sandbox`, `sandbox-blender`, `sandbox-firefox`, and the four workspace images
-as named targets. `gateway/Dockerfile` builds `sandbox-gateway`.
+as named targets. `gateway/Dockerfile` builds `sandbox-gateway`. The API and SSH relay share the
+`workspace-access` image from `gateway/cmd/workspace/Dockerfile`.
 
 `pnpm` is a Corepack shim that needs registry egress on first use to fetch the version named in the
 repository's `packageManager` field. Manage sandboxes with
@@ -14,7 +15,8 @@ pnpm --filter @pandoks.com/sandbox local:push
 pnpm --filter @pandoks.com/sandbox test
 ```
 
-Run the [sandbox e2e suite](../e2e/README.md#running-a-suite) with all eight local images.
+Run the [sandbox e2e suite](../e2e/README.md#running-a-suite) with the local images. The gateway
+tests start OpenSSH locally and need `/usr/sbin/sshd`, `ssh`, `ssh-keygen`, `sftp`, and `curl`.
 
 ## Persistent Workspaces
 
@@ -23,10 +25,66 @@ Node.js, T3 Code (`t3`), Claude Code (`claude`), Codex (`codex`), and OpenCode (
 other profiles add Blender (`workspace-blender`), FFmpeg and ffprobe (`workspace-video`), or
 Playwright Core and Firefox (`workspace-web`).
 
-Workspaces deny ingress and egress, including DNS and the sandbox gateway. They receive no gateway
-token or model credentials. Provider sign-in and remote model calls are unavailable. Agent CLIs can
-run concurrently in separate Git worktrees and share the pod's 2 CPUs and 2 GiB of memory. Codex's
+Agent CLIs can run concurrently in separate Git worktrees and share the pod's resources. Codex's
 command sandbox cannot create a nested user namespace under this gVisor configuration.
+
+Keep repositories in subdirectories because root owns `/workspace`. Suspension and failed pod
+replacement preserve `/home/sandbox` (including any saved credentials) and `/workspace` on the same
+healthy node. Processes and `/tmp` are lost. `local-path` neither enforces the 10 GiB home and
+default 20 GiB workspace requests nor protects against node loss.
+
+### SSH access
+
+On dev, [invited users](../../k3s/README.md#workspace-access) can create a workspace over Tailscale.
+Use a public key whose private key is available to your SSH client. Keep the private key local.
+
+```sh
+api=https://dev-workspaces.tailb2c81d.ts.net/api
+curl -fsS "$api/options"
+jq -n --arg key "$(cat ~/.ssh/id_ed25519.pub)" '{name:"app",profile:"coding",publicKeys:[$key]}' |
+  curl -sS --fail-with-body --json @- "$api/workspaces" | jq
+```
+
+Creation returns `201` with the workspace. Check `GET /api/workspaces/{id}` using the returned `id`
+until `state` is `running`. Check `message` if it stays `starting`. Use
+`curl -fsS "$api/workspaces/<id>" | jq -r '.ssh.config, .ssh.knownHosts'` to decode the two SSH
+entries. Copy the config into `~/.ssh/config` (include the relay only once) and the host keys into
+`~/.ssh/known_hosts`. Run `ssh workspace-app` or use the same `ssh.host` alias in a desktop client.
+OpenSSH uses `ProxyJump` through a relay with no shell. Any of your registered keys can reach your
+workspaces through the relay. Each workspace then checks its own keys.
+
+For local testing after deploy, keep these running in separate terminals. Use
+`api=http://localhost:18080/api` above and add `-H 'Tailscale-User-Login: alice@example.com'` to
+each local curl command. Anyone who can reach that port can impersonate a local user.
+
+```sh
+kubectl --context k3d-local-cluster -n sandbox-system port-forward deploy/workspace-access 18080:8080
+kubectl --context k3d-local-cluster -n sandbox-system port-forward deploy/workspace-relay 2222:2222
+```
+
+`GET /api/options` lists your login (`user`), `profiles` with defaults and bounds, `hardware`, and
+`imageRegistries`. Choose `coding`, `blender`, `video`, or `web`. Ardia and GPU access are opt-in.
+At creation you can set `cpu` and `memory` limits, `storage` for `/workspace`, `hardware`, and
+`image`. The API keeps the profile's resource requests and gVisor restrictions. The namespace quota
+is shared.
+
+A custom image needs an allowed registry and digest (`ghcr.io/owner/name@sha256:<64 hex digits>`),
+user `sandbox` (UID/GID 1000, home `/home/sandbox`, executable login shell), `/usr/sbin/sshd`,
+`/bin/sh`, `env`, `grep`, and `tr`. **Never sign in to accounts in an unreviewed image.** Code in
+the workspace can read saved credentials and send them to allowed hosts.
+
+`GET /api/workspaces` returns your `workspaces` array. For a workspace at `/api/workspaces/{id}`:
+
+- `POST` to `/suspend` or `/resume` under that path to stop or restart the pod.
+- `PUT` to `/keys` with `{"publicKeys":["ssh-ed25519 …"]}` replaces all keys (1–10, no sharing
+  between owners). The pod sees changes after the kubelet refreshes its Downward API volume. Suspend
+  to end existing sessions.
+- **`DELETE` the workspace itself to remove both volumes and its SSH host key** (`204`).
+
+### Offline claims
+
+Native claims deny ingress and egress, including DNS and the gateway. They receive no gateway token
+or model credentials. Provider sign-in and remote model calls are unavailable.
 
 Create a claim without `spec.lifecycle.shutdownTime` for no expiry. The CLI's `create` and `run`
 still create temporary sandboxes. For dev, replace `k3d-local-cluster` with
@@ -46,11 +104,6 @@ kubectl --context k3d-local-cluster -n sandbox wait --for=condition=Ready sandbo
 pnpm cluster sandbox local status my-workspace
 pnpm cluster sandbox local exec my-workspace -- git init /workspace/app
 ```
-
-Keep repositories in subdirectories because root owns `/workspace`. Suspension and failed pod
-replacement preserve `/home/sandbox` (including any saved credentials) and `/workspace` on the same
-healthy node. Processes and `/tmp` are lost. `local-path` neither enforces the 10 GiB home and 20
-GiB workspace requests nor protects against node loss.
 
 Patch the backing `Sandbox` to suspend and resume, then check that the repository survived.
 
@@ -76,6 +129,10 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   `k3s/overlays/sandbox/gateway.yaml`. A `net.Dialer.Control` hook refuses non-public IPv4 ranges
   before connecting, and concurrent tunnels are capped. The allowlist limits where a sandbox can
   connect, but it does not stop data from being sent to an allowed host.
+- **Workspace proxy (`:3129`)**: only API-managed workspaces get
+  `HTTPS_PROXY=http://10.43.0.50:3129`. It adds `--workspace-allow-host` entries for OpenAI and
+  Anthropic to the standard HTTPS allowlist. Use your own accounts. Workspaces have no direct
+  internet, DNS, or access to the gateway's other ports.
 - **LLM proxy (`:8080`)**: reverse proxy accepting `POST` only on `/v1/messages`,
   `/v1/chat/completions`, and `/v1/responses`. It enforces an `api/` model prefix, replaces caller
   credentials with `--llm-api-key`, forwards only allowed request headers, caps bodies at `16 MiB`,
@@ -115,8 +172,8 @@ HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Ga
 `create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
 `get,list,create,delete` on `sandboxclaims` in `sandbox`.
 
-Gateway clients share the gateway's 512 tunnel slots, 8 LLM request slots, and 8 concurrent run
-transfer slots, so if one sandbox holds all slots of a kind, others get `503` for those requests
+Each egress proxy has 512 tunnel slots. Gateway clients share 8 LLM request slots and 8 concurrent
+run transfer slots, so if one sandbox holds all slots of a kind, others get `503` for those requests
 until that sandbox finishes, is deleted, or expires. `/github/token` has no request cap, so one
 sandbox can exhaust the App's GitHub rate limit for all. Very large requests from one sandbox can
 exhaust gateway memory and force a restart, dropping every sandbox's connections for a few seconds.

@@ -112,12 +112,21 @@ spec:
             - --allow-host=storage.googleapis.com
             - --allow-host=pypi.org
             - --allow-host=files.pythonhosted.org
+            - --workspace-allow-host=auth.openai.com
+            - --workspace-allow-host=chatgpt.com
+            - --workspace-allow-host=api.openai.com
+            - --workspace-allow-host=api.anthropic.com
+            - --workspace-allow-host=platform.claude.com
+            - --workspace-allow-host=claude.ai
             - --tool=blender
             - --tool=blender-gpu
             - --tool=firefox
           ports:
             - name: egress
               containerPort: 3128
+              protocol: TCP
+            - name: workspace
+              containerPort: 3129
               protocol: TCP
             - name: llm
               containerPort: 8080
@@ -171,6 +180,10 @@ spec:
     - name: egress
       port: 3128
       targetPort: egress
+      protocol: TCP
+    - name: workspace
+      port: 3129
+      targetPort: workspace
       protocol: TCP
     - name: llm
       port: 8080

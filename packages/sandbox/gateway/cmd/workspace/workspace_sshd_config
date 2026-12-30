@@ -1,0 +1,18 @@
+Port 2222
+HostKey /etc/workspace/host_key
+PidFile none
+UsePAM no
+PermitRootLogin no
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile /etc/workspace/authorized_keys
+# NOTE: Kubernetes mounts projected volumes in a world-writable directory, which StrictModes refuses.
+StrictModes no
+ClientAliveInterval 60
+
+AllowTcpForwarding local
+AllowStreamLocalForwarding local
+AllowAgentForwarding no
+X11Forwarding no
+Subsystem sftp internal-sftp

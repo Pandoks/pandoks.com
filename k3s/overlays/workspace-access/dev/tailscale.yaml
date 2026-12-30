@@ -1,0 +1,71 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: workspace-access
+  namespace: sandbox-system
+  annotations:
+    tailscale.com/tags: tag:k8s,tag:${StageName}
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - ${StageName}-workspaces
+  defaultBackend:
+    service:
+      name: workspace-access
+      port:
+        name: public
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspace-access-allow-tailscale
+  namespace: sandbox-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: workspace-access
+      app.kubernetes.io/part-of: sandbox
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+          podSelector:
+            matchLabels:
+              tailscale.com/managed: 'true'
+              tailscale.com/parent-resource: workspace-access
+              tailscale.com/parent-resource-ns: sandbox-system
+              tailscale.com/parent-resource-type: ingress
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspace-relay-allow-tailscale
+  namespace: sandbox-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: workspace-relay
+      app.kubernetes.io/part-of: sandbox
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+          podSelector:
+            matchLabels:
+              tailscale.com/managed: 'true'
+              tailscale.com/parent-resource: workspace-relay
+              tailscale.com/parent-resource-ns: sandbox-system
+              tailscale.com/parent-resource-type: svc
+      ports:
+        - protocol: TCP
+          port: 2222

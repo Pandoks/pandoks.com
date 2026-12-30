@@ -82,9 +82,9 @@ The `deploy` command renders templates with these substitutions before applying:
 
 `sandbox` creates, executes commands in, inspects, streams logs from, lists, and deletes isolated
 gVisor sandboxes via `SandboxClaim`s in the `sandbox` namespace. It refuses `prod`. For
-[persistent workspaces](../../packages/sandbox/README.md#persistent-workspaces), use `kubectl` to
-create, suspend, and resume. Use `list`, `status`, `exec`, and `logs` as usual. **`delete` removes
-both persistent volumes.**
+[offline claims](../../packages/sandbox/README.md#offline-claims), use `kubectl` to create, suspend,
+and resume. Use `list`, `status`, `exec`, and `logs` as usual. **`delete` removes both persistent
+volumes.** Manage [SSH workspaces](../../packages/sandbox/README.md#ssh-access) through their API.
 
 ```sh
 ./scripts/cluster/main.sh sandbox <local|dev> <subcommand> [options] [args...]

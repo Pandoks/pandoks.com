@@ -75,6 +75,7 @@ jobs:
               - '**/*.yaml'
               - '**/*.yml'
               - '**/*.css'
+              - '**/*.html'
               - '.prettierrc'
               - '.prettierignore'
               - 'scripts/format/**'
@@ -221,6 +222,10 @@ jobs:
               - *sandbox-image
             workspace-web:
               - *sandbox-image
+            workspace-access:
+              - 'packages/sandbox/gateway/**'
+            workspace-ardia:
+              - 'packages/sandbox/ardia/**'
 
       - id: chart-changes
         if: github.event_name != 'workflow_dispatch'
@@ -260,6 +265,8 @@ jobs:
             sandbox:
               - 'packages/sandbox/**'
               - 'k3s/overlays/sandbox/**'
+              - 'k3s/overlays/workspace-access/**'
+              - 'k3s/overlays/workspace-ardia/**'
               - 'k3s/bootstrap/sandbox/**'
               - 'k3s/overlays/local/sandbox-patch.yaml'
               - *needs-e2e-setup
@@ -298,7 +305,9 @@ jobs:
             {"name":"workspace-coding","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-coding"},
             {"name":"workspace-blender","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-blender"},
             {"name":"workspace-video","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-video"},
-            {"name":"workspace-web","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-web"}
+            {"name":"workspace-web","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-web"},
+            {"name":"workspace-access","package":"sandbox","path":"./packages/sandbox/gateway/cmd/workspace/Dockerfile"},
+            {"name":"workspace-ardia","package":"sandbox","path":"./packages/sandbox/ardia/Dockerfile"}
           ]'
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             selected=$(jq -c 'to_entries | map(select(.value == true) | .key)' <<<"${DISPATCH}")

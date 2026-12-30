@@ -14,6 +14,7 @@ import (
 
 const (
 	egressAddr        = ":3128"
+	workspaceAddr     = ":3129"
 	apiAddr           = ":8080"
 	workerAddr        = ":8081"
 	readHeaderTimeout = 10 * time.Second
@@ -23,6 +24,7 @@ const (
 
 func main() {
 	allowlist := make(map[string]struct{})
+	workspaceHosts := make(map[string]struct{})
 	tools := make(map[string]struct{})
 	var llmUpstream, llmDialAddr, llmAPIKey string
 	var githubAppID, githubInstallationID int64
@@ -30,6 +32,10 @@ func main() {
 
 	flag.Func("allow-host", "allowed exact egress hostname (repeatable)", func(host string) error {
 		allowlist[strings.ToLower(host)] = struct{}{}
+		return nil
+	})
+	flag.Func("workspace-allow-host", "exact egress hostname allowed only for workspaces, in addition to --allow-host (repeatable)", func(host string) error {
+		workspaceHosts[strings.ToLower(host)] = struct{}{}
 		return nil
 	})
 	flag.Func("tool", "allowed async run tool name (repeatable)", func(tool string) error {
@@ -78,6 +84,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
+	workspaceListener, err := net.Listen("tcp4", workspaceAddr) // #nosec G102 -- workspace pods must connect; NetworkPolicy restricts access
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
 	apiListener, err := net.Listen("tcp4", apiAddr) // #nosec G102 -- sandbox pods must connect; NetworkPolicy restricts access
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
@@ -87,14 +97,17 @@ func main() {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
 
-	errCh := make(chan error, 3)
+	errCh := make(chan error, 4)
 	go func() { errCh <- newHTTPServer(newEgressProxy(allowlist)).Serve(egressListener) }()
+	go func() {
+		errCh <- newHTTPServer(newWorkspaceEgressProxy(allowlist, workspaceHosts)).Serve(workspaceListener)
+	}()
 	go func() { errCh <- newHTTPServer(api).Serve(apiListener) }()
 	go func() { errCh <- newHTTPServer(runs.workerHandler()).Serve(workerListener) }()
 	go runs.startGC(context.Background())
 
-	log.Printf("sandbox-gateway listening (egress=%s api=%s worker=%s allowlist=%d tools=%d upstream_configured=%t)",
-		egressListener.Addr(), apiListener.Addr(), workerListener.Addr(), len(allowlist), len(tools), llmUpstream != "")
+	log.Printf("sandbox-gateway listening (egress=%s workspace=%s api=%s worker=%s allowlist=%d workspace_hosts=%d tools=%d upstream_configured=%t)",
+		egressListener.Addr(), workspaceListener.Addr(), apiListener.Addr(), workerListener.Addr(), len(allowlist), len(workspaceHosts), len(tools), llmUpstream != "")
 
 	log.Fatalf("sandbox-gateway: %v", <-errCh)
 }

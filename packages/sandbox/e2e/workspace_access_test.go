@@ -1,0 +1,438 @@
+package sandbox_test
+
+import (
+	"bufio"
+	"context"
+	"e2e"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+const (
+	aliceLogin = "alice@example.com"
+	bobLogin   = "bob@example.com"
+	relayHost  = "pandoks-workspace-relay"
+
+	workspaceAccessOverlay = "../../../k3s/overlays/workspace-access/local"
+)
+
+var (
+	workspaceAccessImage string
+
+	forwardedPortRe = regexp.MustCompile(`^Forwarding from 127\.0\.0\.1:(\d+) `)
+	usersConfigRe   = regexp.MustCompile(`workspace-users-[a-z0-9]+`)
+)
+
+func init() {
+	flag.StringVar(&workspaceAccessImage, "workspace-access-image", "ghcr.io/pandoks/workspace-access:latest", "Workspace access image to test")
+}
+
+type workspaceView struct {
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	Message string `json:"message"`
+	SSH     struct {
+		Host       string `json:"host"`
+		Config     string `json:"config"`
+		KnownHosts string `json:"knownHosts"`
+	} `json:"ssh"`
+}
+
+func runLocal(name string, arguments ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	command := exec.CommandContext(ctx, name, arguments...)
+	command.WaitDelay = time.Second
+	var stderr strings.Builder
+	command.Stderr = &stderr
+	stdout, err := command.Output()
+	if err != nil {
+		return string(stdout), fmt.Errorf("%s: %v\n%s", name, err, stderr.String())
+	}
+	return string(stdout), nil
+}
+
+func forwardPort(deployment string, port int) string {
+	GinkgoHelper()
+	command := exec.Command("kubectl", "--context", e2e.KubeContext, "-n", sandboxSystemNamespace,
+		"port-forward", "--address=127.0.0.1", "deploy/"+deployment, fmt.Sprintf(":%d", port))
+	command.Stderr = GinkgoWriter
+	stdout, err := command.StdoutPipe()
+	Expect(err).NotTo(HaveOccurred())
+	Expect(command.Start()).To(Succeed())
+	DeferCleanup(func() {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	Expect(err).NotTo(HaveOccurred())
+	match := forwardedPortRe.FindStringSubmatch(line)
+	Expect(match).NotTo(BeNil(), line)
+	return match[1]
+}
+
+func canConnect(namespace, podName, host string, port int) bool {
+	GinkgoHelper()
+	output := e2e.MustRun("", "kubectl", "-n", namespace, "exec", podName, "--", "bash", "-c",
+		`if timeout 3 bash -c ': </dev/tcp/$0/$1' "$0" "$1" 2>/dev/null; then echo connected; else echo blocked; fi`,
+		host, strconv.Itoa(port))
+	Expect(strings.TrimSpace(output)).To(BeElementOf("connected", "blocked"))
+	return strings.TrimSpace(output) == "connected"
+}
+
+func applyWorkspaceAccess(overlay string) string {
+	GinkgoHelper()
+	rendered := e2e.MustRun("", "kubectl", "kustomize", overlay)
+	rendered = strings.ReplaceAll(rendered, "${ImageRegistry}/workspace-access:${ImageTag}", workspaceAccessImage)
+	e2e.MustRun(rendered, "kubectl", "apply", "--server-side", "--force-conflicts", "-f", "-")
+	for _, deployment := range []string{"workspace-access", "workspace-relay"} {
+		e2e.MustRun("", "kubectl", "-n", sandboxSystemNamespace, "rollout", "status", "deploy/"+deployment, "--timeout=180s")
+	}
+	return rendered
+}
+
+func podIP(namespace, selector string) string {
+	GinkgoHelper()
+	ip := e2e.MustRun("", "kubectl", "-n", namespace, "get", "pods", "-l", selector, "-o", "jsonpath={.items[0].status.podIP}")
+	Expect(ip).NotTo(BeEmpty())
+	return ip
+}
+
+var _ = Describe("Workspace access", Label("sandbox", "workspace"), Serial, Ordered, func() {
+	var (
+		apiPort, relayPort     string
+		alice, bob             workspaceView
+		aliceConfig, bobConfig string
+
+		aliceKey, aliceRotatedKey, bobKey string
+	)
+
+	callAPI := func(method, path string, body any, headers ...string) (string, string) {
+		GinkgoHelper()
+		arguments := []string{"-sS", "--max-time", "30", "-X", method, "-H", "Host: localhost:18080", "-w", "\n%{http_code}"}
+		for _, header := range headers {
+			arguments = append(arguments, "-H", header)
+		}
+		if body != nil {
+			data, err := json.Marshal(body)
+			Expect(err).NotTo(HaveOccurred())
+			arguments = append(arguments, "-H", "Content-Type: application/json", "--data", string(data))
+		}
+		output, err := runLocal("curl", append(arguments, "http://127.0.0.1:"+apiPort+path)...)
+		Expect(err).NotTo(HaveOccurred())
+		split := strings.LastIndex(output, "\n")
+		return output[split+1:], output[:split]
+	}
+
+	callAs := func(user, method, path string, body any, wantStatus string) string {
+		GinkgoHelper()
+		status, response := callAPI(method, path, body, "Tailscale-User-Login: "+user)
+		Expect(status).To(Equal(wantStatus), "%s %s as %s: %s", method, path, user, response)
+		return response
+	}
+
+	parseWorkspace := func(response string) workspaceView {
+		GinkgoHelper()
+		var view workspaceView
+		Expect(json.Unmarshal([]byte(response), &view)).To(Succeed())
+		return view
+	}
+
+	waitForState := func(user, id, state string) workspaceView {
+		GinkgoHelper()
+		var view workspaceView
+		Eventually(func(g Gomega) {
+			view = parseWorkspace(callAs(user, "GET", "/api/workspaces/"+id, nil, "200"))
+			g.Expect(view.State).To(Equal(state), view.Message)
+		}).WithTimeout(5 * time.Minute).Should(Succeed())
+		return view
+	}
+
+	newKey := func(name string) string {
+		GinkgoHelper()
+		path := filepath.Join(GinkgoT().TempDir(), name)
+		_, err := runLocal("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path)
+		Expect(err).NotTo(HaveOccurred())
+		return path
+	}
+
+	readPublicKey := func(keyPath string) string {
+		GinkgoHelper()
+		public, err := os.ReadFile(keyPath + ".pub")
+		Expect(err).NotTo(HaveOccurred())
+		return string(public)
+	}
+
+	writeSSHConfig := func(view workspaceView, keyPath string) string {
+		GinkgoHelper()
+		Expect(os.WriteFile(keyPath+".known_hosts", []byte(view.SSH.KnownHosts), 0o600)).To(Succeed())
+		Expect(os.WriteFile(keyPath+".config", []byte(view.SSH.Config+fmt.Sprintf(`
+Host *
+  IdentityFile %s
+  IdentitiesOnly yes
+  IdentityAgent none
+  UserKnownHostsFile %s
+  GlobalKnownHostsFile /dev/null
+  BatchMode yes
+  ConnectTimeout 10
+`, keyPath, keyPath+".known_hosts")), 0o600)).To(Succeed())
+		return keyPath + ".config"
+	}
+
+	// The returned config names localhost:2222, so only the port differs from what a user runs.
+	runSSH := func(config string, arguments ...string) (string, error) {
+		content, err := os.ReadFile(config)
+		if err != nil {
+			return "", err
+		}
+		forwarded := fmt.Sprintf("Host %s\n  Port %s\n  HostKeyAlias [localhost]:2222\n\n%s", relayHost, relayPort, content)
+		if err := os.WriteFile(config+".forwarded", []byte(forwarded), 0o600); err != nil {
+			return "", err
+		}
+		return runLocal("ssh", append([]string{"-F", config + ".forwarded"}, arguments...)...)
+	}
+
+	mustSSH := func(config string, arguments ...string) string {
+		GinkgoHelper()
+		output, err := runSSH(config, arguments...)
+		Expect(err).NotTo(HaveOccurred())
+		return strings.TrimSpace(output)
+	}
+
+	BeforeAll(func() {
+		aliceKey, aliceRotatedKey, bobKey = newKey("alice"), newKey("alice-rotated"), newKey("bob")
+		applyWorkspaceAccess(workspaceAccessOverlay)
+
+		DeferCleanup(func() {
+			if CurrentSpecReport().Failed() {
+				dumpSandboxDiagnostics()
+				for _, deployment := range []string{"workspace-access", "workspace-relay"} {
+					logs, err := e2e.Run("", "kubectl", "-n", sandboxSystemNamespace, "logs", "deploy/"+deployment, "--tail=40")
+					GinkgoWriter.Printf("\n%s logs:\n%s%v\n", deployment, logs, err)
+				}
+			}
+			for _, view := range []workspaceView{alice, bob} {
+				if view.ID != "" {
+					e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "delete", "sandbox", view.ID, "--ignore-not-found", "--cascade=foreground", "--timeout=90s")
+				}
+			}
+		})
+	})
+
+	// A refused SSH channel can end kubectl port-forward, so every spec gets its own.
+	BeforeEach(func() {
+		apiPort = forwardPort("workspace-access", 8080)
+		relayPort = forwardPort("workspace-relay", 2222)
+	})
+
+	It("creates workspaces that their owners reach over SSH", func() {
+		create := func(user, name, keyPath string) workspaceView {
+			return parseWorkspace(callAs(user, "POST", "/api/workspaces", map[string]any{
+				"name": uniqueName(name), "profile": "coding", "storage": "1Gi", "publicKeys": []string{readPublicKey(keyPath)},
+			}, "201"))
+		}
+		alice = create(aliceLogin, "e2e-alice", aliceKey)
+		bob = create(bobLogin, "e2e-bob", bobKey)
+		alice, bob = waitForState(aliceLogin, alice.ID, "running"), waitForState(bobLogin, bob.ID, "running")
+		aliceConfig, bobConfig = writeSSHConfig(alice, aliceKey), writeSSHConfig(bob, bobKey)
+
+		Eventually(func() (string, error) {
+			return runSSH(aliceConfig, alice.SSH.Host, `uname -a | grep -qi gvisor && echo "$(id -u) $HOME"`)
+		}).Should(Equal("1000 /home/sandbox\n"))
+		Expect(mustSSH(aliceConfig, "-tt", alice.SSH.Host, "tty")).To(HavePrefix("/dev/pts/"))
+		Expect(mustSSH(aliceConfig, "-W", "127.0.0.1:2222", alice.SSH.Host)).To(HavePrefix("SSH-2.0-"))
+		Eventually(func() (string, error) {
+			return runSSH(bobConfig, bob.SSH.Host, "echo reached")
+		}).Should(Equal("reached\n"))
+	})
+
+	It("hides a workspace from everyone but its owner", func() {
+		status, _ := callAPI("GET", "/api/options", nil)
+		Expect(status).To(Equal("401"))
+		callAs("mallory@example.com", "GET", "/api/options", nil, "403")
+		callAs(aliceLogin, "GET", "/api/options", nil, "200")
+
+		Expect(callAs(aliceLogin, "GET", "/api/workspaces", nil, "200")).To(ContainSubstring(alice.ID))
+		Expect(callAs(bobLogin, "GET", "/api/workspaces", nil, "200")).NotTo(ContainSubstring(alice.ID))
+		alicePath := "/api/workspaces/" + alice.ID
+		callAs(bobLogin, "GET", alicePath, nil, "404")
+		callAs(bobLogin, "POST", alicePath+"/suspend", nil, "404")
+		callAs(bobLogin, "PUT", alicePath+"/keys", map[string]any{"publicKeys": []string{readPublicKey(bobKey)}}, "404")
+		callAs(bobLogin, "DELETE", alicePath, nil, "404")
+		Expect(waitForState(aliceLogin, alice.ID, "running").ID).To(Equal(alice.ID))
+
+		_, err := runSSH(bobConfig, "-W", alice.ID+".sandbox.svc.cluster.local:2222", relayHost)
+		Expect(err).To(MatchError(ContainSubstring("administratively prohibited")))
+		_, err = runSSH(writeSSHConfig(alice, newKey("stranger")), alice.SSH.Host, "true")
+		Expect(err).To(MatchError(ContainSubstring("Permission denied (publickey)")))
+	})
+
+	It("isolates managed workspaces, the API and the workspace proxy", func() {
+		accessIP := podIP(sandboxSystemNamespace, "app.kubernetes.io/name=workspace-access")
+		relayIP := podIP(sandboxSystemNamespace, "app.kubernetes.io/name=workspace-relay")
+		managed := func(id string) string {
+			return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pod", id, "-o", "jsonpath={.status.podIP}")
+		}
+		aliceIP, bobIP := managed(alice.ID), managed(bob.ID)
+
+		for _, namespace := range []string{"default", sandboxSystemNamespace} {
+			peer := uniqueName("e2e-access-peer")
+			e2e.MustRun(fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: peer
+      image: %s
+      command: [sleep, infinity]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+`, peer, namespace, workspaceAccessImage), "kubectl", "create", "-f", "-")
+			DeferCleanup(func() {
+				_, _ = e2e.Run("", "kubectl", "-n", namespace, "delete", "pod", peer, "--ignore-not-found", "--grace-period=1")
+			})
+			e2e.MustRun("", "kubectl", "-n", namespace, "wait", "--for=condition=Ready", "pod/"+peer, "--timeout=2m")
+			Expect(canConnect(namespace, peer, "kubernetes.default.svc", 443)).To(BeTrue())
+			Expect(canConnect(namespace, peer, accessIP, 8080)).To(BeFalse(), "API from %s", namespace)
+			Expect(canConnect(namespace, peer, accessIP, 8081)).To(BeFalse(), "key lookup from %s", namespace)
+			Expect(canConnect(namespace, peer, relayIP, 2222)).To(BeFalse(), "relay from %s", namespace)
+			Expect(canConnect(namespace, peer, aliceIP, 2222)).To(BeFalse(), "workspace from %s", namespace)
+		}
+
+		Expect(canConnect(sandboxNamespace, alice.ID, gatewayClusterIP, 3129)).To(BeTrue())
+		for _, port := range []int{3128, 8080, 8081} {
+			Expect(canConnect(sandboxNamespace, alice.ID, gatewayClusterIP, port)).To(BeFalse(), "job gateway port %d", port)
+		}
+		Expect(canConnect(sandboxNamespace, alice.ID, bobIP, 2222)).To(BeFalse())
+		Expect(canConnect(sandboxNamespace, alice.ID, accessIP, 8080)).To(BeFalse())
+		Expect(canConnect(sandboxNamespace, alice.ID, "1.1.1.1", 443)).To(BeFalse())
+
+		const connectStatus = `curl -s -o /dev/null --max-time 20 -w '%{http_connect}' https://`
+		Expect(mustSSH(aliceConfig, alice.SSH.Host, connectStatus+"api.anthropic.com/")).To(Equal("200"))
+		Expect(mustSSH(aliceConfig, alice.SSH.Host, connectStatus+"example.com/ || true")).To(Equal("403"))
+
+		unmanaged := waitForWorkspace(createWorkspace("coding"))
+		Expect(canConnect(sandboxNamespace, unmanaged, gatewayClusterIP, 3129)).To(BeFalse())
+		Expect(canConnect(sandboxNamespace, unmanaged, aliceIP, 2222)).To(BeFalse())
+		Expect(canConnect(sandboxNamespace, unmanaged, accessIP, 8080)).To(BeFalse())
+	})
+
+	It("replaces a key in the running pod without changing its host key", func() {
+		readPodUID := func() string {
+			return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pod", alice.ID, "-o", "jsonpath={.metadata.uid}")
+		}
+		podUID, retiredConfig := readPodUID(), aliceConfig
+		aliceConfig = writeSSHConfig(alice, aliceRotatedKey)
+		publicKey := readPublicKey(aliceRotatedKey)
+
+		callAs(aliceLogin, "PUT", "/api/workspaces/"+alice.ID+"/keys", map[string]any{"publicKeys": []string{publicKey}}, "200")
+		_, err := runSSH(retiredConfig, alice.SSH.Host, "true")
+		Expect(err).To(MatchError(ContainSubstring("Permission denied (publickey)")))
+
+		Eventually(func() (string, error) {
+			return runSSH(aliceConfig, alice.SSH.Host, "cat /etc/workspace/authorized_keys")
+		}).WithTimeout(3 * time.Minute).Should(Equal(strings.Join(strings.Fields(publicKey)[:2], " ") + "\n"))
+		Expect(readPodUID()).To(Equal(podUID))
+		Expect(waitForState(aliceLogin, alice.ID, "running").SSH).To(Equal(alice.SSH))
+	})
+
+	It("keeps files and the pinned host key across suspension", func() {
+		mustSSH(aliceConfig, alice.SSH.Host, "echo project >/workspace/kept && echo login >/home/sandbox/kept")
+
+		callAs(aliceLogin, "POST", "/api/workspaces/"+alice.ID+"/suspend", nil, "200")
+		waitForState(aliceLogin, alice.ID, "suspended")
+		Expect(e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pod", alice.ID, "--ignore-not-found", "-o", "name")).To(BeEmpty())
+
+		callAs(aliceLogin, "POST", "/api/workspaces/"+alice.ID+"/resume", nil, "200")
+		Expect(waitForState(aliceLogin, alice.ID, "running").SSH).To(Equal(alice.SSH))
+		Eventually(func() (string, error) {
+			return runSSH(aliceConfig, alice.SSH.Host, "cat /workspace/kept /home/sandbox/kept")
+		}).Should(Equal("project\nlogin\n"))
+	})
+
+	It("disconnects a user removed from users.txt and keeps the others", func() {
+		overlayPath, err := filepath.Abs(workspaceAccessOverlay)
+		Expect(err).NotTo(HaveOccurred())
+		directory, err := filepath.EvalSymlinks(GinkgoT().TempDir())
+		Expect(err).NotTo(HaveOccurred())
+		relativeOverlay, err := filepath.Rel(directory, overlayPath)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.WriteFile(filepath.Join(directory, "kustomization.yaml"), []byte(fmt.Sprintf(`resources:
+  - %s
+configMapGenerator:
+  - name: workspace-users
+    namespace: %s
+    behavior: replace
+    literals:
+      - users.txt=%s
+`, relativeOverlay, sandboxSystemNamespace, aliceLogin)), 0o600)).To(Succeed())
+
+		sessionEnded := make(chan error, 1)
+		go func() {
+			_, err := runSSH(bobConfig, bob.SSH.Host, "touch /tmp/session && sleep 600")
+			sessionEnded <- err
+		}()
+		Eventually(func() error {
+			_, err := sandboxExec(bob.ID, "test", "-e", "/tmp/session")
+			return err
+		}).Should(Succeed())
+		Expect(sessionEnded).NotTo(Receive())
+
+		rendered := applyWorkspaceAccess(directory)
+		DeferCleanup(func() {
+			applyWorkspaceAccess(workspaceAccessOverlay)
+			e2e.MustRun("", "kubectl", "-n", sandboxSystemNamespace, "delete", "configmap", usersConfigRe.FindString(rendered))
+		})
+		Eventually(sessionEnded).Should(Receive(MatchError(ContainSubstring("exit status 255"))))
+
+		apiPort, relayPort = forwardPort("workspace-access", 8080), forwardPort("workspace-relay", 2222)
+		Eventually(func() (string, error) {
+			return runSSH(aliceConfig, alice.SSH.Host, "echo reached")
+		}).Should(Equal("reached\n"))
+		_, err = runSSH(bobConfig, bob.SSH.Host, "true")
+		Expect(err).To(MatchError(ContainSubstring("Permission denied (publickey)")))
+		callAs(bobLogin, "GET", "/api/workspaces", nil, "403")
+	})
+
+	It("deletes everything a workspace owned", func() {
+		claims := []string{"pvc/home-" + alice.ID, "pvc/workspace-" + alice.ID}
+		owned := append([]string{"-n", sandboxNamespace, "get", "-o", "name", "sandbox/" + alice.ID, "pod/" + alice.ID, "secret/" + alice.ID, "service/" + alice.ID}, claims...)
+		e2e.MustRun("", "kubectl", owned...)
+		volumes := strings.Fields(e2e.MustRun("", "kubectl", append([]string{"-n", sandboxNamespace, "get", "-o", "jsonpath={.items[*].spec.volumeName}"}, claims...)...))
+		Expect(volumes).To(HaveLen(2))
+
+		callAs(aliceLogin, "DELETE", "/api/workspaces/"+alice.ID, nil, "204")
+		Eventually(func(g Gomega) {
+			for _, arguments := range [][]string{owned, append([]string{"get", "-o", "name", "pv"}, volumes...)} {
+				remaining, err := e2e.Run("", "kubectl", append(arguments, "--ignore-not-found")...)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(remaining).To(BeEmpty())
+			}
+		}).WithTimeout(2 * time.Minute).Should(Succeed())
+
+		callAs(aliceLogin, "GET", "/api/workspaces/"+alice.ID, nil, "404")
+		_, err := runSSH(aliceConfig, alice.SSH.Host, "true")
+		Expect(err).To(MatchError(ContainSubstring("Permission denied (publickey)")))
+		Expect(mustSSH(bobConfig, bob.SSH.Host, "echo reached")).To(Equal("reached"))
+	})
+})

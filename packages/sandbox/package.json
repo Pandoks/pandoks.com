@@ -13,6 +13,8 @@
     "local:build:workspace-blender": "docker build -f ./Dockerfile --target workspace-blender ../../ -t localhost:12345/workspace-blender:latest",
     "local:build:workspace-video": "docker build -f ./Dockerfile --target workspace-video ../../ -t localhost:12345/workspace-video:latest",
     "local:build:workspace-web": "docker build -f ./Dockerfile --target workspace-web ../../ -t localhost:12345/workspace-web:latest",
+    "local:build:workspace-access": "docker build -f ./gateway/cmd/workspace/Dockerfile ../../ -t localhost:12345/workspace-access:latest",
+    "local:build:workspace-ardia": "docker build -f ./ardia/Dockerfile ../../ -t localhost:12345/workspace-ardia:latest",
     "local:push": "pnpm run /^local:push:/",
     "local:push:image": "docker push localhost:12345/sandbox:latest",
     "local:push:gateway": "docker push localhost:12345/sandbox-gateway:latest",
@@ -22,6 +24,8 @@
     "local:push:workspace-blender": "docker push localhost:12345/workspace-blender:latest",
     "local:push:workspace-video": "docker push localhost:12345/workspace-video:latest",
     "local:push:workspace-web": "docker push localhost:12345/workspace-web:latest",
+    "local:push:workspace-access": "docker push localhost:12345/workspace-access:latest",
+    "local:push:workspace-ardia": "docker push localhost:12345/workspace-ardia:latest",
     "test": "go test -C ./gateway -v ./..."
   }
 }
