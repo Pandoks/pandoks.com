@@ -24,12 +24,25 @@ const providers: Record<string, pulumi.ProviderResource> = {
   })
 };
 
+if (isProduction) {
+  // NOTE: a resource transform sees unset options as false, so default them in a transformation
+  pulumi.runtime.registerStackTransformation(({ type, props, opts }) => {
+    // NOTE: every new AMI version replaces Image Builder resources, which protect would block
+    const isDurable = !type.startsWith('aws:imagebuilder/');
+    return {
+      props,
+      opts: {
+        ...opts,
+        protect: opts.protect ?? isDurable,
+        retainOnDelete: opts.retainOnDelete ?? isDurable
+      }
+    };
+  });
+}
 pulumi.runtime.registerResourceTransform(({ type, props, opts }) => ({
   props,
   opts: {
     ...opts,
-    protect: opts.protect ?? (isProduction ? true : undefined),
-    retainOnDelete: opts.retainOnDelete ?? (isProduction ? true : undefined),
     provider: opts.provider ?? providers[type.split(':')[0]]
   }
 }));
