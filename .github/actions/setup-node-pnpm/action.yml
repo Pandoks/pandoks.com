@@ -1,5 +1,5 @@
 name: Setup Node + pnpm
-description: Read the node version from mise.toml, set up pnpm and node with the pnpm-store cache, then install workspace dependencies.
+description: Read the node version from mise.toml, set up pnpm and node with the pnpm-store cache (except on macOS), then install workspace dependencies.
 
 runs:
   using: composite
@@ -16,7 +16,8 @@ runs:
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: ${{ steps.mise-node.outputs.version }}
-        cache: 'pnpm'
+        # NOTE: on macOS restoring the store is no faster than downloading it, and saving it takes over 2 minutes
+        cache: ${{ runner.os != 'macOS' && 'pnpm' || '' }}
 
     - name: Install pnpm dependencies
       shell: bash
