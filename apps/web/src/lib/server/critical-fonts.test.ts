@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parse } from 'node-html-parser';
 import { collectFontData, fontFromHtmlElement, injectCriticalFonts } from './critical-fonts';
-import { FONTS } from '#lib/fonts.js';
 
 const wrap = (body: string) => `<html><body>${body}</body></html>`;
 
