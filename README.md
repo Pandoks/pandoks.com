@@ -146,6 +146,10 @@ Related guides: [Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README
 > [!IMPORTANT]
 > **Never deploy the `production` Pulumi stack locally.**
 >
+> Any full `pulumi up --stack dev` can start or finish deleting nodes on the shared dev cluster.
+> Check [pending retirements](./k3s/README.md#cloud-clusters) before applying unrelated changes. Use
+> `pnpm cluster scale dev` for count changes.
+>
 > For a first deploy, merge the setup PR to `main` and wait for
 > [deploy-infra.yaml](./.github/workflows/deploy-infra.yaml) before deploying `dev`.
 
@@ -476,6 +480,7 @@ Release or rename conflicting S3 buckets, API domains, and Cloudflare/OVH/Hetzne
 | GitHub     | Organization, repo, and GHCR registry       |
 | Tailscale  | Owner, domain, hostnames, and cluster admin |
 | OVH        | Application key and VPS                     |
+| Hetzner    | API key and VPS                             |
 
 Also check `infra/`, `k3s/`, `apps/example/kube/`, `scripts/cluster/deploy.sh`,
 `.github/workflows/`, and `renovate.json`.

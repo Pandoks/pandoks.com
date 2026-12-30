@@ -47,19 +47,16 @@ export async function readInventory<M>(): Promise<Inventory<M>> {
   const invalid = new Error('Invalid Pulumi stack export');
   let checkpoint: {
     version: number;
-    deployment: { manifest: { version: string }; resources?: StackResource[] };
+    deployment: { manifest: { version: string }; resources?: StackResource[] } | null;
   };
   try {
     checkpoint = JSON.parse(stdout) as typeof checkpoint;
   } catch {
     throw invalid;
   }
-  if (
-    typeof checkpoint?.version !== 'number' ||
-    typeof checkpoint.deployment?.manifest?.version !== 'string'
-  ) {
-    throw invalid;
-  }
+  if (typeof checkpoint?.version !== 'number') throw invalid;
+  if (checkpoint.deployment === null) return { clusters: new Map(), resources: new Set() };
+  if (typeof checkpoint.deployment?.manifest?.version !== 'string') throw invalid;
 
   const { resources: entries = [] } = checkpoint.deployment;
   if (!Array.isArray(entries)) throw invalid;
