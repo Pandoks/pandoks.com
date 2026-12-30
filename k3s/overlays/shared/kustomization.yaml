@@ -3,6 +3,7 @@ kind: Kustomization
 resources:
   - ../../base
   - cluster-secrets.yaml
+  - coredns.yaml
   - tailscale.yaml
   - https://github.com/rancher/system-upgrade-controller/releases/download/v0.20.2/system-upgrade-controller.yaml
   - cluster-upgrade-plan.yaml
