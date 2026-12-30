@@ -140,17 +140,20 @@ export function createClusters<P extends ProviderSpec>({
       }
 
       const keyName = `${node.name}-tailnet-key`;
+      const retryKey =
+        !node.retiring && inventory.resources.has(keyName) && !inventory.resources.has(node.name);
       const createKey = (install: InstallOptions = {}) =>
         new tailscale.TailnetKey(
           keyName,
           {
             reusable: false,
+            recreateIfInvalid: retryKey ? 'always' : undefined,
             expiry: 30 * 60 + (install.installTimeoutSeconds ?? 0),
             preauthorized: true,
             tags: [`tag:${machineProvider}`, `tag:${stage}`, `tag:${node.role}`]
           },
           {
-            ...options,
+            ...(retryKey ? { protect: false, retainOnDelete: false } : options),
             dependsOn: [dependsOn, ...assignments, bootstrap, install.dependsOn].filter(
               (resource) => resource !== undefined
             )

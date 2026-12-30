@@ -10,8 +10,8 @@ scripts—no Bash-specific features are required.
 ./scripts/cluster/main.sh <command> [subcommand] [options]
 ```
 
-Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, `deploy`, or `scale` to
-view detailed options. Package scripts in `package.json` are wired directly to
+Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, or `deploy` to view
+detailed options. Package scripts in `package.json` are wired directly to
 `./scripts/cluster/main.sh`, so you can invoke everything via `pnpm` as well.
 
 ## Top-Level Commands
@@ -91,9 +91,9 @@ Only `dev` is accepted. Production scales only through `main` in
 `.github/workflows/deploy-infra.yaml`.
 
 Each pass runs `pulumi up --refresh --run-program --stack dev` with normal interactive Pulumi
-approvals, then checks `VpsPendingRetirements` through `scripts/cluster/pending-retirements.sh`.
-Pass 1 stops when `VpsPendingRetirements` is empty. When retiring nodes are pending, pass 2 drains,
-deletes, and finishes cleanup, failing if any retirements remain pending after the second update.
+approvals, then checks `VpsPendingRetirements` through `scripts/cluster/pending-retirements.sh`. The
+command stops after pass 1 when `VpsPendingRetirements` is empty. Otherwise pass 2 drains, deletes,
+and finishes cleanup, failing if any retirements remain pending after the second update.
 
 ## Examples
 
