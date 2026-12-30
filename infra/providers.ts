@@ -4,7 +4,6 @@ import * as github from '@pulumi/github';
 import * as hcloud from '@pulumi/hcloud';
 import * as ovh from '@ovhcloud/pulumi-ovh';
 import * as tailscale from '@pulumi/tailscale';
-import { isProduction } from '@pandoks.com/infra/stack';
 import { secrets } from './secrets.ts';
 
 // NOTE: explicit providers so no ambient token is used; disabled defaults fail anything missed
@@ -24,14 +23,6 @@ const providers: Record<string, pulumi.ProviderResource> = {
   })
 };
 
-if (isProduction) {
-  // NOTE: a resource transform sees unset options as false, so default them in a transformation
-  pulumi.runtime.registerStackTransformation(({ type, props, opts }) => {
-    // NOTE: a new AMI version replaces most Image Builder resources, which protect would block
-    const protect = opts.protect ?? !type.startsWith('aws:imagebuilder/');
-    return { props, opts: { ...opts, protect, retainOnDelete: opts.retainOnDelete ?? protect } };
-  });
-}
 pulumi.runtime.registerResourceTransform(({ type, props, opts }) => ({
   props,
   opts: {

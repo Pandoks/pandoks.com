@@ -78,8 +78,6 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
   when `k3s/`, `apps/*/kube/`, or `scripts/cluster/` change. Pages builds `apps/web` when a change
   matches `pathIncludes` in `infra/website.ts`. Argo auto-syncs everything `k3s/overlays/prod`
   renders but never prunes: deleted resources stay until pruned.
-- Production Pulumi resources are protected by default, so deleting, renaming, or replacing one
-  takes two PRs: merge `protect: false` on it first, or the deploy fails.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.
   `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
   get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
@@ -197,9 +195,10 @@ Before calling infra, cluster, or tooling work done, check:
   `die` from `scripts/lib/log.sh`. CI-only scripts may use bash with `local` and no prefixes.
 - **TypeScript/Pulumi:** one `infra/` file per provider or responsibility, a directory once it
   outgrows one. Stack differences are `SCREAMING_SNAKE` constants from `isProduction ? a : b` at the
-  top, plus `if (isProduction)` around production-only resources. Helpers are verb-named `function`
-  declarations with destructured parameters; ones reusable outside this program (no knowledge of its
-  resources, SSM layout, state machine, or files) go in `packages/infra`, imported as
+  top, plus `if (isProduction)` around production-only resources. Set `protect` and `retainOnDelete`
+  to `isProduction` only on resources that hold data. Helpers are verb-named `function` declarations
+  with destructured parameters; ones reusable outside this program (no knowledge of its resources,
+  SSM layout, state machine, or files) go in `packages/infra`, imported as
   `@pandoks.com/infra/<file>`. `Promise.all` instead of awaiting in loops.
 - **Go:** justify every `#nosec` or `//nolint` inline.
 - **Containers and manifests:** pin Dockerfile bases, third-party images, and chart defaults as
@@ -242,12 +241,12 @@ Lint and formatting belong to CI. Don't ask for comments, fallbacks, retries, or
 that can't happen, or for compatibility code for old data or deploy order during a rollout.
 
 - A new way to change production outside the `main` deploy, such as production commands added to
-  scripts or workflows, weakened `protect` or `retain` (except on a resource the next PR removes or
-  replaces), or stage checks that confuse production with other stages. The existing
-  `deploy-infra.yaml` dispatch, `./scripts/bootstrap.sh`, and `pnpm cluster deploy prod` recovery
-  paths are intended; new callers of them aren't, except local `--dry-run` previews, tests that stub
-  Pulumi and `kubectl`, and Argo Applications in the `prod` overlay that render `main`. Safe path:
-  `isProduction` in `infra/` and the `prod` overlay in `k3s/`.
+  scripts or workflows, weakened `protect` or `retain`, or stage checks that confuse production with
+  other stages. The existing `deploy-infra.yaml` dispatch, `./scripts/bootstrap.sh`, and
+  `pnpm cluster deploy prod` recovery paths are intended; new callers of them aren't, except local
+  `--dry-run` previews, tests that stub Pulumi and `kubectl`, and Argo Applications in the `prod`
+  overlay that render `main`. Safe path: `isProduction` in `infra/` and the `prod` overlay in
+  `k3s/`.
 - A new pin (a version or digest added where none was, not a bump) that Renovate can't update, or a
   new third-party download or image with no version (`releases/latest`, `:latest`). Exceptions: a
   chart's own `version:` in `Chart.yaml` and an `appVersion` that sets no image tag or download,

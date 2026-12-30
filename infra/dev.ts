@@ -57,7 +57,6 @@ if (isProduction) {
     }
   );
 
-  // NOTE: a machine that rejoins the tailnet gets a new device ID, which replaces its tags
   const devTailscaleDevice = tailscale.getDeviceOutput({ hostname: 'pandoks-dev-box' });
   new tailscale.DeviceTags(
     'OvhDevVpsTailscaleTags',
@@ -65,7 +64,7 @@ if (isProduction) {
       deviceId: devTailscaleDevice.nodeId,
       tags: ['tag:funnel', 'tag:ovh', 'tag:ssh']
     },
-    { dependsOn: tailscaleAcl, protect: false }
+    { dependsOn: tailscaleAcl }
   );
 
   const hubTailscaleDevice = tailscale.getDeviceOutput({ hostname: 'thinkpad-t470' });
@@ -75,7 +74,7 @@ if (isProduction) {
       deviceId: hubTailscaleDevice.nodeId,
       tags: ['tag:hub', 'tag:ssh']
     },
-    { dependsOn: tailscaleAcl, protect: false }
+    { dependsOn: tailscaleAcl }
   );
 
   for (const { name, comment, ports } of hubTailscaleServices) {
