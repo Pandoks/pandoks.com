@@ -49,6 +49,7 @@ async function retire(
   {
     ready,
     worker = false,
+    previous = [...PREVIOUS],
     workers = `${WORKER} True`,
     tailscale,
     clusters = { east: cluster(1) },
@@ -58,6 +59,7 @@ async function retire(
     afterDelete = 'present'
   }: {
     worker?: boolean;
+    previous?: typeof PREVIOUS;
     workers?: string;
     tailscale?: { token?: number; list?: number; deletion?: number };
     ready: 'True' | 'False' | 'Unknown' | 'gone';
@@ -68,7 +70,6 @@ async function retire(
     afterDelete?: 'present' | 'gone' | 'unreachable';
   }
 ) {
-  const previous = [...PREVIOUS];
   if (worker) previous[0] = { ...previous[0], name: 'east-worker-2', role: 'worker' };
   const node = `dev-${previous[0].name}`;
   const directory = mkdtempSync(join(tmpdir(), 'kubectl-'));
@@ -157,6 +158,11 @@ case " $* " in *" get "*) printf '%s' "$status" ;; esac
         }
         if (args.includes('nodes')) return 'nodes';
         assert.ok(args.includes(node));
+        if (args.includes('drain')) {
+          assert.ok(args.includes('--timeout=15m'));
+          assert.doesNotMatch(call, /^--(?:force|disable-eviction)(?:=|$)/m);
+        }
+        if (args.includes('delete')) assert.ok(args.includes('--timeout=5m'));
         return args.find((arg) => !arg.startsWith('-'));
       });
     return { outcome, steps, deleted: deleted.sort() };
@@ -210,6 +216,17 @@ for (const [state, servers] of [
   });
 }
 
+void test('a NotReady server awaiting release does not block another retirement', async (context) => {
+  const { outcome, steps } = await retire(context, {
+    ready: 'True',
+    previous: PREVIOUS.map((node) => (node.number === 4 ? { ...node, released: false } : node)),
+    servers: `${SURVIVOR} True true true\ndev-east-control-plane-4 False true true`
+  });
+
+  assert.equal(outcome, 'removed');
+  assert.deepEqual(steps, [...READY_STEPS, 'tailscale']);
+});
+
 void test('a missing second server stops deletion even if the outgoing node is already gone', async (context) => {
   const { outcome, steps } = await retire(context, {
     ready: 'gone',
@@ -260,14 +277,12 @@ for (const [state, clusters] of Object.entries<Record<string, Cluster<Hardware>>
   });
 }
 
-for (const [failing, steps] of [['nodes', ['nodes']]] as const) {
-  void test(`a failing ${failing} fails before anything is drained or deleted`, async (context) => {
-    const retirement = await retire(context, { ready: 'True', failing });
+void test('a failed node read stops retirement before drain or deletion', async (context) => {
+  const { outcome, steps } = await retire(context, { ready: 'True', failing: 'nodes' });
 
-    assert.match(retirement.outcome, new RegExp(`${failing} refused`));
-    assert.deepEqual(retirement.steps, steps);
-  });
-}
+  assert.match(outcome, /nodes refused/);
+  assert.deepEqual(steps, ['nodes']);
+});
 
 void test('a failing drain fails with the node still registered', async (context) => {
   const { outcome, steps } = await retire(context, { ready: 'True', failing: 'drain' });

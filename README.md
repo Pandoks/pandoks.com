@@ -146,6 +146,10 @@ Related guides: [Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README
 > [!IMPORTANT]
 > **Never deploy the `production` Pulumi stack locally.**
 >
+> Any full `pulumi up --stack dev` can start or finish deleting nodes on the shared dev cluster.
+> Check [pending retirements](./k3s/README.md#cloud-clusters) before applying unrelated changes. Use
+> `pnpm cluster scale dev` for count changes.
+>
 > For a first deploy, merge the setup PR to `main` and wait for
 > [deploy-infra.yaml](./.github/workflows/deploy-infra.yaml) before deploying `dev`.
 
