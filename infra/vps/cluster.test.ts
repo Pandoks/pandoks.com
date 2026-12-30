@@ -430,6 +430,7 @@ const refusals: [string, () => unknown, RegExp][] = [
       planCluster({
         stage: 'dev',
         name: 'us-east',
+        previous: [],
         cluster: { network: NETWORK, pools: { server: servers(1) } }
       }),
     /us-east must be one word/
