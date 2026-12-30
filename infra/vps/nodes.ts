@@ -107,16 +107,19 @@ export function createClusters<P extends ProviderSpec>({
         continue;
       }
 
+      const retryKey =
+        !node.retiring && inventory.resources.has(keyName) && !inventory.resources.has(node.name);
       const registrationTailnetAuthKey = new tailscale.TailnetKey(
         keyName,
         {
           reusable: false,
+          recreateIfInvalid: retryKey ? 'always' : undefined,
           expiry: 30 * 60,
           preauthorized: true,
           tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
         },
         {
-          ...options,
+          ...(retryKey ? { protect: false, retainOnDelete: false } : options),
           dependsOn: [dependsOn, assignment, bootstrap].filter((resource) => resource !== undefined)
         }
       );
