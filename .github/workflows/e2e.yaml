@@ -27,16 +27,49 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: ./.github/actions/setup-node-pnpm
+      # NOTE: a run that built images always tests them, since a rebuild can differ for the same source
+      - name: Hash everything the suite reads
+        id: suite-inputs
+        if: inputs.images == '[]'
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          git rev-parse "HEAD:packages/${PACKAGE}" "HEAD:k3s/base/core/${PACKAGE}.yaml" HEAD:packages/e2e \
+            HEAD:scripts/cluster HEAD:scripts/lib HEAD:.github/workflows/e2e.yaml HEAD:.github/actions/setup-mise \
+            HEAD:docker-compose.yaml HEAD:go.work HEAD:go.work.sum HEAD:mise.toml > "${RUNNER_TEMP}/suite-inputs"
+          echo "${ImageOS} ${ImageVersion}" >> "${RUNNER_TEMP}/suite-inputs"
+          inputs_hash=$(git hash-object "${RUNNER_TEMP}/suite-inputs")
+          echo "key=e2e-${PACKAGE}-${inputs_hash}" >> "${GITHUB_OUTPUT}"
 
-      - uses: ./.github/actions/setup-mise
+      - name: Look for a passed suite with the same inputs
+        id: passed-suite
+        if: inputs.images == '[]'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          tools: go k3d kubectl helm
+          path: ${{ runner.temp }}/suite-inputs
+          key: ${{ steps.suite-inputs.outputs.key }}
+          lookup-only: true
+
+      - name: Setup Go
+        if: steps.passed-suite.outputs.cache-hit != 'true'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            **/go.sum
+            go.work.sum
+
+      - if: steps.passed-suite.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-mise
+        with:
+          tools: k3d kubectl helm
 
       - name: Create k3d cluster
-        run: pnpm cluster k3d deps up && pnpm cluster k3d up
+        if: steps.passed-suite.outputs.cache-hit != 'true'
+        run: ./scripts/cluster/main.sh k3d deps up && ./scripts/cluster/main.sh k3d up
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: steps.passed-suite.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: image-${{ matrix.package }}-*
           merge-multiple: true
@@ -44,6 +77,7 @@ jobs:
 
       # NOTE: below the job timeout, so a hung spec still dumps its diagnostics
       - name: Run e2e tests
+        if: steps.passed-suite.outputs.cache-hit != 'true'
         shell: bash
         env:
           PACKAGE: ${{ matrix.package }}
@@ -57,3 +91,10 @@ jobs:
             suite_flags+=("--${image}-image=local-registry:5000/${image}:${GITHUB_SHA}")
           done
           go tool ginkgo -p --timeout=20m "./packages/${PACKAGE}/e2e" -- "${suite_flags[@]}"
+
+      - name: Record the passed suite
+        if: inputs.images == '[]' && steps.passed-suite.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/suite-inputs
+          key: ${{ steps.suite-inputs.outputs.key }}
