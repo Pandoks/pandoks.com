@@ -9,14 +9,14 @@ import './dev.ts';
 
 let coreOutputs: Record<string, unknown> = {};
 if (isCoreStack) {
-  const [kubernetes] = await Promise.all([
+  const [kubernetes, vps] = await Promise.all([
     import('./kubernetes.ts'),
+    import('./vps/vps.ts'),
     import('./cloudflare.ts'),
     import('./storage.ts'),
-    import('./vps/vps.ts'),
     import('./runner/runner.ts')
   ]);
-  coreOutputs = kubernetes.outputs;
+  coreOutputs = { ...kubernetes.outputs, ...vps.outputs };
 }
 
 export default {

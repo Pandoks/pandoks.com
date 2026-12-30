@@ -28,6 +28,7 @@ export type Node<M> = {
   machine: M;
   privateIp: string;
   initialize: boolean;
+  retiring: boolean;
   servers: string[];
   labels: Record<string, string>;
   taints: string[];
@@ -40,6 +41,7 @@ export type PreviousNode<M> = {
   machine: M;
   network: Cluster<Hardware>['network'];
   provisioned: boolean;
+  released: boolean;
 };
 
 function serializeIdentity(value: unknown) {
@@ -115,11 +117,15 @@ export function planCluster<P extends Hardware>({
     throw new Error(`Cluster ${name} has workers but no control-plane node to join`);
   }
 
-  const assignments: (Group & { number: number })[] = [];
+  const assignments: (Group & { number: number; retiring: boolean })[] = [];
   const reserved = new Set<number>();
-  let hasProvisionedServer = false;
+  const provisionedServers = new Set<number>();
+  const releasedServers: PreviousNode<P['machine']>[] = [];
   const networkKey = serializeIdentity(network);
-  for (const node of previous.toSorted((left, right) => left.number - right.number)) {
+  for (const node of previous.toSorted(
+    (left, right) =>
+      Number(right.provisioned) - Number(left.provisioned) || left.number - right.number
+  )) {
     const { number, role, machine } = node;
     if (!Number.isInteger(number) || number < 2 || number > 99) {
       throw new Error(`${node.name}'s number must be a whole number from 2 to 99`);
@@ -135,14 +141,27 @@ export function planCluster<P extends Hardware>({
     if (serializeIdentity(node.network) !== networkKey) {
       throw new Error(`Cannot change the network of ${name} until ${node.name} is removed`);
     }
-    if (role === 'control-plane' && node.provisioned) hasProvisionedServer = true;
+    if (role === 'control-plane' && node.provisioned) {
+      provisionedServers.add(number);
+      if (node.released) releasedServers.push(node);
+    }
+    if (node.released) continue;
 
     const row = requested.get(getGroupKey({ pool, role, machine }));
-    if (!row || row.count === 0) {
-      throw new Error(`Cannot remove or reassign protected node ${node.name}`);
-    }
-    row.count--;
-    assignments.push({ pool, role, machine: row.machine, number });
+    const retiring = !row || row.count === 0;
+    if (!retiring) row.count--;
+    assignments.push({ pool, role, machine: row?.machine ?? machine, number, retiring });
+  }
+
+  const shouldBootstrap = hasServers && provisionedServers.size === 0;
+  if (
+    hasServers &&
+    releasedServers.length &&
+    !assignments.some((node) => node.role === 'control-plane')
+  ) {
+    throw new Error(
+      `Finish removing ${releasedServers[0].name} with ${name}'s counts at zero before creating a new cluster`
+    );
   }
 
   let next = 2;
@@ -150,30 +169,41 @@ export function planCluster<P extends Hardware>({
     const { pool, role, machine, count } = requested.get(key)!;
     for (let index = 0; index < count; index++) {
       while (reserved.has(next)) next++;
-      assignments.push({ pool, role, machine, number: next++ });
+      if (next > 99) {
+        throw new Error(`Cluster ${name} is at capacity. Finish removing nodes before adding more`);
+      }
+      assignments.push({ pool, role, machine, number: next++, retiring: false });
     }
+  }
+
+  function getAddress({ name, number }: { name: string; number: number }) {
+    return {
+      name,
+      number,
+      hostname: `${stage}-${name}`,
+      privateIp: `${ipPrefix}.1.${number}`
+    };
   }
 
   const nodes = assignments
     .sort((left, right) => left.number - right.number)
-    .map(({ pool, role, machine, number }) => {
-      const nodeName = `${name}-${pool}-${number}`;
-      return {
-        number,
-        name: nodeName,
-        hostname: `${stage}-${nodeName}`,
-        role,
-        machine,
-        privateIp: `${ipPrefix}.1.${number}`,
-        labels: cluster.pools[pool].labels ?? {},
-        taints: cluster.pools[pool].taints ?? []
-      };
-    });
-  const servers = nodes.filter((node) => node.role === 'control-plane');
+    .map(({ pool, role, machine, number, retiring }) => ({
+      ...getAddress({ name: `${name}-${pool}-${number}`, number }),
+      role,
+      machine,
+      retiring,
+      labels: cluster.pools[pool]?.labels ?? {},
+      taints: cluster.pools[pool]?.taints ?? []
+    }));
+  const servers = nodes.filter(
+    (node) =>
+      node.role === 'control-plane' && (!node.retiring || provisionedServers.has(node.number))
+  );
+  const peers = [...servers, ...releasedServers.map(getAddress)];
   return nodes.map((node) => ({
     ...node,
-    initialize: !hasProvisionedServer && node === servers[0],
-    servers: servers
+    initialize: shouldBootstrap && node === servers[0],
+    servers: peers
       .filter((server) => server.number !== node.number)
       .map((server) => server.privateIp)
   }));

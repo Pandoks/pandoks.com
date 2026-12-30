@@ -26,7 +26,7 @@ base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 | `k3s/overlays/local/`   | Add k3d settings to the base, including the fake secret store, Docker address range and local etcd endpoints.                                      |
 | `k3s/overlays/shared/`  | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
 | `k3s/overlays/dev/`     | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags.                                                                             |
-| `k3s/overlays/prod/`    | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main`.                                                  |
+| `k3s/overlays/prod/`    | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main` and add `node-drainer` RBAC.                      |
 | `apps/<app>/kube/`      | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                    |
 
 To add an app, list its manifests in `apps/<app>/kube/kustomization.yaml` and register the directory
@@ -83,7 +83,7 @@ too.
 Only the bootstrap control-plane server writes `external-secrets/external-secrets-aws` on first
 boot, and VMs ignore user-data changes in every stage. In **dev**, updating the key does not replace
 servers, so update `external-secrets/external-secrets-aws` in the running cluster after
-`pulumi up --stack dev`.
+`pnpm cluster scale dev`.
 
 In **prod**, renaming `ExternalSecretsAccessKey` fails because
 [`protect`](https://www.pulumi.com/docs/iac/concepts/resources/options/protect/) blocks deletion,
@@ -153,16 +153,23 @@ fit on 2 after reserving
 workers for capacity and leave room for a node failure. For example, 10 machines could run as 3
 servers and 7 workers, and 30 as 3 servers and 27 workers.
 
-- **Add or start nodes** — set `{ machine, count }` rows under `pools` (`count: 0` disables a row).
-  Pulumi reads existing slots from `pulumi stack export` (secret values stay encrypted) and assigns
-  the lowest confirmed-free slot from 2 to 99 (98-slot capacity), setting the last octet of the
-  vRack private IP while MetalLB owns `.100-.200`. Stored node identities stay tied to their slot
-  independent of row order, and duplicate machine rows in a pool are rejected. On a brand-new
-  cluster, Pulumi picks the lowest control-plane slot to bootstrap automatically, even when starting
-  with more than one server or multiple pools in one deploy, and never auto-bootstraps once a
-  provisioned control-plane server exists.
-- **Change hardware** — add a new `{ machine, count }` row in the pool instead of editing an active
-  row, and never change a cluster's `network` in place.
+- **Add, scale, or start nodes** — set `{ machine, count }` rows under `pools`, using `count: 0` to
+  disable a row. Pulumi reads existing slots and `Release` receipts from `pulumi stack export`
+  (secret values stay encrypted). Growing or replacing picks the lowest free slot numbers from 2 to
+  99, giving each cluster a 98-node limit. Active, retiring, and released slots stay reserved until
+  deletion finishes, so growth and replacements need spare capacity. Each slot sets the last octet
+  of the vRack private IP, while MetalLB owns `.100-.200`. When a row shrinks, Pulumi trims
+  unfinished reservations first and then retires the highest slot numbers in that pool, role, and
+  machine row. Counts cannot target an individual host. Stored node identities stay bound to their
+  slot regardless of row order, and duplicate machine rows in one pool are rejected. On a new
+  cluster, Pulumi bootstraps the lowest control-plane slot automatically, even when starting several
+  servers or pools at once. It never auto-bootstraps while any provisioned control-plane server
+  exists, and it blocks a fresh bootstrap until all released servers finish removal at zero counts.
+- **Change hardware** — add a new `{ machine, count }` row for the replacement, verify it is ready,
+  then lower the old row's `count` to `0`. Editing an active row's `machine`, or its pool's `role`
+  or key, does both in one deploy. Every node in that row retires and new slots replace it, with no
+  pause to verify the replacements yourself. Never change a cluster's `network` in place while nodes
+  remain.
 - **Add a pool** — add a key under `pools` with its `role`, `machines` (rows of
   `{ machine, count }`), and optional `labels` and `taints` applied when a node first registers.
 - **Add a cluster** — add a one-word key in `CLUSTERS` with
@@ -176,13 +183,6 @@ servers and 7 workers, and 30 as 3 servers and 27 workers.
   `Pulumi.yaml`. Add `tag:<provider>` to `tagOwners` and the SSH rule in `infra/tailscale.ts` for
   the node keys.
 
-Pulumi protects active nodes and rejects count reductions, removals, reassignments, and network
-changes. A failed create can reserve a slot that cannot yet be removed. Fix the cause and retry with
-unchanged counts. Use `pulumi up --refresh --run-program --stack dev` in dev or a fresh
-`deploy-infra.yaml` run on the current `main` in production. If only the key is in state, the retry
-can replace an invalid 30-minute Tailscale key. The machine stays protected. The next update that
-sees the machine in state protects the key again. Without refresh, an expired key can be reused.
-
 Before a stack's first node, attach its Public Cloud project to a vRack, set the project ID, and
 grant OVHcloud VM credentials `securityGroup` IAM permission. For production, only the owner sets
 `OvhCloudProjectId` on the `production` stack before merging a node change to `main`.
@@ -190,6 +190,99 @@ grant OVHcloud VM credentials `securityGroup` IAM permission. For production, on
 ```sh
 pulumi config set --stack dev OvhCloudProjectId <project-id>
 ```
+
+Active machines and Tailscale keys stay protected in Pulumi. The key exception for interrupted
+creates is below. An internal unprotected `pulumi.Stash` record per cluster slot pins the node's
+name, pool, machine, role, and network, and its `beforeUpdate` hook rejects any change to them, even
+in preview.
+
+To scale down or replace nodes, edit `CLUSTERS`. In dev, `pnpm cluster scale dev` prompts for Pulumi
+approval on each pass. In production, merging to `main` runs both passes automatically when removals
+are pending. There is no approval between passes.
+
+To retry, run `pnpm cluster scale dev` again in dev. In production, the owner can start a fresh
+`deploy-infra.yaml` run on the current `main`. Never retry an older workflow run. It deploys its
+original commit, whose lower counts could delete newer nodes. A blocked retirement also stops later
+production Pulumi deploys before the External Secrets key sync and Argo refresh.
+
+1. Pass 1 runs any new additions first and leaves existing machines protected if an addition fails
+   before provisioning. For each retiring slot, it clears `protect` and `retainOnDelete` on the
+   machines and Tailscale keys, blocks creates or replacements with `beforeCreate`, and attaches
+   `beforeDelete` to each retiring machine. Once each retiring node finishes updating, pass 1
+   records its `Release` receipt and exports `VpsPendingRetirements`.
+2. Pass 2 omits released nodes so Pulumi runs each machine's `beforeDelete` hook before provider
+   deletion. Through the cluster API proxy, the hook checks every planned survivor, including both
+   existing nodes and replacements. Surviving control-plane nodes must carry both
+   `node-role.kubernetes.io/control-plane=true` and `node-role.kubernetes.io/etcd=true`. The hook
+   waits up to 15 minutes in parallel for unready survivors, even when the retiring node is
+   `NotReady` or absent. If the retiring node is `Ready`, it drains the node with up to a 15-minute
+   wait for PodDisruptionBudgets and rechecks planned survivors after drain. It then deletes the
+   Kubernetes `Node`, tolerating a missing `Node` and removing its etcd member when present, and
+   removes the Tailscale device. Only then does Pulumi delete the VM and its local disk.
+
+The second pass needs `kubectl` and a tailnet identity permitted to drain nodes, meaning a cluster
+admin for `pnpm cluster scale dev` or the production `main` deploy job. In production,
+`deploy-infra.yaml` joins the tailnet once as `tag:ci-production` before `pulumi up` so both
+retirement hooks (with the `node-drainer` ClusterRole in `overlays/prod/argocd.yaml`) and the
+post-deploy External Secrets key sync share that session.
+
+- **Pre-deletion failure** — an unreachable API, unready planned survivor, or failed drain stops
+  before `Node` and provider deletion with state records intact. A failed drain can still leave the
+  node cordoned. Resolve the cause and re-run with unchanged counts to finish removal without
+  reusing slot numbers or names.
+- **A release cannot be canceled** — once pass 1 records a node's `Release` receipt, retirement is
+  irreversible. The next full `pulumi up` of that stack from any entry point, including a plain
+  `pulumi up --stack dev`, `pnpm cluster scale dev`, or a `main` deploy in production, drains and
+  deletes the node with its local disk. A failed or aborted update still leaves every earlier
+  confirmed `Release` receipt in state, and raising `count` again allocates a new slot with a new
+  name and IP instead of keeping the released node. Fix any blocker and re-run unchanged to finish
+  removal, or keep the higher count so the replacement joins while the released node retires.
+- **Failed-install retry vs cleanup** — Keep `count` unchanged to retry, or lower it to clean up the
+  unfinished reservation without creating the machine. If Pulumi has a key but no machine in state,
+  a refreshed retry temporarily unprotects just that key and replaces it if invalid. The next update
+  that sees the machine in state protects the key again. Without refresh, `pulumi up` can reuse an
+  expired key (30 minutes for VMs).
+- **Tailscale operator moved during drain** — if draining moves the operator and drops the hook
+  connection, re-run with unchanged counts once it is back.
+- **Tailscale failure inside `beforeDelete`** — happens after Kubernetes `Node` deletion and etcd
+  member removal, before provider deletion. Resolve the error or delete the stale device in
+  Tailscale, then re-run unchanged.
+- **Provider deletion refused after `beforeDelete`** — the Kubernetes `Node` and Tailscale access
+  are already gone while Pulumi still tracks the machine and key. Resolve the refusal and re-run
+  unchanged.
+- **Control-plane nodes** — add replacement servers first and confirm they are `Ready` with etcd
+  before lowering the old row's count so etcd keeps quorum.
+- **A dead node** — a planned survivor that is offline blocks retirement. With provisioned slots
+  `2`, `3`, and `4` in one row, lowering `count` to `2` keeps `2` and `3`. If `2` is dead, even
+  lowering the count to `1` keeps it. Recover it or replace the whole row. If etcd has lost quorum,
+  restore quorum first. Add a distinct machine row or a new pool for the same VM type. Verify new
+  nodes are `Ready` and new servers are voting etcd members. Once the replacements can carry the
+  workload, set the old row's `count` to `0`. This retires every old slot, including healthy ones.
+  Offline nodes selected for removal skip drain.
+- **A whole cluster or stage** — set every row's `count` to `0` or remove the cluster definition
+  from `CLUSTERS`, then run `pnpm cluster scale dev` or merge to `main` in production. Never run
+  `pulumi destroy` for this, because it still sees configured servers and the last server cannot
+  leave its own etcd cluster. Total teardown skips cluster API access, survivor checks, drain, and
+  Kubernetes `Node` deletion. It deletes `<stage>-<cluster>`, and when no cluster in the stage has a
+  server it also deletes devices tagged both `tag:k8s` and `tag:<stage>`.
+- **After quorum loss** — the API is down so drain cannot run. Stop `k3s` and `k3s-agent` on all
+  surviving nodes first. On one surviving server, export both `K3S_TOKEN` and `K3S_AGENT_TOKEN` from
+  `k3s.service.env` for the reset, even without a snapshot. Run `k3s server --cluster-reset` once
+  with the node's `--node-ip`, `--advertise-address`, and `--tls-san` from `k3s.service`. Omit
+  `--server`, which prevents reset. For a snapshot restore, use the original server token and
+  `--cluster-reset-restore-path` with the local path or the snapshot name and S3 settings. On a
+  fresh host, `--token-file` alone fails the restore. Start `k3s` normally
+  ([k3s etcd-snapshot docs](https://docs.k3s.io/cli/etcd-snapshot)). On each other surviving server,
+  back up then move aside or remove `/var/lib/rancher/k3s/server/db/`, set
+  `--server=https://<reset-server-ip>:6443` in `k3s.service` (replacing `--cluster-init` or a dead
+  server), reload systemd, and start `k3s`. Point stopped workers' `k3s-agent.service` at a
+  reachable server if needed, reload systemd, start `k3s-agent`, and verify recovery. Before
+  lowering any `count`, check **A dead node** for that pool and machine row. For example, if slot
+  `4` is the only survivor of slots `2`, `3`, and `4`, lowering `count` to `1` would keep dead slot
+  `2` and select survivor `4` to retire, so recover the dead lower slots first or replace the row
+  with a distinct replacement row, verify its servers, then set the old row's `count` to `0`. In
+  production, treat host recovery as an owner-approved manual exception (exact command, target, and
+  effect).
 
 OVHcloud VMs use an explicit security group allowing IPv4 and IPv6 UDP `41641` and the vRack private
 CIDR, and host nftables accepts nothing new on the public interface except Tailscale's UDP port and
@@ -220,11 +313,12 @@ For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
 ### ArgoCD (prod)
 
 `bootstrap/prod` installs ArgoCD, and `overlays/prod/argocd.yaml` adds the `prod-cluster`
-Application and a repo-server sidecar (`packages/argocd`) that renders kustomize with the image
-variables. ArgoCD reads the public repo anonymously and never sees a secret. Once the first
-`deploy prod` creates it, ArgoCD syncs `k3s/overlays/prod` from `main`. The `deploy-infra.yaml`
-workflow triggers a hard refresh when `k3s/**`, `apps/*/kube/**`, or `scripts/cluster/**` changes,
-and fails unless prod becomes Synced and Healthy at `main` within 10 minutes.
+Application, the `node-drainer` ClusterRole and binding, and a repo-server sidecar
+(`packages/argocd`) that renders kustomize with the image variables. ArgoCD reads the public repo
+anonymously and never sees a secret. Once the first `deploy prod` creates the Application, ArgoCD
+syncs `k3s/overlays/prod` from `main`. The `deploy-infra.yaml` workflow triggers a hard refresh when
+`k3s/**`, `apps/*/kube/**`, or `scripts/cluster/**` changes, and fails unless prod becomes Synced
+and Healthy at `main` within 10 minutes.
 
 ## k9s
 

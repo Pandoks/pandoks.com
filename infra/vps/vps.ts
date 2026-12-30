@@ -1,11 +1,13 @@
+import * as pulumi from '@pulumi/pulumi';
 import { isProduction, STAGE_NAME } from '@pandoks.com/infra/stack';
 import { externalSecretsAccessKey } from '../kubernetes.ts';
 import { secrets } from '../secrets.ts';
 import { backupBucket, s3Endpoint } from '../storage.ts';
-import { kubernetesOperatorOauthClient, tailscaleAcl } from '../tailscale.ts';
+import { kubernetesOperatorOauthClient, tailscaleAcl, TAILNET_DNS_NAME } from '../tailscale.ts';
 import type { Cluster } from './cluster.ts';
 import { createClusters, type Providers } from './nodes.ts';
 import * as ovh from './ovh.ts';
+import { retireNode } from './retire.ts';
 import { readInventory } from './state.ts';
 
 type Provider = ovh.Ovh;
@@ -45,8 +47,44 @@ const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
       }
     };
 
-createClusters({
-  inventory: await readInventory<Provider['machine']>(),
+const inventory = await readInventory<Provider['machine']>();
+
+// NOTE: a delete finds its hooks by name after the node has left CLUSTERS, so these always register
+const retirementHooks = {
+  beforeCreate: [
+    new pulumi.ResourceHook('vps-node-refuse-create', ({ name }) => {
+      throw new Error(`Cannot create or replace retiring node ${name}`);
+    })
+  ],
+  beforeDelete: [
+    new pulumi.ResourceHook('vps-node-leave-cluster', ({ name }) =>
+      retireNode({
+        stage: STAGE_NAME,
+        name,
+        inventory,
+        clusters: CLUSTERS,
+        tailnet: TAILNET_DNS_NAME,
+        clientId: secrets.tailscale.OauthClientId,
+        clientSecret: secrets.tailscale.OauthClientSecret
+      })
+    )
+  ]
+};
+
+const assignmentHooks = {
+  beforeUpdate: [
+    new pulumi.ResourceHook(
+      'vps-node-refuse-reassign',
+      ({ name }) => {
+        throw new Error(`Cannot reassign ${name} until its node has been removed`);
+      },
+      { onDryRun: true }
+    )
+  ]
+};
+
+const pendingRetirements = createClusters({
+  inventory,
   stage: STAGE_NAME,
   clusters: CLUSTERS,
   providers: PROVIDERS,
@@ -61,5 +99,9 @@ createClusters({
     S3_ACCESS_KEY: secrets.cloudflare.BackupAccessKey,
     S3_SECRET_KEY: secrets.cloudflare.BackupSecretKey
   },
+  retirementHooks,
+  assignmentHooks,
   dependsOn: tailscaleAcl
 });
+
+export const outputs = { VpsPendingRetirements: pendingRetirements };

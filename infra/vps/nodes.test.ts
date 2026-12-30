@@ -5,6 +5,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import * as pulumi from '@pulumi/pulumi';
 import * as tailscale from '@pulumi/tailscale';
 import type { RegisterResourceRequest } from '@pulumi/pulumi/proto/resource_pb.js';
@@ -20,9 +21,15 @@ type Registration = {
   type: string;
   inputs: Record<string, unknown>;
   dependencies: string[];
-  protect: boolean;
+  deletedWith: string;
+  outputs?: Record<string, unknown>;
+  protect: boolean | undefined;
+  retainOnDelete: boolean | undefined;
   ignoreChanges: string[];
   replaceOnChanges: string[];
+  beforeCreate: string[];
+  beforeUpdate: string[];
+  beforeDelete: string[];
 };
 
 function stackResource(type: string, name: string) {
@@ -31,7 +38,8 @@ function stackResource(type: string, name: string) {
 
 function checkpoint(resources?: unknown[]) {
   return JSON.stringify({
-    version: 3,
+    version: resources ? 4 : 3,
+    features: resources ? ['hooks'] : undefined,
     deployment: { manifest: { version: 'v3.276.0' }, resources }
   });
 }
@@ -62,19 +70,23 @@ exit ${exitCode}
 type DeployOptions = {
   stdout?: string;
   exitCode?: number;
+  failing?: string;
   previous?: Map<string, Registration>;
   config?: Record<string, string>;
+  images?: { name: string; id: string }[];
 };
 
 async function deploy<M = ovh.Ovh['machine']>(
-  register: (inventory: Inventory<M>) => void,
+  register: (inventory: Inventory<M>) => string[] | void,
   {
+    failing,
     config = {},
+    images,
     previous = new Map<string, Registration>(),
     stdout = checkpoint(
-      [...previous].map(([name, { type, inputs }]) => ({
+      [...previous].map(([name, { type, inputs, outputs }]) => ({
         ...stackResource(type, name),
-        outputs: type === STASH ? { input: inputs.input, output: inputs.input } : undefined
+        outputs: type === STASH ? { input: inputs.input, output: inputs.input } : outputs
       }))
     ),
     exitCode = 0
@@ -83,15 +95,18 @@ async function deploy<M = ovh.Ovh['machine']>(
   const imageId = randomUUID();
   await pulumi.runtime.setMocks(
     {
-      newResource: ({ name, inputs }) => ({
-        id: `${name}-id`,
-        state: { ...(inputs as Record<string, unknown>), key: `${name}-key` }
-      }),
+      newResource: ({ name, inputs }) => {
+        if (name === failing) throw new Error(`Failed to update ${name}`);
+        return {
+          id: `${name}-id`,
+          state: { ...(inputs as Record<string, unknown>), key: `${name}-key` }
+        };
+      },
       call: ({ token }) => {
         assert.notEqual(token, 'pulumi:pulumi:readStackResourceOutputs');
         return {
           flavors: ['d2-4', 'b2-7'].map((name) => ({ name, id: `${name}-id` })),
-          images: [{ name: 'Ubuntu 24.04', id: imageId }]
+          images: images ?? [{ name: 'Ubuntu 24.04', id: imageId }]
         };
       }
     },
@@ -107,24 +122,54 @@ async function deploy<M = ovh.Ovh['machine']>(
     assert.ok(!registrations.has(request.getName()), `duplicate ${request.getName()}`);
     registrations.set(request.getName(), {
       type: request.getType(),
+      deletedWith: request.getDeletedwith().split('::').at(-1)!,
       inputs: request.getObject()?.toJavaScript() ?? {},
       dependencies: request
         .getDependenciesList()
         .map((urn) => urn.split('::').at(-1)!)
         .sort(),
-      protect: request.getProtect() === true,
+      protect: request.hasProtect() ? request.getProtect() : undefined,
+      retainOnDelete: request.hasRetainondelete() ? request.getRetainondelete() : undefined,
       ignoreChanges: request.getIgnorechangesList(),
-      replaceOnChanges: request.getReplaceonchangesList()
+      replaceOnChanges: request.getReplaceonchangesList(),
+      beforeCreate: request.getHooks()?.getBeforeCreateList() ?? [],
+      beforeUpdate: request.getHooks()?.getBeforeUpdateList() ?? [],
+      beforeDelete: request.getHooks()?.getBeforeDeleteList() ?? []
     });
     return registerResource(request, callback);
   };
 
+  let pending;
   try {
-    register(await readCheckpoint<M>(stdout, exitCode));
+    pending = register(await readCheckpoint<M>(stdout, exitCode));
   } finally {
     await pulumi.runtime.disconnect();
   }
+  const releases: string[] = [];
+  for (const [urn, { state }] of monitor.getRegisteredResources()) {
+    const name = urn.split('::').at(-1)!;
+    const registration = registrations.get(name)!;
+    if (registration.type !== RELEASE) continue;
+    registration.outputs = (state as { toJavaScript?(): Record<string, unknown> }).toJavaScript?.();
+    releases.push(name.slice(0, -'-release'.length));
+  }
+  if (pending) assert.deepEqual(pending.toSorted(), releases.sort());
   return registrations;
+}
+
+async function captureRejections<T>(run: () => Promise<T>) {
+  const listeners = process.rawListeners('unhandledRejection');
+  const errors = new Set<string>();
+  process.removeAllListeners('unhandledRejection');
+  process.on('unhandledRejection', (error) => errors.add(String(error)));
+  try {
+    const result = await run();
+    await setImmediate();
+    return { result, errors: [...errors] };
+  } finally {
+    process.removeAllListeners('unhandledRejection');
+    for (const listener of listeners) process.on('unhandledRejection', listener);
+  }
 }
 
 const ENVIRONMENT = {
@@ -138,11 +183,23 @@ const ENVIRONMENT = {
   S3_SECRET_KEY: 'storage-secret-key'
 };
 
+// NOTE: Pulumi mocks cannot register a ResourceHook, so these carry the SDK's mark of a registered one
+const RETIREMENT_HOOKS = {
+  beforeCreate: [{ name: 'refuse-create', __pulumiResourceHook: true }],
+  beforeDelete: [{ name: 'leave-cluster', __pulumiResourceHook: true }]
+} as unknown as pulumi.ResourceHookBinding;
+const ASSIGNMENT_HOOKS = {
+  beforeUpdate: [{ name: 'refuse-reassign', __pulumiResourceHook: true }]
+} as unknown as pulumi.ResourceHookBinding;
+
 const CLUSTER_DEFAULTS = {
   stage: 'dev',
   k3sToken: pulumi.secret('stage-token'),
-  environment: ENVIRONMENT
+  environment: ENVIRONMENT,
+  retirementHooks: RETIREMENT_HOOKS,
+  assignmentHooks: ASSIGNMENT_HOOKS
 };
+const RELEASE = 'vps:index:Release';
 const STASH = 'pulumi:index:Stash';
 const SMALL = ovh.vm({ flavor: 'd2-4' });
 const LARGE = ovh.vm({ flavor: 'b2-7' });
@@ -227,7 +284,11 @@ void test('inventory uses only live resources from the stack export', async () =
   const worker = { ...slot, name: 'east-worker-12', role: 'worker' };
   const machine = 'ovh:index/cloudInstance:CloudInstance';
   const stdout = checkpoint([
-    { ...stackResource(STASH, 'east-2'), outputs: { input: worker, output: slot } },
+    {
+      ...stackResource(STASH, 'east-2'),
+      resourceHooks: { BeforeUpdate: ['vps-node-refuse-reassign'] },
+      outputs: { input: worker, output: slot }
+    },
     { ...stackResource(STASH, 'east-12'), outputs: { output: worker } },
     { ...stackResource(STASH, 'east-12'), delete: true },
     stackResource(STASH, 'dns-zone-2'),
@@ -236,14 +297,27 @@ void test('inventory uses only live resources from the stack export', async () =
       ...stackResource(machine, slot.name),
       outputs: { userData: { ciphertext: 'x'.repeat(1024 * 1024) } }
     },
-    { ...stackResource(machine, worker.name), delete: true }
+    { ...stackResource(machine, worker.name), delete: true },
+    { ...stackResource(RELEASE, 'east-server-2-release'), outputs: { ready: true }, delete: true },
+    { ...stackResource(RELEASE, 'east-worker-12-release'), outputs: { ready: true } }
   ]);
   await deploy(
-    ({ clusters }) => {
+    ({ clusters, resources }) => {
       assert.deepEqual(clusters.get('east'), [
-        { ...slot, number: 2, provisioned: true },
-        { ...worker, number: 12, provisioned: false }
+        { ...slot, number: 2, provisioned: true, released: false },
+        { ...worker, number: 12, provisioned: false, released: true }
       ]);
+      assert.deepEqual(
+        resources,
+        new Set([
+          'east-2',
+          'east-12',
+          'dns-zone-2',
+          'ovh:ns.example.com',
+          slot.name,
+          'east-worker-12-release'
+        ])
+      );
     },
     { stdout }
   );
@@ -252,8 +326,9 @@ void test('inventory uses only live resources from the stack export', async () =
 void test('only a valid empty export counts as an empty stack', async () => {
   const read = (stdout: string, exitCode = 0) =>
     deploy(
-      ({ clusters }) => {
+      ({ clusters, resources }) => {
         assert.equal(clusters.size, 0);
+        assert.equal(resources.size, 0);
       },
       { stdout, exitCode }
     );
@@ -265,6 +340,12 @@ void test('only a valid empty export counts as an empty stack', async () => {
     '{"deployment":null}',
     '{"version":3}',
     checkpoint([{}]),
+    checkpoint([
+      {
+        ...stackResource(RELEASE, 'east-worker-2-release'),
+        outputs: { ready: 'true' }
+      }
+    ]),
     '{"version":3,"deployment":{}}',
     checkpoint([
       {
@@ -305,13 +386,13 @@ void test('protected machines and one-time keys depend on their assignments', as
     const assignment = `cluster-${number}`;
     const key = registrations.get(`${name}-tailnet-key`)!;
     assert.equal(registrations.get(assignment)!.type, STASH);
-    assert.ok(registrations.get(assignment)!.protect);
+    assert.deepEqual(registrations.get(assignment)!.beforeUpdate, ['refuse-reassign']);
     assert.equal(key.inputs.expiry, 1800);
     assert.equal(key.inputs.reusable, false);
     const machine = registrations.get(name)!;
     assert.deepEqual(machine.replaceOnChanges, ['flavorId', 'networks']);
     for (const resource of [key, machine]) {
-      assert.ok(resource.protect, name);
+      assert.ok(resource.protect && resource.retainOnDelete, name);
       assert.ok(resource.dependencies.includes(assignment), name);
     }
   }
@@ -370,22 +451,271 @@ void test('adding hardware in an earlier row keeps existing workers on their ori
   assertUntouched(added, reordered);
 });
 
-void test('removing a cluster, shrinking a row or changing a role or machine cannot discard an assignment', async () => {
-  const config = cluster({ servers: 1, workers: [{ machine: SMALL, count: 2 }] });
-  const previous = await deployOvh({ cluster: config });
-  await assert.rejects(deployOvh({}, { previous }), /Cannot remove protected cluster cluster/);
-  await assert.rejects(
-    deployCluster({ servers: 1, workers: [{ machine: SMALL, count: 1 }] }, { previous }),
-    /protected node cluster-worker-4/
+void test('retiring servers can leave independently and retry only incomplete releases', async () => {
+  const before = await deployCluster({ servers: 3 });
+  const { result: retiring, errors } = await captureRejections(() =>
+    deployCluster({ servers: 1 }, { previous: before, failing: 'cluster-control-plane-3' })
   );
-  await assert.rejects(
-    deployCluster({ servers: 1, workers: [{ machine: LARGE, count: 2 }] }, { previous }),
-    /protected node cluster-worker-3/
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /Failed to update cluster-control-plane-3/);
+
+  const removals = ['cluster-control-plane-3', 'cluster-control-plane-4'];
+  for (const name of removals) {
+    const server = retiring.get(name)!;
+    assert.deepEqual(
+      server.dependencies.filter((dependency) => removals.includes(dependency)),
+      [],
+      name
+    );
+  }
+
+  assert.equal(retiring.get('cluster-control-plane-3-release')!.outputs, undefined);
+  const retry = await deployCluster({ servers: 1 }, { previous: retiring });
+  assert.deepEqual(retry.get('cluster-control-plane-3')!.beforeDelete, ['leave-cluster']);
+  assert.ok(retry.get('cluster-control-plane-2')!.protect);
+  assert.equal(retry.has('cluster-control-plane-4'), false);
+});
+
+void test('removing an incomplete cluster releases only its surviving slots and keys', async () => {
+  const before = await deployCluster({ servers: 2 });
+  const previous = new Map(
+    [...before].filter(([name]) =>
+      ['cluster-2', 'cluster-3', 'cluster-control-plane-2-tailnet-key'].includes(name)
+    )
   );
-  config.pools.worker.role = 'control-plane';
+  const retiring = await deployOvh({}, { previous });
+  assertUntouched(previous, retiring);
+  assert.deepEqual(addedNames(previous, retiring), [
+    'cluster-control-plane-2-release',
+    'cluster-control-plane-3-release'
+  ]);
+  const key = retiring.get('cluster-control-plane-2-tailnet-key')!;
+  assert.equal(key.protect, false);
+  assert.equal(key.retainOnDelete, false);
+  assert.deepEqual(key.beforeDelete, []);
+  assert.equal((await deployOvh({}, { previous: retiring })).size, 0);
+});
+
+for (const [label, machine, options, expected] of [
+  ['image', SMALL, { images: [] }, /No Ubuntu 24\.04 image in US-EAST-VA-1/],
+  ['flavor', ovh.vm({ flavor: 'unknown' }), {}, /No unknown flavor in US-EAST-VA-1/]
+] as [string, ovh.Ovh['machine'], DeployOptions, RegExp][]) {
+  void test(`OVH VM rejects a missing ${label} without registering the instance`, async () => {
+    const { result: resources, errors } = await captureRejections(() =>
+      deployOvh({ east: cluster({ servers: 1, workers: [{ machine, count: 1 }] }) }, options)
+    );
+
+    assert.ok(errors.length > 0);
+    for (const error of errors) assert.match(error, expected);
+    assert.equal(resources.has('east-worker-3'), false);
+    assert.equal(resources.has('east-control-plane-2'), label !== 'image');
+  });
+}
+
+for (const [number, name, servers, workers] of [
+  [5, 'cluster-worker-5', 2, 1],
+  [3, 'cluster-control-plane-3', 1, 2]
+] as const) {
+  void test(`retiring ${name} only unprotects it and binds its retirement hooks`, async () => {
+    const nodes = { servers: 2, workers: [{ machine: SMALL, count: 2 }] };
+    const options = { images: [{ name: 'Ubuntu 24.04', id: 'image-id' }] };
+    const initial = await deployCluster(nodes, options);
+    const before = await deployCluster(nodes, { ...options, previous: initial });
+    const after = await deployCluster(
+      { servers, workers: [{ machine: SMALL, count: workers }] },
+      { ...options, previous: before }
+    );
+
+    assert.ok([...before.values()].every(({ beforeDelete }) => beforeDelete.length === 0));
+    const expected = new Map(before);
+    expected.set(`${name}-tailnet-key`, {
+      ...before.get(`${name}-tailnet-key`)!,
+      protect: false,
+      retainOnDelete: false,
+      beforeCreate: ['refuse-create']
+    });
+    expected.set(name, {
+      ...before.get(name)!,
+      protect: false,
+      retainOnDelete: false,
+      beforeCreate: ['refuse-create'],
+      beforeDelete: ['leave-cluster']
+    });
+    expected.set(`cluster-${number}`, {
+      ...before.get(`cluster-${number}`)!,
+      deletedWith: `${name}-release`,
+      beforeCreate: ['refuse-create']
+    });
+    const receipt = after.get(`${name}-release`)!;
+    assert.equal(receipt.type, RELEASE);
+    assert.equal(receipt.protect, false);
+    assert.equal(receipt.retainOnDelete, false);
+    assert.deepEqual(receipt.outputs, { ready: true });
+    after.delete(`${name}-release`);
+    assert.deepEqual(after, expected);
+  });
+}
+
+void test('shrinking a row removes its highest number and preserves neighbors in other rows', async () => {
+  const nodes = (count: number) => ({
+    servers: 1,
+    workers: [
+      { machine: LARGE, count },
+      { machine: SMALL, count: 1 }
+    ]
+  });
+  const before = await deployCluster(nodes(2));
+  const retiring = await deployCluster(nodes(1), { previous: before });
+  assertUntouched(before, retiring);
+  assert.deepEqual(addedNames(before, retiring), ['cluster-worker-4-release']);
+  const after = await deployCluster(nodes(1), { previous: retiring });
+  assert.deepEqual(addedNames(after, before), [
+    'cluster-4',
+    'cluster-worker-4',
+    'cluster-worker-4-tailnet-key'
+  ]);
+  assertUntouched(after, before);
+});
+
+void test('a failed server replacement leaves the old server protected on every attempt', async () => {
+  const desired = cluster({ servers: 1, workers: [{ machine: SMALL, count: 1 }] });
+  const previous = await deployOvh({ cluster: desired });
+  desired.pools['control-plane'].machines[0].machine = ovh.vm({ flavor: 'unknown' });
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { result, errors } = await captureRejections(() =>
+      deploy(
+        (inventory) => {
+          createClusters({
+            ...CLUSTER_DEFAULTS,
+            inventory,
+            providers: OVH_PROVIDERS,
+            clusters: { cluster: desired }
+          });
+        },
+        { previous, config: OVH_PROJECT_CONFIG }
+      )
+    );
+    assert.ok(errors.length > 0);
+    for (const error of errors) assert.match(error, /No unknown flavor in US-EAST-VA-1/);
+    assert.ok(result.has('cluster-4'));
+    assert.ok(result.has('cluster-control-plane-4-tailnet-key'));
+    assert.equal(result.has('cluster-control-plane-4'), false);
+    assert.equal(result.has('cluster-control-plane-2'), false);
+    assert.equal(result.has('cluster-control-plane-2-tailnet-key'), false);
+    assert.equal(result.has('cluster-control-plane-2-release'), false);
+    const worker = result.get('cluster-worker-3')!;
+    assert.ok(worker.protect);
+    assert.deepEqual(diffedInputs(worker), diffedInputs(previous.get('cluster-worker-3')!));
+    for (const [name, resource] of result) previous.set(name, resource);
+  }
+});
+
+void test('editing a VM flavor provisions the same new hardware as adding a row', async () => {
+  const before = await deployCluster({
+    servers: 1,
+    workers: [{ machine: SMALL, count: 1 }]
+  });
+  const added = await deployCluster(
+    {
+      servers: 1,
+      workers: [
+        { machine: SMALL, count: 1 },
+        { machine: LARGE, count: 1 }
+      ]
+    },
+    { previous: before }
+  );
+  const edited = await deployCluster(
+    {
+      servers: 1,
+      workers: [{ machine: LARGE, count: 1 }]
+    },
+    { previous: before }
+  );
+
+  assert.deepEqual(addedNames(before, added), [
+    'cluster-4',
+    'cluster-worker-4',
+    'cluster-worker-4-tailnet-key'
+  ]);
+  assertUntouched(before, added);
+  assertUntouched(added, edited);
+  assert.equal(edited.get('cluster-worker-3')!.inputs.flavorId, 'd2-4-id');
+  assert.equal(edited.get('cluster-worker-3')!.protect, false);
+  assert.ok(edited.get('cluster-worker-3-release')!.dependencies.includes('cluster-worker-4'));
+  const replacement = edited.get('cluster-worker-4')!;
+  assert.equal(replacement.inputs.flavorId, 'b2-7-id');
+  assert.ok(replacement.protect);
+  assert.deepEqual(replacement.replaceOnChanges, ['flavorId', 'networks']);
+  assert.deepEqual(replacement.ignoreChanges, ['userData', 'imageId']);
+});
+
+for (const [move, destination, replacement] of [
+  ['another flavor', { servers: 1, workers: [{ machine: LARGE, count: 1 }] }, 'cluster-worker-4'],
+  ['another pool', { servers: 2 }, 'cluster-control-plane-4']
+] as [string, Parameters<typeof cluster>[0], string][]) {
+  void test(`moving to ${move} never reassigns the old slot, even when the count rebounds`, async () => {
+    const original = { servers: 1, workers: [{ machine: SMALL, count: 1 }] };
+    const before = await deployCluster(original);
+    const moving = await deployCluster(destination, { previous: before });
+    assertUntouched(before, moving);
+    assert.equal(moving.get('cluster-worker-3')!.protect, false);
+    assert.ok(moving.get(replacement)!.protect);
+    const rebound = await deployCluster(original, { previous: moving });
+    assert.equal(rebound.has('cluster-3'), false);
+    assert.ok(rebound.get('cluster-worker-5')!.protect);
+    assert.equal(rebound.get(replacement)!.protect, false);
+    for (const [resources, slot, owner, active] of [
+      [before, 'cluster-3', 'cluster-worker-3', true],
+      [moving, 'cluster-3', 'cluster-worker-3', false],
+      [moving, 'cluster-4', replacement, true],
+      [rebound, 'cluster-4', replacement, false],
+      [rebound, 'cluster-5', 'cluster-worker-5', true]
+    ] as const) {
+      const assignment = resources.get(slot)!;
+      assert.equal(assignment.type, STASH);
+      assert.deepEqual(assignment.beforeCreate, active ? [] : ['refuse-create']);
+      assert.deepEqual(assignment.beforeUpdate, ['refuse-reassign']);
+      assert.deepEqual(assignment.replaceOnChanges, []);
+      assert.deepEqual(assignment.ignoreChanges, []);
+      assert.equal(assignment.protect, false);
+      for (const name of [owner, `${owner}-tailnet-key`]) {
+        const resource = resources.get(name)!;
+        assert.equal(resource.protect, active, name);
+        assert.deepEqual(resource.beforeUpdate, [], name);
+        assert.ok(resource.dependencies.includes(slot), name);
+      }
+    }
+  });
+}
+
+void test('assignments record only what makes a node the same machine in the same place', async () => {
+  const network = ovh.vrack({ cidr: '10.7.0.0/16', vlan: 17, region: 'US-EAST-VA-1' });
+  const nodes = { network, servers: 1, workers: [{ machine: SMALL, count: 1 }] };
+  const before = await deployOvh({ east: cluster(nodes) });
+  const after = await deployOvh({ east: cluster({ network, servers: 2 }) }, { previous: before });
+
+  assert.deepEqual(before.get('east-3')!.inputs, {
+    input: { name: 'east-worker-3', machine: SMALL, role: 'worker', network }
+  });
+  for (const name of ['east-2', 'east-3']) {
+    assert.deepEqual(after.get(name)!.inputs, before.get(name)!.inputs, name);
+  }
   await assert.rejects(
-    deployOvh({ cluster: config }, { previous }),
-    /protected node cluster-worker-3/
+    deployOvh(
+      { east: cluster({ ...nodes, network: { ...network, vlan: 18 } }) },
+      { previous: before }
+    ),
+    /network/
+  );
+
+  const mismatched = new Map(before);
+  mismatched.set('east-9', before.get('east-3')!);
+  mismatched.delete('east-3');
+  await assert.rejects(
+    deployOvh({ east: cluster(nodes) }, { previous: mismatched }),
+    /east-worker-3.*number 9/
   );
 });
 
@@ -610,10 +940,15 @@ void test('only a key left without its machine can be replaced on retry', async 
   const retry = await deployCluster({ servers: 1 }, { previous });
   assert.equal(retry.get(key)!.inputs.recreateIfInvalid, 'always');
   assert.equal(retry.get(key)!.protect, false);
+  assert.equal(retry.get(key)!.retainOnDelete, false);
   assert.equal(retry.get(name)!.protect, true);
   const settled = await deployCluster({ servers: 1 }, { previous: retry });
   assert.equal(settled.get(key)!.inputs.recreateIfInvalid, undefined);
   assert.equal(settled.get(key)!.protect, true);
+
+  const cleanup = await deployCluster({ servers: 0 }, { previous });
+  assert.equal(cleanup.get(key)!.inputs.recreateIfInvalid, undefined);
+  assert.ok(!cleanup.has(name));
 });
 
 void test('only root on the host can reach IPv4 and IPv6 instance metadata', async () => {
@@ -783,7 +1118,7 @@ void test('a provider outside this repository gets its nodes through the same cl
   assert.deepEqual(
     [...registrations].map(([name, { type, protect }]) => ({ name, type, protect })),
     [
-      { name: 'east-2', type: STASH, protect: true },
+      { name: 'east-2', type: STASH, protect: false },
       {
         name: 'east-server-2-tailnet-key',
         type: 'tailscale:index/tailnetKey:TailnetKey',

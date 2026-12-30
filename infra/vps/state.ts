@@ -8,6 +8,25 @@ export type Inventory<M> = {
   resources: Set<string>;
 };
 
+const RELEASE = 'vps:index:Release';
+
+export class Release extends pulumi.ComponentResource {
+  constructor(name: string, additions: pulumi.CustomResource[]) {
+    // NOTE: deletedWith makes the retiring slot, then its key and machine, wait for this release.
+    super(
+      RELEASE,
+      `${name}-release`,
+      {},
+      { dependsOn: additions, protect: false, retainOnDelete: false }
+    );
+  }
+
+  confirm(resource: pulumi.CustomResource) {
+    // NOTE: Pulumi can checkpoint cleared protection flags before the provider update succeeds.
+    this.registerOutputs({ ready: resource.id.apply(Boolean) });
+  }
+}
+
 type StackResource = {
   urn: string;
   type: string;
@@ -43,6 +62,7 @@ export async function readInventory<M>(): Promise<Inventory<M>> {
   if (!Array.isArray(entries)) throw invalid;
 
   const resources = new Set<string>();
+  const released = new Set<string>();
   const clusters = new Map<string, PreviousNode<M>[]>();
   for (const resource of entries) {
     if (resource?.delete === true) continue;
@@ -51,6 +71,11 @@ export async function readInventory<M>(): Promise<Inventory<M>> {
     }
     const name = resource.urn.split('::').at(-1)!;
     resources.add(name);
+    if (resource.type === RELEASE) {
+      const ready = resource.outputs?.ready;
+      if (ready !== undefined && typeof ready !== 'boolean') throw invalid;
+      if (ready) released.add(name);
+    }
   }
   for (const resource of entries) {
     if (resource.delete === true || resource.type !== 'pulumi:index:Stash') continue;
@@ -79,7 +104,8 @@ export async function readInventory<M>(): Promise<Inventory<M>> {
       network,
       machine,
       number: Number(number),
-      provisioned: resources.has(name)
+      provisioned: resources.has(name),
+      released: released.has(`${name}-release`)
     });
     clusters.set(cluster, nodes);
   }

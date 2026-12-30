@@ -25,6 +25,8 @@ export const hubTailscaleServices = [
   }
 ];
 
+export const TAILNET_DNS_NAME = 'tailb2c81d.ts.net';
+
 // NOTE: the ACL and settings span the whole tailnet, so production owns them for every stack.
 export let tailscaleAcl: tailscale.Acl | undefined;
 if (isProduction) {
@@ -71,7 +73,7 @@ if (isProduction) {
             app: {
               'tailscale.com/cap/kubernetes': [
                 {
-                  impersonate: { groups: ['external-secrets-aws-writer'] }
+                  impersonate: { groups: ['external-secrets-aws-writer', 'node-drainer'] }
                 }
               ]
             }

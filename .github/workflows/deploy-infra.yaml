@@ -60,6 +60,7 @@ jobs:
               - 'tsconfig.json'
               - 'infra/**'
               - 'packages/infra/**'
+              - 'scripts/cluster/pending-retirements.sh'
               - 'apps/!(example)/**'
               - 'packages/svelte/**'
             kubernetes:
@@ -87,7 +88,7 @@ jobs:
 
       - uses: ./.github/actions/setup-mise
         with:
-          tools: aqua:pulumi/pulumi
+          tools: aqua:pulumi/pulumi kubectl jq
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
@@ -102,12 +103,7 @@ jobs:
           aws configure set profile.pandoks-pulumi-state.credential_process \
             'aws ssm get-parameter --region us-west-1 --name /pulumi/r2-state-credentials --with-decryption --query Parameter.Value --output text'
 
-      - name: Deploy Pulumi
-        # NOTE: OVH plugin downloads use GitHub's API, which rate-limits anonymous runner IPs.
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: pulumi up --yes --refresh --run-program --stack production
-
+      # NOTE: before `pulumi up`, whose node retirement hooks drain through the cluster's API proxy.
       - name: Read the Tailscale OAuth secret
         id: tailscale-oauth
         run: |
@@ -120,6 +116,17 @@ jobs:
         with:
           oauth-secret: ${{ steps.tailscale-oauth.outputs.secret }}
           tags: tag:ci-production
+
+      - name: Deploy Pulumi
+        # NOTE: OVH plugin downloads use GitHub's API, which rate-limits anonymous runner IPs.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          for pass in 1 2; do
+            pulumi up --yes --refresh --run-program --stack production
+            pending=$(sh scripts/cluster/pending-retirements.sh production "${pass}")
+            [ "${pending}" -eq 0 ] && break
+          done
 
       - name: Sync the External Secrets access key
         run: |

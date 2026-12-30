@@ -5,7 +5,7 @@ import * as pulumi from '@pulumi/pulumi';
 import * as tailscale from '@pulumi/tailscale';
 import { renderCloudInit } from '@pandoks.com/infra/cloud-init';
 import { planCluster, type Cluster, type Hardware, type Node } from './cluster.ts';
-import type { Inventory } from './state.ts';
+import { Release, type Inventory } from './state.ts';
 
 const cloudInitConfig = readFileSync(join(import.meta.dirname, 'cloud-config.yaml'), 'utf8');
 
@@ -37,6 +37,8 @@ export function createClusters<P extends ProviderSpec>({
   providers,
   k3sToken,
   environment,
+  retirementHooks,
+  assignmentHooks,
   dependsOn
 }: {
   stage: string;
@@ -45,43 +47,68 @@ export function createClusters<P extends ProviderSpec>({
   providers: Providers<P>;
   k3sToken: pulumi.Input<string>;
   environment: Record<string, pulumi.Input<string> | undefined>;
+  retirementHooks: pulumi.ResourceHookBinding;
+  assignmentHooks: pulumi.ResourceHookBinding;
   dependsOn?: pulumi.Resource;
 }) {
   const names = new Set([...Object.keys(clusters), ...inventory.clusters.keys()]);
   const plans = [...names].map((name) => {
     const previous = inventory.clusters.get(name) ?? [];
-    const cluster = clusters[name];
-    if (!cluster) throw new Error(`Cannot remove protected cluster ${name}`);
+    const cluster = clusters[name] ?? { network: previous[0].network, pools: {} };
     const nodes = planCluster<P>({ stage, name, cluster, previous });
     return { name, network: cluster.network, nodes };
   });
 
+  const pendingRetirements: string[] = [];
   for (const { name, network, nodes } of plans) {
     if (nodes.length === 0) continue;
 
     const providerName: P['network']['provider'] = network.provider;
     const provider = providers[providerName];
-    const resources = provider.createNetwork({ name, network });
+    let resources: P['resources'] | undefined;
     const serverToken = pulumi
       .output(k3sToken)
       .apply((token) => createHmac('sha256', token).update(name).digest('hex'));
     const agentToken = serverToken.apply((token) =>
       createHmac('sha256', token).update('k3s-agent-token').digest('hex')
     );
-    const options = { protect: true };
 
+    const additions: pulumi.CustomResource[] = [];
     let bootstrap: pulumi.CustomResource | undefined;
     for (const node of nodes.toSorted(
-      (left, right) => Number(right.initialize) - Number(left.initialize)
+      (left, right) =>
+        Number(right.initialize) - Number(left.initialize) ||
+        Number(left.retiring) - Number(right.retiring)
     )) {
+      const server = node.role === 'control-plane';
+      const release = node.retiring ? new Release(node.name, additions) : undefined;
+      if (release) pendingRetirements.push(node.name);
+      const options = {
+        protect: !node.retiring,
+        retainOnDelete: !node.retiring,
+        hooks: node.retiring ? { beforeCreate: retirementHooks.beforeCreate } : undefined
+      };
+
       const assignment = new pulumi.Stash(
         `${name}-${node.number}`,
         { input: { name: node.name, machine: node.machine, role: node.role, network } },
-        options
+        {
+          protect: false,
+          retainOnDelete: false,
+          hooks: { ...assignmentHooks, ...options.hooks },
+          deletedWith: release
+        }
       );
-      const server = node.role === 'control-plane';
+
       const keyName = `${node.name}-tailnet-key`;
-      const retryKey = inventory.resources.has(keyName) && !inventory.resources.has(node.name);
+      const partial = release && !inventory.resources.has(node.name);
+      if (partial && !inventory.resources.has(keyName)) {
+        release.confirm(assignment);
+        continue;
+      }
+
+      const retryKey =
+        !node.retiring && inventory.resources.has(keyName) && !inventory.resources.has(node.name);
       const registrationTailnetAuthKey = new tailscale.TailnetKey(
         keyName,
         {
@@ -92,15 +119,29 @@ export function createClusters<P extends ProviderSpec>({
           tags: [`tag:${node.machine.provider}`, `tag:${stage}`, `tag:${node.role}`]
         },
         {
-          protect: !retryKey,
+          ...(retryKey ? { protect: false, retainOnDelete: false } : options),
           dependsOn: [dependsOn, assignment, bootstrap].filter((resource) => resource !== undefined)
         }
       );
 
+      if (partial) {
+        release.confirm(registrationTailnetAuthKey);
+        continue;
+      }
+
+      resources ??= provider.createNetwork({ name, network });
+
+      // NOTE: Pulumi runs beforeDelete before it checks protect, so only a retiring node gets hooks
+      const machineOptions = {
+        ...options,
+        dependsOn: bootstrap ? [assignment, bootstrap] : [assignment],
+        hooks: node.retiring ? retirementHooks : undefined
+      };
+
       const machine = provider.createMachine({
         node,
         network: resources,
-        options: { ...options, dependsOn: bootstrap ? [assignment, bootstrap] : [assignment] },
+        options: machineOptions,
         renderUserData: (install) =>
           pulumi
             .all({
@@ -148,7 +189,10 @@ export function createClusters<P extends ProviderSpec>({
             })
             .apply((environment) => renderCloudInit({ config: cloudInitConfig, environment }))
       });
+      if (!node.retiring && !inventory.resources.has(node.name)) additions.push(machine);
       if (node.initialize) bootstrap = machine;
+      release?.confirm(machine);
     }
   }
+  return pendingRetirements;
 }
