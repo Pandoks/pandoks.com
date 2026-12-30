@@ -7,7 +7,7 @@ export type DigitalOcean = { machine: DigitalOceanMachine };
 
 const VM_IMAGE = 'ubuntu-24-04-x64';
 const ALL_ADDRESSES = ['0.0.0.0/0', '::/0'];
-const firewallsByMonitor = new WeakMap<
+const resourcesByMonitor = new WeakMap<
   object,
   Map<string, { tag: digitalocean.Tag; firewall?: digitalocean.Firewall }>
 >();
@@ -25,10 +25,10 @@ export function createMachine({
   const { size, region } = node.machine;
 
   const monitor = pulumi.runtime.getMonitor();
-  let firewalls = monitor && firewallsByMonitor.get(monitor);
-  if (!firewalls) {
-    firewalls = new Map();
-    if (monitor) firewallsByMonitor.set(monitor, firewalls);
+  let clusters = monitor && resourcesByMonitor.get(monitor);
+  if (!clusters) {
+    clusters = new Map();
+    if (monitor) resourcesByMonitor.set(monitor, clusters);
   }
 
   const [cluster] = node.name.split('-');
@@ -36,12 +36,12 @@ export function createMachine({
   const firewallName = `${cluster}-digitalocean-firewall`;
   if (partial && !partial.resources.has(tagName)) return partial.release();
   const sharedOptions = { protect: options.protect, retainOnDelete: options.retainOnDelete };
-  let shared = firewalls.get(cluster);
+  let shared = clusters.get(cluster);
   if (!shared) {
     shared = {
       tag: new digitalocean.Tag(tagName, {}, { ...sharedOptions, dependsOn: options.dependsOn })
     };
-    firewalls.set(cluster, shared);
+    clusters.set(cluster, shared);
   }
   if (partial && !partial.resources.has(firewallName)) {
     return partial.release({ dependsOn: shared.tag });

@@ -52,6 +52,7 @@ async function retire(
   {
     ready,
     worker = false,
+    previous = [...PREVIOUS],
     workers = `${WORKER} True`,
     tailscale,
     clusters = { east: cluster(1) },
@@ -64,6 +65,7 @@ async function retire(
     afterDelete = 'present'
   }: {
     worker?: boolean;
+    previous?: typeof PREVIOUS;
     workers?: string;
     tailscale?: { token?: number; list?: number; deletion?: number };
     ready: 'True' | 'False' | 'Unknown' | 'gone';
@@ -77,7 +79,6 @@ async function retire(
     afterDelete?: 'present' | 'gone' | 'unreachable';
   }
 ) {
-  const previous = [...PREVIOUS];
   if (worker) previous[0] = { ...previous[0], name: 'east-worker-2', role: 'worker' };
   const node = `dev-${previous[0].name}`;
   const directory = mkdtempSync(join(tmpdir(), 'kubectl-'));
@@ -185,6 +186,11 @@ case " $* " in *" get "*) printf '%s' "$status" ;; esac
         }
 
         assert.ok(args.includes(node));
+        if (args.includes('drain')) {
+          assert.ok(args.includes('--timeout=15m'));
+          assert.doesNotMatch(call, /^--(?:force|disable-eviction)(?:=|$)/m);
+        }
+        if (args.includes('delete')) assert.ok(args.includes('--timeout=5m'));
         if (args.includes('patch')) {
           const patch = args.find((arg) => arg.startsWith('--patch='));
           assert.ok(patch);
@@ -244,6 +250,17 @@ for (const [state, servers] of [
     assert.deepEqual(steps, ['nodes', `wait node/${SURVIVOR}`, 'nodes']);
   });
 }
+
+void test('a NotReady server awaiting release does not block another retirement', async (context) => {
+  const { outcome, steps } = await retire(context, {
+    ready: 'True',
+    previous: PREVIOUS.map((node) => (node.number === 4 ? { ...node, released: false } : node)),
+    servers: `${SURVIVOR} True true true\ndev-east-control-plane-4 False true true`
+  });
+
+  assert.equal(outcome, 'removed');
+  assert.deepEqual(steps, [...READY_STEPS, 'tailscale']);
+});
 
 void test('a missing second server stops deletion even if the outgoing node is already gone', async (context) => {
   const { outcome, steps } = await retire(context, {

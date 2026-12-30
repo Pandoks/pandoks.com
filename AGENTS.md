@@ -43,9 +43,9 @@ inside it, use `#lib`.
    stopped proxy), give me its fix instead of starting the proxy or working around it with
    `PORTLESS=0`, `--force`, or `sudo`. If portless says the host is already registered, use
    `pnpm exec portless get web` only if that process runs from this checkout; otherwise tell me. Run
-   `pulumi up`, `refresh`, `destroy`, or `stack init` only when I ask. If AWS credentials are
-   missing or expired, ask me to run `pnpm sso` (on device-login hosts:
-   `./scripts/setup.sh --device [<device-name>]` to renew the cert, or
+   only requested `pulumi up`, `refresh`, `destroy`, `stack init` or `pnpm cluster scale dev`
+   commands. If AWS credentials are missing or expired, ask me to run `pnpm sso` (on device-login
+   hosts: `./scripts/setup.sh --device [<device-name>]` to renew the cert, or
    `pnpm sso --profile pandoks-production` for prod).
 3. **Editing my checkout from an experiment.** Use absolute paths in experiment copies;
    `mise exec -C <dir>` runs inside `<dir>`, so never point it at my checkout. Leave my staged and
@@ -70,13 +70,12 @@ inside it, use `#lib`.
   checks are the `*-pass` aggregates, and a PR must be up to date with `main` to merge.
 - GHCR keeps every `main` image and chart version, since chart defaults pin their digests. Only a
   deleted branch's versions and untagged orphans are deleted.
-- Merging to `main` runs `deploy-infra.yaml` with up to two `pulumi up` passes on `production` when
-  `VpsPendingRetirements` is non-empty for `Pulumi.yaml`, `Pulumi.production.yaml`,
-  `.github/actions/setup-mise/`, `mise.toml`, root workspace files, `infra/`, `packages/infra/`,
-  `scripts/cluster/pending-retirements.sh`, `apps/` (except `example`), and `packages/svelte/`, then
-  syncs the External Secrets key and refreshes Argo to Synced and Healthy for `k3s/`,
-  `apps/*/kube/`, or `scripts/cluster/`. Pages builds `apps/web` on `pathIncludes` in
-  `infra/website.ts`. Argo auto-syncs `k3s/overlays/prod` without pruning.
+- Merging to `main` runs `deploy-infra.yaml`. It runs `pulumi up` on `production` (twice when
+  `VpsPendingRetirements` is non-empty) and syncs the External Secrets key for `Pulumi.yaml`,
+  `Pulumi.production.yaml`, `.github/actions/setup-mise/`, `mise.toml`, root workspace files,
+  `infra/`, `packages/infra/`, `scripts/cluster/pending-retirements.sh`, `apps/` (not `example`),
+  and `packages/svelte/`, and refreshes Argo for `k3s/`, `apps/*/kube/`, or `scripts/cluster/`.
+  Pages builds `apps/web` (`pathIncludes`, `infra/website.ts`). Argo syncs prod without pruning.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.
   `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
   get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
@@ -111,12 +110,12 @@ checkout.
   `shfmt -d`, `hadolint`, `actionlint`, `pnpm --filter "...[origin/main]" --if-present check`. That
   filter and the shell and Docker format and lint commands see only tracked files, so check new
   files with the file-level tools and `pnpm --filter <package> --if-present check`.
-- Render without a cluster:
-  `kustomize build k3s/overlays/<local|dev|prod> --load-restrictor LoadRestrictionsNone`.
+- Render via `kustomize build k3s/overlays/<local|dev|prod> --load-restrictor LoadRestrictionsNone`.
 - Local cluster: `pnpm cluster k3d deps up`, `pnpm cluster k3d up` (hazard 4),
   `pnpm local:build && pnpm local:push`, hazard 4's deploy with and without `--bootstrap`, and
-  `pnpm local:destroy` to tear down. Scale dev nodes with `pnpm cluster scale dev` (production
-  scales through `main` only). See `scripts/cluster/README.md` and `k3s/README.md`.
+  `pnpm local:destroy` to tear down. See `scripts/cluster/README.md` and `k3s/README.md`.
+- `pnpm cluster scale dev` runs up to two `pulumi up --stack dev` passes (hazard 2). Any full update
+  can delete retired nodes. Production deploys through `main` only.
 
 ## Verifying
 
@@ -244,8 +243,8 @@ that can't happen, or for compatibility code for old data or deploy order during
   `pnpm cluster deploy prod` recovery paths are intended; new callers of them aren't, except local
   `--dry-run` previews, tests that stub Pulumi and `kubectl`, and Argo Applications in the `prod`
   overlay that render `main`. Safe path: `isProduction` in `infra/` and the `prod` overlay in
-  `k3s/`. A node loses `protect` and `retainOnDelete` only via automatic count reduction and
-  `VpsPendingRetirements` with no manual unprotect flag (`k3s/README.md`).
+  `k3s/`. Nodes lose `protect` and `retainOnDelete` only on planner slot retirement (lower `count`,
+  or a changed or removed row, pool, or cluster), with no manual unprotect flag (`k3s/README.md`).
 - A new pin (a version or digest added where none was, not a bump) that Renovate can't update, or a
   new third-party download or image with no version (`releases/latest`, `:latest`). Exceptions: a
   chart's own `version:` in `Chart.yaml` and an `appVersion` that sets no image tag or download,

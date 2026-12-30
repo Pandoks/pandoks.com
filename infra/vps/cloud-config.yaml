@@ -78,6 +78,8 @@ write_files:
 
         chain output {
           type filter hook output priority filter; policy accept;
+          # TODO: keep Tailscale UDP off its own Flannel tunnel until https://github.com/tailscale/tailscale/issues/1552
+          oifname "flannel-wg*" meta mark & 0xff0000 == 0x80000 meta l4proto udp counter drop
           ip daddr 169.254.169.254 meta skuid != 0 drop
           ip6 daddr { fe80::a9fe:a9fe, fd00:ec2::254 } meta skuid != 0 drop
         }

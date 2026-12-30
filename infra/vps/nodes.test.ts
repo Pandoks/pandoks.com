@@ -83,6 +83,7 @@ exit ${exitCode}
 type DeployOptions = {
   stdout?: string;
   exitCode?: number;
+  failing?: string;
   previous?: Map<string, Registration>;
   config?: Record<string, string>;
   vnis?: (typeof VRACK_INTERFACE)[];
@@ -93,6 +94,7 @@ type DeployOptions = {
 async function deploy<M = ovh.Ovh['machine']>(
   register: (inventory: Inventory<M>) => string[] | void,
   {
+    failing,
     config = {},
     vnis,
     images,
@@ -111,10 +113,13 @@ async function deploy<M = ovh.Ovh['machine']>(
   let firewallId = 0;
   await pulumi.runtime.setMocks(
     {
-      newResource: ({ name, type, inputs }) => ({
-        id: type === FIREWALL ? String(++firewallId) : `${name}-id`,
-        state: { ...(inputs as Record<string, unknown>), key: `${name}-key` }
-      }),
+      newResource: ({ name, type, inputs }) => {
+        if (name === failing) throw new Error(`Failed to update ${name}`);
+        return {
+          id: type === FIREWALL ? String(++firewallId) : `${name}-id`,
+          state: { ...(inputs as Record<string, unknown>), key: `${name}-key` }
+        };
+      },
       call: ({ token, inputs }) => {
         assert.notEqual(token, 'pulumi:pulumi:readStackResourceOutputs');
         invokes?.push({ token, inputs: inputs as Record<string, unknown> });
@@ -177,7 +182,7 @@ async function deploy<M = ovh.Ovh['machine']>(
     const name = urn.split('::').at(-1)!;
     const registration = registrations.get(name)!;
     if (registration.type !== RELEASE) continue;
-    registration.outputs = (state as { toJavaScript(): Record<string, unknown> }).toJavaScript();
+    registration.outputs = (state as { toJavaScript?(): Record<string, unknown> }).toJavaScript?.();
     releases.push(name.slice(0, -'-release'.length));
   }
   if (pending) assert.deepEqual(pending.toSorted(), releases.sort());
@@ -348,14 +353,14 @@ function deployFleet(
   );
 }
 
-void test('inventory uses only live resources from the encrypted stack export', async () => {
+void test('inventory uses only live resources from the stack export', async () => {
   const slot = {
     name: 'east-server-2',
     role: 'control-plane',
     network: cluster({ servers: 1 }).network,
     machine: { provider: 'ovh', kind: 'vm', flavor: 'd2-4' }
   };
-  const worker = { ...slot, name: 'east-worker-3', role: 'worker' };
+  const worker = { ...slot, name: 'east-worker-12', role: 'worker' };
   const machine = 'ovh:index/cloudInstance:CloudInstance';
   const stdout = checkpoint([
     {
@@ -363,8 +368,9 @@ void test('inventory uses only live resources from the encrypted stack export', 
       resourceHooks: { BeforeUpdate: ['vps-node-refuse-reassign'] },
       outputs: { input: worker, output: slot }
     },
-    { ...stackResource(STASH, 'east-3'), outputs: { output: worker } },
-    { ...stackResource(STASH, 'east-3'), delete: true },
+    { ...stackResource(STASH, 'east-12'), outputs: { output: worker } },
+    { ...stackResource(STASH, 'east-12'), delete: true },
+    stackResource(STASH, 'dns-zone-2'),
     { ...stackResource(STASH, 'ovh:ns.example.com'), outputs: { output: worker.name } },
     {
       ...stackResource(machine, slot.name),
@@ -372,17 +378,24 @@ void test('inventory uses only live resources from the encrypted stack export', 
     },
     { ...stackResource(machine, worker.name), delete: true },
     { ...stackResource(RELEASE, 'east-server-2-release'), outputs: { ready: true }, delete: true },
-    { ...stackResource(RELEASE, 'east-worker-3-release'), outputs: { ready: true } }
+    { ...stackResource(RELEASE, 'east-worker-12-release'), outputs: { ready: true } }
   ]);
   await deploy(
     ({ clusters, resources }) => {
       assert.deepEqual(clusters.get('east'), [
         { ...slot, number: 2, provisioned: true, released: false },
-        { ...worker, number: 3, provisioned: false, released: true }
+        { ...worker, number: 12, provisioned: false, released: true }
       ]);
       assert.deepEqual(
         resources,
-        new Set(['east-2', 'east-3', 'ovh:ns.example.com', slot.name, 'east-worker-3-release'])
+        new Set([
+          'east-2',
+          'east-12',
+          'dns-zone-2',
+          'ovh:ns.example.com',
+          slot.name,
+          'east-worker-12-release'
+        ])
       );
     },
     { stdout }
@@ -392,34 +405,35 @@ void test('inventory uses only live resources from the encrypted stack export', 
 void test('only a valid empty export counts as an empty stack', async () => {
   const read = (stdout: string, exitCode = 0) =>
     deploy(
-      ({ clusters }) => {
+      ({ clusters, resources }) => {
         assert.equal(clusters.size, 0);
+        assert.equal(resources.size, 0);
       },
       { stdout, exitCode }
     );
+  const worker = { name: 'east-worker-2', role: 'worker' };
+  await read('{"version":3,"deployment":null}');
   await read(checkpoint());
   await assert.rejects(read(checkpoint(), 1), { message: 'Failed to export Pulumi stack' });
   for (const stdout of [
     'private output',
-    '{}',
+    '{"deployment":null}',
+    '{"version":3}',
     checkpoint([{}]),
     checkpoint([
-      {
-        ...stackResource(RELEASE, 'east-worker-2-release'),
-        outputs: { ready: 'true' }
-      }
+      { ...stackResource(RELEASE, 'east-worker-2-release'), outputs: { ready: 'true' } }
     ]),
     '{"version":3,"deployment":{}}',
     checkpoint([
       {
         ...stackResource(STASH, 'east-2'),
-        outputs: {
-          output: {
-            name: 'east-worker-2',
-            role: 'worker',
-            network: cluster({ servers: 1 }).network
-          }
-        }
+        outputs: { output: { ...worker, network: DEFAULT_VRACK } }
+      }
+    ]),
+    checkpoint([
+      {
+        ...stackResource(STASH, 'east-2'),
+        outputs: { output: { ...worker, machine: SMALL, network: 'vrack' } }
       }
     ])
   ]) {
@@ -427,13 +441,13 @@ void test('only a valid empty export counts as an empty stack', async () => {
   }
 });
 
-void test('empty node lists register nothing and need no OVHcloud project', async () => {
+void test('zero counts register nothing and need no OVHcloud project', async () => {
   const registrations = await deployCluster({ servers: 0 }, { config: {} });
 
   assert.deepEqual([...registrations.keys()], []);
 });
 
-void test('OVH VMs require a region on the tailnet and inherit it on a vRack', async () => {
+void test('OVH VMs require a region on the tailnet and reject one on a vRack', async () => {
   await assert.rejects(
     deployCluster({ servers: 1, network: 'tailnet' }),
     /needs a region on the tailnet/
@@ -537,7 +551,12 @@ void test('retiring servers can leave independently while occupied OVH regions s
     ])
   });
   const desired = { fleet: ovhServers([{ machine: east, count: 1 }]) };
-  const retiring = await deployOvh(desired, { previous: before });
+  const { result: retiring, errors } = await captureRejections(() =>
+    deployOvh(desired, { previous: before, failing: 'fleet-server-2' })
+  );
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /Failed to update fleet-server-2/);
+
   const removals = ['fleet-server-2', 'fleet-server-4', 'fleet-server-5'];
   for (const name of removals) {
     const server = retiring.get(name)!;
@@ -557,7 +576,7 @@ void test('retiring servers can leave independently while occupied OVH regions s
     assert.equal(group.retainOnDelete, active);
   }
 
-  retiring.get('fleet-server-2-release')!.outputs = {};
+  assert.equal(retiring.get('fleet-server-2-release')!.outputs, undefined);
   const retry = await deployOvh(desired, { previous: retiring });
   assert.deepEqual(retry.get('fleet-server-2')!.beforeDelete, ['leave-cluster']);
   assert.ok(retry.get('fleet-server-3')!.protect);
@@ -583,11 +602,11 @@ void test('metal-only OVH clusters skip VM catalog lookups', async () => {
   );
 
   assert.deepEqual(
-    invokes.map(({ token, inputs }) => ({ token, serviceName: inputs.serviceName })),
+    invokes.map(({ token, inputs }) => `${token} ${String(inputs.serviceName)}`).sort(),
     [
-      { token: 'ovh:index/getServer:getServer', serviceName: 'ns1.example.com' },
-      { token: 'ovh:CloudProject/getVRack:getVRack', serviceName: 'p' },
-      { token: 'ovh:index/getServer:getServer', serviceName: 'ns2.example.com' }
+      'ovh:CloudProject/getVRack:getVRack p',
+      'ovh:index/getServer:getServer ns1.example.com',
+      'ovh:index/getServer:getServer ns2.example.com'
     ]
   );
   assert.ok(![...resources.values()].some(({ type }) => type === SECURITY_GROUP));
@@ -900,7 +919,6 @@ void test('a dedicated server cannot have two owners until the first is removed'
   const retiring = await deployOvh(empty, { previous: before });
 
   for (const [clusters, previous] of [
-    [{ east: cluster({ servers: 1, workers: [{ machine: METAL, count: 2 }] }) }, undefined],
     [{ east, west }, undefined],
     [{ ...empty, west }, before],
     [{ ...empty, west }, retiring]
@@ -910,7 +928,7 @@ void test('a dedicated server cannot have two owners until the first is removed'
         assert.throws(
           () =>
             createClusters({ ...CLUSTER_DEFAULTS, inventory, providers: OVH_PROVIDERS, clusters }),
-          /ns1\.example\.com/
+          /ovh:ns1\.example\.com is assigned to both/
         );
       },
       { previous }
@@ -974,6 +992,7 @@ void test('assignments record only what makes a node the same machine in the sam
   });
   assert.deepEqual(before.get('ovh:ns1.example.com')!.inputs, { input: 'east-worker-3' });
   assert.deepEqual(before.get('ovh:ns1.example.com')!.dependencies, ['east-3']);
+  assert.deepEqual(before.get('ovh:ns1.example.com')!.beforeUpdate, ['refuse-reassign']);
   for (const name of ['east-2', 'east-3', 'ovh:ns1.example.com']) {
     assert.deepEqual(after.get(name)!.inputs, before.get(name)!.inputs, name);
   }
@@ -1295,6 +1314,25 @@ void test('an existing lone server waits for a peer instead of bootstrapping aga
   }
 });
 
+void test('only a key left without its machine can be replaced on retry', async () => {
+  const previous = await deployCluster({ servers: 1 });
+  const name = 'cluster-control-plane-2';
+  const key = name + '-tailnet-key';
+  previous.delete(name);
+  const retry = await deployCluster({ servers: 1 }, { previous });
+  assert.equal(retry.get(key)!.inputs.recreateIfInvalid, 'always');
+  assert.equal(retry.get(key)!.protect, false);
+  assert.equal(retry.get(key)!.retainOnDelete, false);
+  assert.equal(retry.get(name)!.protect, true);
+  const settled = await deployCluster({ servers: 1 }, { previous: retry });
+  assert.equal(settled.get(key)!.inputs.recreateIfInvalid, undefined);
+  assert.equal(settled.get(key)!.protect, true);
+
+  const cleanup = await deployCluster({ servers: 0 }, { previous });
+  assert.equal(cleanup.get(key)!.inputs.recreateIfInvalid, undefined);
+  assert.ok(!cleanup.has(name));
+});
+
 void test('only root on the host can reach IPv4 and IPv6 instance metadata', async () => {
   const registrations = await deployOvh({ cluster: cluster({ servers: 1 }) });
   const config = cloudConfig(registrations.get('cluster-control-plane-2')!);
@@ -1340,6 +1378,17 @@ void test('a failed K3s download stops cloud-init on every role', async () => {
       )
     )
   );
+});
+
+void test('a reserved worker with a lower number waits for the bootstrap server', async () => {
+  const config = cluster({ servers: 1, workers: [{ machine: SMALL, count: 1 }] });
+  const worker = { name: 'east-worker-2', role: 'worker', machine: SMALL, network: config.network };
+  const stdout = checkpoint([{ ...stackResource(STASH, 'east-2'), outputs: { output: worker } }]);
+  const resources = await deployOvh({ east: config }, { stdout });
+
+  for (const name of ['east-worker-2', 'east-worker-2-tailnet-key']) {
+    assert.ok(resources.get(name)!.dependencies.includes('east-control-plane-3'), name);
+  }
 });
 
 void test('only the initializing node starts a cluster; the rest join the first server to answer', async () => {
@@ -1638,6 +1687,8 @@ void test('Droplets depend on one tagged Tailscale firewall per cluster across r
     }
   });
   const before = await deployFleet(clusters(1));
+  assert.deepEqual(before.get('other-digitalocean-tag')!.dependencies, ['other-2']);
+  assert.ok(before.get('other-server-3')!.dependencies.includes('other-server-2'));
   const resources = await deployFleet(clusters(0), before);
   assert.equal(resources.get('other-server-2')!.protect, false);
   assert.equal(resources.get('other-server-3')!.protect, true);
@@ -1712,12 +1763,14 @@ void test('VMs and bare metal join one tailnet cluster across providers', async 
     firewallIds: [1]
   });
   assert.deepEqual(first.replaceOnChanges, ['serverType']);
+  assert.deepEqual(initial.get('fleet-firewall')!.dependencies, ['fleet-2']);
   assert.deepEqual(first.dependencies, ['fleet-2', 'fleet-firewall', 'fleet-server-2-tailnet-key']);
   const vm = grown.get('fleet-server-11')!;
   assert.equal(vm.inputs.region, 'US-WEST-OR-1');
   assert.deepEqual(vm.inputs.networks, [{ autoAssignPublicIp: true }]);
   const group = grown.get('fleet-us-west-or-1-security-group')!;
   assert.equal(group.type, SECURITY_GROUP);
+  assert.deepEqual(group.dependencies, ['fleet-11']);
   assert.deepEqual(vm.inputs.securityGroupIds, ['fleet-us-west-or-1-security-group-id']);
   assert.deepEqual(group.inputs.rules, [
     {
@@ -1791,6 +1844,12 @@ void test('VMs and bare metal join one tailnet cluster across providers', async 
       const chain = firewall.split(/\n\s*chain /).find((block) => block.includes(`hook ${hook} `));
       assert.ok(chain?.includes('iifname "flannel*" accept'), hook);
     }
+    const output = firewall.split(/\n\s*chain /).find((block) => block.includes('hook output '));
+    assert.ok(
+      output?.includes(
+        'oifname "flannel-wg*" meta mark & 0xff0000 == 0x80000 meta l4proto udp counter drop'
+      )
+    );
     const dropIn = files.find(
       ({ path }) => path === `/etc/systemd/system/${service}.service.d/tailscale.conf`
     );
@@ -1943,14 +2002,11 @@ void test('removing partially created nodes releases only the resources that exi
   });
   for (const name of [
     'east-server-2',
-    'east-server-2-tailnet-key',
     'east-server-3',
     'east-server-3-tailnet-key',
     'east-server-3-vrack',
     'ovh:ns2.example.com',
-    'fleet-digitalocean-firewall',
     'fleet-worker-3',
-    'fleet-worker-3-tailnet-key',
     'fleet-worker-4',
     'fleet-worker-4-tailnet-key',
     'fleet-worker-5',
@@ -1962,7 +2018,7 @@ void test('removing partially created nodes releases only the resources that exi
 
   const desired = { fleet: { network: 'tailnet' as const, pools: { server } } };
   const retiring = await deployFleet(desired, previous);
-  assert.deepEqual(addedNames(previous, retiring), [
+  const releases = [
     'east-server-2-release',
     'east-server-3-release',
     'fleet-worker-3-release',
@@ -1970,7 +2026,9 @@ void test('removing partially created nodes releases only the resources that exi
     'fleet-worker-5-release',
     'fleet-worker-6-release',
     'fleet-worker-7-release'
-  ]);
+  ];
+  assert.deepEqual(addedNames(previous, retiring), releases);
+  assert.equal(retiring.get('east-server-2-tailnet-key')!.inputs.expiry, 5400);
   assertUntouched(previous, retiring);
   for (const [name, resource] of retiring) {
     assert.deepEqual(resource.beforeDelete, [], name);
@@ -1986,6 +2044,21 @@ void test('removing partially created nodes releases only the resources that exi
     'fleet-server-2',
     'fleet-server-2-tailnet-key'
   ]);
+
+  for (const [key, dependency] of [
+    ['east-server-2-tailnet-key', 'east-server-2-vrack'],
+    ['fleet-worker-6-tailnet-key', 'fleet-firewall'],
+    ['fleet-worker-7-tailnet-key', 'fleet-us-west-or-1-security-group'],
+    ['fleet-worker-3-tailnet-key', 'fleet-digitalocean-firewall']
+  ] as const) {
+    assert.ok(retiring.get(key)!.dependencies.includes(dependency), key);
+    assert.ok(previous.delete(key), key);
+    assert.ok(previous.delete(dependency), dependency);
+  }
+  assert.deepEqual(addedNames(previous, await deployFleet(desired, previous)), releases);
+
+  assert.ok(previous.delete('fleet-digitalocean-tag'));
+  assert.deepEqual(addedNames(previous, await deployFleet(desired, previous)), releases);
 });
 
 void test('replacing Latitude with EC2 leaves other nodes and a neighboring vRack alone', async () => {
