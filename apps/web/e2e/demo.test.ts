@@ -55,7 +55,7 @@ test('a post keeps its inlined fonts until its whole font family has loaded', as
     await route.continue();
   });
 
-  await page.goto('/blog/the-human-experience', { waitUntil: 'commit' });
+  await page.goto('/blog/the-human-experience', { waitUntil: 'domcontentloaded' });
   const inlinedGaramond = page.locator('style[data-critical-font^="garamond"]');
   await expect(page.locator('style[data-critical-font="inter"]')).toHaveCount(0);
   await page.evaluate(() => document.fonts.load('1em "EB Garamond"'));
