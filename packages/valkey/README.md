@@ -159,10 +159,8 @@ configure the users that can access the cluster.
 
 [valkey.conf](./chart/files/valkey.conf) is used to configure the valkey cluster.
 
-When a master dies and no replica takes over, only its keys fail. The other masters keep serving
-theirs, so apps can see some keys work while others error. `cluster_state` stays `ok` meanwhile, so
-watch `cluster_slots_ok` instead, which is 16384 when every key is served. This needs at least 3
-masters: with 2, losing one loses the majority and the whole cluster stops.
+`cluster_state` stays `ok` when a master without a replica dies and only its keys fail.
+`cluster_slots_ok` is 16384 only when every key is served.
 
 For more information about the configuration options, visit
 [valkey.io/topics/configuration](https://valkey.io/topics/valkey.conf/).
