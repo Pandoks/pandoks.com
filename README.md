@@ -397,6 +397,9 @@ openssl req -new -newkey rsa:2048 -nodes -config infra/vps/vps.openssl.conf \
   -keyout /tmp/origin.key -out infra/vps/vps.origin.dev.csr
 ```
 
+A new production CSR replaces `HetznerOriginCloudflareCaCertificate`, so on an existing stack first
+merge a PR that sets `{ protect: false, retainOnDelete: false }` on it.
+
 #### 5. Deploy `production` via PR to `main`
 
 > [!WARNING]
