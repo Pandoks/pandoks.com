@@ -25,6 +25,12 @@ spec:
       ingressClassResource:
         enabled: true
       kind: DaemonSet
+      readinessProbe:
+        initialDelaySeconds: 0
+        periodSeconds: 1
+        failureThreshold: 30
+      # NOTE: a new pod is ready within seconds; keeps a rollout from moving on before a broken one crashes
+      minReadySeconds: 10
       # NOTE: nodes have no external IP; keeps Ingress status set so Argo sees it Healthy
       extraArgs:
         report-node-internal-ip-address: "true"
