@@ -251,7 +251,10 @@ func TestToolsRunOnlyOnTheOwnersDevices(t *testing.T) {
 			"name": name, "profile": "coding", "publicKeys": []string{key}, "tools": tools, "deviceByTool": deviceByTool,
 		})
 	}
+	clusterTools := srv.tools
+	srv.tools = nil
 	status, view := create("app", []string{"blender", "blender-gpu"}, map[string]string{"blender-gpu": aliceGPU, "blender": aliceCPU})
+	srv.tools = clusterTools
 	want := map[string]any{"blender": aliceCPU, "blender-gpu": aliceGPU}
 	if status != http.StatusCreated || !reflect.DeepEqual(view["deviceByTool"], want) || !reflect.DeepEqual(view["tools"], []any{"blender", "blender-gpu"}) {
 		t.Fatalf("create = %d %v", status, view)

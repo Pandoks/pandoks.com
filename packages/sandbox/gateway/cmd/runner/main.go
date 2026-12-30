@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -73,7 +74,7 @@ func runCommand(ctx context.Context, args []string) error {
 
 	log.Printf("%s is ready for %q from %s; press Ctrl-C to stop", cfg.ID, cfg.tools(), cfg.Server)
 	err = newRunner(cfg, docker).poll(ctx)
-	if isRefused(err) {
+	if status, ok := errors.AsType[statusError](err); ok && status.code == http.StatusForbidden {
 		return fmt.Errorf("the server refused this device: %w\nIf you revoked it, delete %s and pair again", err, *path)
 	}
 	return err

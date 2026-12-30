@@ -126,13 +126,14 @@ func (srv *server) availableTools() []string {
 
 func (srv *server) parseTools(names []string, deviceByTool map[string]string) (string, error) {
 	available := srv.availableTools()
-	if _, private := deviceByTool[gpuTool]; private && !srv.gpu {
-		available = append(available, gpuTool)
-	}
 	for _, name := range names {
-		if !slices.Contains(available, name) {
+		if slices.Contains(available, name) {
+			continue
+		}
+		if _, pinned := deviceByTool[name]; !pinned {
 			return "", httpError{http.StatusBadRequest, fmt.Sprintf("tool %q is not available; choose from %v", name, available)}
 		}
+		available = append(available, name)
 	}
 	granted := slices.DeleteFunc(available, func(tool string) bool { return !slices.Contains(names, tool) })
 	return strings.Join(granted, ","), nil

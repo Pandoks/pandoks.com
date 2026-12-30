@@ -824,12 +824,13 @@ func TestDeviceLeasesAndDeadlinesFreeBusySlots(t *testing.T) {
 
 	var queuedUntil time.Time
 	h.age(func() {
-		queuedUntil = h.gw.deviceRuns[late].expiresAt.Add(-40 * time.Minute)
+		deadline := h.gw.deviceRuns[late].expiresAt
+		if left := time.Until(deadline); left <= 44*time.Minute || left > 45*time.Minute {
+			t.Errorf("a newly queued run has %v left, want 45m", left)
+		}
+		queuedUntil = deadline.Add(-40 * time.Minute)
 		h.gw.deviceRuns[late].expiresAt = queuedUntil
 	})
-	if left := time.Until(queuedUntil); left <= 4*time.Minute || left > 5*time.Minute {
-		t.Fatalf("a run queued for 40 minutes has %v left, want 5m of its 45m", left)
-	}
 	h.mustClaim(t, dev, late, "blender")
 	h.age(func() {
 		if got := h.gw.deviceRuns[late].expiresAt; !got.Equal(queuedUntil) {
@@ -894,18 +895,24 @@ func TestRunExpiringDuringASlowInputLookupIsNotServed(t *testing.T) {
 func TestDeviceRunsAreBoundedAndClaimedOnce(t *testing.T) {
 	h := newRunTestHarness(t, "blender")
 	dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
-	for i := range maxRunsPerDevice + 1 {
+	other := h.pairOnline(t, aliceLogin, "laptop", "blender")
+	for i := range maxRunsPerOwner + 1 {
 		name := fmt.Sprintf("ws%d", i)
 		h.addOwnedWorkspace(name, aliceLogin, "blender")
-		h.assign(name, "blender", dev.id)
-		want := http.StatusAccepted
-		if i == maxRunsPerDevice {
-			want = http.StatusTooManyRequests
+		target, want := dev.id, http.StatusAccepted
+		if i == maxRunsPerOwner {
+			target, want = other.id, http.StatusTooManyRequests
 		}
+		h.assign(name, "blender", target)
 		if code, _ := h.submit(t, name, "blender", "x"); code != want {
 			t.Fatalf("submission %d code=%d want %d", i, code, want)
 		}
 	}
+
+	bob := h.pairOnline(t, bobLogin, "bob-box", "blender")
+	h.addOwnedWorkspace("ws-bob", bobLogin, "blender")
+	h.assign("ws-bob", "blender", bob.id)
+	h.mustSubmit(t, "ws-bob", "blender", "x")
 
 	codes := make(chan int, 8)
 	for range cap(codes) {

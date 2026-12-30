@@ -82,7 +82,6 @@ func fakeDocker(logPath string, args []string) int {
 	return 0
 }
 
-// installFakeDocker returns the endpoint that the runner should pin.
 func installFakeDocker(t *testing.T, mode string) (host string, readCalls func() []string) {
 	t.Helper()
 	binary, err := os.Executable()

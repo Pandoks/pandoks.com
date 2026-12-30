@@ -309,7 +309,7 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   including at the next heartbeat. A failed heartbeat stops the local job immediately. If the runner
   disappears, the gateway fails the run when its 30-second lease expires. Each container is limited
   to 2 CPUs and 4 GiB. Runs have a 45-minute deadline. The gateway allows four active or retained
-  runs per device and eight across all devices.
+  runs per owner and eight across all owners.
 - **Tool runs**: temporary jobs (`:8080`) and managed workspaces (`:8082`) can call `GET /v1/tools`,
   `POST /v1/runs/{tool}`, `GET /v1/runs/{name}`, `GET /v1/runs/{name}/output` (only after
   `Succeeded` with `exitCode` 0), and `DELETE /v1/runs/{name}`. Managed workspaces use a projected

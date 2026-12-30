@@ -26,7 +26,7 @@ const (
 	devicesFile             = "devices.json"
 	maxRegisterBytes        = 4 << 10
 	maxDevicesPerOwner      = 16
-	maxRunsPerDevice        = 4
+	maxRunsPerOwner         = 4
 	maxDeviceRuns           = 8
 	deviceLease             = 30 * time.Second
 	deviceRunDeadline       = 45 * time.Minute
@@ -401,7 +401,6 @@ func (gw *runGateway) claimDeviceRun(run *deviceRun) bool {
 	return true
 }
 
-// updateActiveRun applies update only if the run survived whatever the caller did since authenticating.
 func (gw *runGateway) updateActiveRun(run *deviceRun, update func()) error {
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
@@ -478,11 +477,11 @@ func (gw *runGateway) reserveDeviceRun(name, tool, deviceID string, parent owner
 	}
 	assigned := 0
 	for _, run := range gw.deviceRuns {
-		if run.deviceID == deviceID {
+		if gw.devices[run.deviceID].Owner == dev.Owner {
 			assigned++
 		}
 	}
-	if assigned >= maxRunsPerDevice || len(gw.deviceRuns) >= maxDeviceRuns {
+	if assigned >= maxRunsPerOwner || len(gw.deviceRuns) >= maxDeviceRuns {
 		return nil, httpError{http.StatusTooManyRequests, "too many active or retained device runs"}
 	}
 
@@ -510,7 +509,6 @@ func (gw *runGateway) queueDeviceRun(run *deviceRun) error {
 	return nil
 }
 
-// holdDeviceResult keeps a finished run past its retention while its output is being read.
 func (gw *runGateway) holdDeviceResult(run *deviceRun) (release func(), err error) {
 	gw.mu.Lock()
 	defer gw.mu.Unlock()

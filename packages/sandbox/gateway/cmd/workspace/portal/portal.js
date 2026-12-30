@@ -221,7 +221,9 @@ let devices;
 /** @type {Device | undefined} */
 let deviceTarget;
 /** @type {ReturnType<typeof setTimeout> | undefined} */
-let refreshTimer;
+let workspaceTimer;
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let deviceTimer;
 let revision = 0;
 
 /** @type {Set<string>} */
@@ -584,12 +586,16 @@ async function refreshDevices(current) {
     setText(devicesPage.status, `Can't load devices: ${getErrorMessage(error)}`);
   }
   render();
+  if (!document.hidden) {
+    deviceTimer = setTimeout(
+      () => void refreshDevices(current),
+      location.hash === '#devices' ? TRANSITION_REFRESH_MS : IDLE_REFRESH_MS
+    );
+  }
 }
 
-async function refresh() {
-  clearTimeout(refreshTimer);
-  const current = ++revision;
-  const devicesRefresh = refreshDevices(current);
+/** @param {number} current */
+async function refreshWorkspaces(current) {
   let hasFailed = false;
   try {
     const result = await request('GET', WORKSPACES_PATH);
@@ -605,18 +611,21 @@ async function refresh() {
   }
   page.refreshError.hidden = !hasFailed;
   render();
-  await devicesRefresh;
-  if (current !== revision) return;
 
   const isChanging = workspaces?.some(({ state }) => state !== 'running' && state !== 'suspended');
   if (!document.hidden) {
-    refreshTimer = setTimeout(
-      () => void refresh(),
-      hasFailed || isChanging || location.hash === '#devices'
-        ? TRANSITION_REFRESH_MS
-        : IDLE_REFRESH_MS
+    workspaceTimer = setTimeout(
+      () => void refreshWorkspaces(current),
+      hasFailed || isChanging ? TRANSITION_REFRESH_MS : IDLE_REFRESH_MS
     );
   }
+}
+
+async function refresh() {
+  clearTimeout(workspaceTimer);
+  clearTimeout(deviceTimer);
+  const current = ++revision;
+  await Promise.all([refreshWorkspaces(current), refreshDevices(current)]);
 }
 
 /**
