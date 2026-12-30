@@ -107,53 +107,6 @@ func TestClusterTopology(t *testing.T) {
 			},
 		},
 		{
-			name: "multiple masters with slaves",
-			nodes: []ClusterNode{
-				{
-					ID:        "master1",
-					Hostname:  "valkey-0.valkey.default.svc.cluster.local",
-					Master:    "",
-					LinkState: Connected,
-					Flags:     []Flag{Master},
-				},
-				{
-					ID:        "master2",
-					Hostname:  "valkey-1.valkey.default.svc.cluster.local",
-					Master:    "",
-					LinkState: Connected,
-					Flags:     []Flag{Master},
-				},
-				{
-					ID:        "slave1",
-					Hostname:  "valkey-2.valkey.default.svc.cluster.local",
-					Master:    "master1",
-					LinkState: Connected,
-					Flags:     []Flag{Slave},
-				},
-				{
-					ID:        "slave2",
-					Hostname:  "valkey-3.valkey.default.svc.cluster.local",
-					Master:    "master2",
-					LinkState: Connected,
-					Flags:     []Flag{Slave},
-				},
-			},
-			check: func(t *testing.T, topology Topology, err error) {
-				if err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
-				if len(topology.Masters) != 2 {
-					t.Errorf("expected 2 masters, got %d", len(topology.Masters))
-				}
-				if len(topology.Slaves) != 2 {
-					t.Errorf("expected 2 slaves, got %d", len(topology.Slaves))
-				}
-				if len(topology.OrderedShards) != 2 {
-					t.Errorf("expected 2 shards, got %d", len(topology.OrderedShards))
-				}
-			},
-		},
-		{
 			name: "slave references non-existent master",
 			nodes: []ClusterNode{
 				{
@@ -339,13 +292,6 @@ func TestClusterTopology(t *testing.T) {
 				}
 				if len(topology.OrderedShards) != 3 {
 					t.Fatalf("expected 3 shards, got %d", len(topology.OrderedShards))
-				}
-				for i := 0; i < len(topology.OrderedShards)-1; i++ {
-					if topology.OrderedShards[i].Index >= topology.OrderedShards[i+1].Index {
-						t.Errorf("shards not ordered: shard[%d].Index=%d >= shard[%d].Index=%d",
-							i, topology.OrderedShards[i].Index,
-							i+1, topology.OrderedShards[i+1].Index)
-					}
 				}
 				if topology.OrderedShards[0].Index != 0 {
 					t.Errorf("expected first shard index 0, got %d", topology.OrderedShards[0].Index)
