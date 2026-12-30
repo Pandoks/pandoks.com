@@ -151,6 +151,15 @@ spec:
           port: 3129
         - protocol: TCP
           port: 8082
+    # NOTE: port 8083 trusts the identity header that workspace-access sets.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: workspace-access
+              app.kubernetes.io/part-of: sandbox
+      ports:
+        - protocol: TCP
+          port: 8083
   egress:
     - to:
         - namespaceSelector:

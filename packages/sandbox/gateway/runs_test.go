@@ -37,6 +37,7 @@ type runTestHarness struct {
 	gw                *runGateway
 	agentSrv, workSrv *httptest.Server
 	workspaceSrv      *httptest.Server
+	deviceSrv         *httptest.Server
 }
 
 func newRunTestHarness(t *testing.T, tools ...string) *runTestHarness {
@@ -64,6 +65,7 @@ func (h *runTestHarness) start(t *testing.T, tools ...string) {
 		h.agentSrv.Close()
 		h.workSrv.Close()
 		h.workspaceSrv.Close()
+		h.deviceSrv.Close()
 		_ = h.gw.root.Close()
 	}
 	kube, err := newKubeClient(h.secrets)
@@ -85,10 +87,12 @@ func (h *runTestHarness) start(t *testing.T, tools ...string) {
 	h.agentSrv = httptest.NewServer(mux)
 	h.workSrv = httptest.NewServer(gw.workerHandler())
 	h.workspaceSrv = httptest.NewServer(gw.workspaceHandler())
+	h.deviceSrv = httptest.NewServer(gw.deviceHandler())
 	t.Cleanup(func() {
 		h.agentSrv.Close()
 		h.workSrv.Close()
 		h.workspaceSrv.Close()
+		h.deviceSrv.Close()
 		_ = gw.root.Close()
 	})
 }

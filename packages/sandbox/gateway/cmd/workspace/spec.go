@@ -22,14 +22,15 @@ const (
 	templatesPath    = "/apis/extensions.agents.x-k8s.io/v1beta1/namespaces/" + sandboxNamespace + "/sandboxtemplates"
 	limitRangePath   = "/api/v1/namespaces/" + sandboxNamespace + "/limitranges/sandbox-limits"
 
-	labelManagedBy  = "app.kubernetes.io/managed-by"
-	labelProfile    = "app.kubernetes.io/component"
-	managerName     = "workspace-access"
-	annotationOwner = "sandbox.pandoks.com/workspace-owner"
-	annotationName  = "sandbox.pandoks.com/workspace-name"
-	annotationKeys  = "sandbox.pandoks.com/workspace-public-keys"
-	annotationHost  = "sandbox.pandoks.com/workspace-host-key"
-	annotationTools = "sandbox.pandoks.com/tools"
+	labelManagedBy    = "app.kubernetes.io/managed-by"
+	labelProfile      = "app.kubernetes.io/component"
+	managerName       = "workspace-access"
+	annotationOwner   = "sandbox.pandoks.com/workspace-owner"
+	annotationName    = "sandbox.pandoks.com/workspace-name"
+	annotationKeys    = "sandbox.pandoks.com/workspace-public-keys"
+	annotationHost    = "sandbox.pandoks.com/workspace-host-key"
+	annotationTools   = "sandbox.pandoks.com/tools"
+	annotationDevices = "sandbox.pandoks.com/device-by-tool"
 
 	mainContainer = "sandbox"
 	ardiaProfile  = "ardia"
@@ -64,6 +65,7 @@ type objectMeta struct {
 	Name              string            `json:"name,omitzero"`
 	Namespace         string            `json:"namespace,omitzero"`
 	UID               string            `json:"uid,omitzero"`
+	ResourceVersion   string            `json:"resourceVersion,omitzero"`
 	Generation        int64             `json:"generation,omitzero"`
 	CreationTimestamp time.Time         `json:"creationTimestamp,omitzero"`
 	DeletionTimestamp time.Time         `json:"deletionTimestamp,omitzero"`

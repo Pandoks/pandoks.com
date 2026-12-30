@@ -41,6 +41,11 @@
         <rect x="3.5" y="5" width="17" height="14" rx="2" />
         <path d="M3.5 9.5h17M7 7.25h.01M10 7.25h.01" />
       </symbol>
+      <symbol id="icon-devices" viewBox="0 0 24 24">
+        <rect x="5" y="5" width="14" height="10" rx="1.5" />
+        <path d="M3 19h18" />
+      </symbol>
+      <symbol id="icon-offline" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" /></symbol>
     </svg>
 
     <p id="refresh-error" class="banner" role="status" hidden></p>
@@ -50,6 +55,10 @@
       <a class="button new-link" href="#new">
         <svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg>
         New workspace
+      </a>
+      <a id="devices-link" class="nav-item" href="#devices">
+        <svg class="icon" aria-hidden="true"><use href="#icon-devices" /></svg>
+        <span class="item-name">My devices</span>
       </a>
       <p id="list-status" class="muted">Loading workspaces</p>
       <ul id="workspace-list"></ul>
@@ -121,7 +130,7 @@
                   <pre id="ssh-command" tabindex="0" aria-label="SSH command"></pre>
                 </li>
               </ol>
-              <details class="desktop">
+              <details class="disclosure">
                 <summary>Shared desktop (optional)</summary>
                 <p>
                   See and control graphical apps in this workspace. You and your agents share one
@@ -326,6 +335,11 @@
               at a time, which takes one file and returns one, up to 256 MiB each. Files left on a
               worker expire. You can change tools after launch.
             </p>
+            <p class="hint">
+              Tools run on the shared cluster unless you choose one of your own computers. Pair one
+              in
+              <a href="#devices">My devices</a>.
+            </p>
             <div id="launch-tools" class="choices"></div>
           </fieldset>
 
@@ -445,6 +459,167 @@
           <button id="launch-submit" class="button primary">Launch workspace</button>
         </div>
       </form>
+
+      <article id="devices" hidden>
+        <h1 id="devices-heading" tabindex="-1">My devices</h1>
+        <p>
+          Run Blender and video jobs on your own computer. Only you can see and choose these
+          devices. Your agents and project files stay in the workspace. Each job sends one input
+          file and returns one output file.
+        </p>
+        <p id="devices-status" role="status">Loading devices</p>
+        <ul id="device-list" class="devices" aria-label="Paired devices"></ul>
+
+        <details id="setup" class="disclosure">
+          <summary>Add a device</summary>
+          <div class="resources">
+            <div class="field">
+              <label for="setup-os">Operating system</label>
+              <select id="setup-os" autocomplete="off">
+                <option value="linux">Linux</option>
+                <option value="darwin">macOS</option>
+                <option value="windows">Windows</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="setup-arch">Processor</label>
+              <select id="setup-arch" autocomplete="off">
+                <option value="amd64">Intel or AMD</option>
+                <option value="arm64">Apple or Arm</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="setup-name">Device name</label>
+              <input
+                id="setup-name"
+                value="my-device"
+                required
+                maxlength="32"
+                pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                aria-describedby="setup-name-hint"
+              />
+              <p id="setup-name-hint" class="hint">Lowercase letters, digits and hyphens.</p>
+            </div>
+          </div>
+          <fieldset>
+            <legend>Tools on this device</legend>
+            <div class="choices">
+              <label class="choice">
+                <input id="setup-video" type="checkbox" autocomplete="off" checked />
+                <span class="choice-name">Video frame</span>
+                <span class="choice-text muted">Uses the workspace-video image.</span>
+              </label>
+              <label class="choice">
+                <input id="setup-blender" type="checkbox" autocomplete="off" checked />
+                <span class="choice-name">Blender</span>
+                <span class="choice-text muted">
+                  Renders packed .blend files on the CPU. Uses the sandbox-blender image.
+                </span>
+              </label>
+              <label id="setup-gpu-choice" class="choice">
+                <input id="setup-gpu" type="checkbox" autocomplete="off" />
+                <span class="choice-name">Blender GPU</span>
+                <span class="choice-text muted">
+                  Also needs Blender and an NVIDIA GPU that Docker containers can use.
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <p id="setup-problem" class="error" role="status"></p>
+
+          <ol id="setup-steps" class="steps">
+            <li>
+              <div class="step-title">
+                <p>
+                  Use an untagged device signed in to Tailscale as <strong id="setup-user"></strong>
+                </p>
+              </div>
+              <p class="hint">
+                A laptop, desktop or bare metal server works. Start Docker on it with Linux
+                containers.
+              </p>
+            </li>
+            <li>
+              <div class="step-title">
+                <p>Check that Docker has the tool images</p>
+                <button type="button" class="button quiet" data-copy="setup-images">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre id="setup-images" tabindex="0" aria-label="Image check command"></pre>
+              <p class="hint">
+                Each command should print an ID that starts with <code>sha256:</code>. If yours have
+                other names, change them here and in the pair command.
+              </p>
+              <details class="disclosure">
+                <summary>Build a missing image</summary>
+                <div class="tool-title">
+                  <p>
+                    In <span data-setup-shell></span>, run this from the root of a
+                    <code>pandoks.com</code> checkout you trust
+                  </p>
+                  <button type="button" class="button quiet" data-copy="setup-build">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <pre id="setup-build" tabindex="0" aria-label="Image build command"></pre>
+                <p id="setup-build-windows" class="hint">
+                  Clone with <code>git clone -c core.autocrlf=false</code> so the scripts in the
+                  images keep Linux line endings.
+                </p>
+              </details>
+            </li>
+            <li>
+              <div class="step-title">
+                <p>Download the runner to your Downloads folder</p>
+              </div>
+              <a id="setup-download" class="button" download></a>
+              <p id="setup-unsigned" class="hint"></p>
+            </li>
+            <li>
+              <div class="step-title">
+                <p>Pair it once in <span data-setup-shell></span></p>
+                <button type="button" class="button quiet" data-copy="setup-pair">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre id="setup-pair" tabindex="0" aria-label="Pair command"></pre>
+              <p class="hint">
+                The runner creates its own key and keeps it on the device. You never need to copy or
+                paste it. The device then appears in the list above.
+              </p>
+            </li>
+            <li>
+              <div class="step-title">
+                <p>Start the runner</p>
+                <button type="button" class="button quiet" data-copy="setup-run">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre id="setup-run" tabindex="0" aria-label="Run command"></pre>
+              <p class="hint">
+                Keep this terminal open. The device goes offline when the runner stops. After a
+                restart, run this command again. You don't need to pair again.
+              </p>
+            </li>
+            <li>
+              <div class="step-title">
+                <p>
+                  Choose the device for each tool in <strong>New workspace</strong> or
+                  <strong>Edit tools</strong>
+                </p>
+              </div>
+            </li>
+          </ol>
+        </details>
+      </article>
     </main>
 
     <dialog id="suspend-dialog" aria-labelledby="suspend-heading">
@@ -473,8 +648,8 @@
         <h2 id="edit-tools-heading">Edit tools for <span data-target-name></span></h2>
         <p>
           Every agent in this workspace can use the tools you turn on. Changes need no restart.
-          Turning a tool off blocks new requests right away. A check that runs every minute cancels
-          its worker if the tool is still off.
+          Turning a tool off or changing where it runs can cancel its current runs and lose results
+          you haven't fetched. Save those results first.
         </p>
         <div id="tool-choices" class="choices" role="group" aria-label="Tools"></div>
         <p class="hint">
@@ -486,6 +661,30 @@
             Cancel
           </button>
           <button class="button primary">Save tools</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="device-dialog" aria-labelledby="device-dialog-heading">
+      <form novalidate>
+        <h2 id="device-dialog-heading">Remove <span id="device-target"></span>?</h2>
+        <p>
+          The device loses access and any job running on it fails. To pair it again, first delete
+          the pairing file on the device. The runner prints its location.
+        </p>
+        <div id="device-uses">
+          <p>
+            These tools stop working until you choose where they run in <strong>Edit tools</strong>.
+            They won't move to the shared cluster on their own.
+          </p>
+          <ul></ul>
+        </div>
+        <p class="error" role="alert"></p>
+        <div class="actions">
+          <button type="button" class="button" command="close" commandfor="device-dialog">
+            Cancel
+          </button>
+          <button class="button danger-solid">Remove device</button>
         </div>
       </form>
     </dialog>
@@ -581,11 +780,30 @@
     </template>
 
     <template id="tool-choice">
-      <label class="choice">
-        <input type="checkbox" />
-        <span class="choice-name"></span>
-        <span class="choice-text muted"></span>
-      </label>
+      <div class="tool-choice">
+        <label class="choice">
+          <input type="checkbox" />
+          <span class="choice-name"></span>
+          <span class="choice-text muted"></span>
+        </label>
+        <div class="field">
+          <label></label>
+          <select autocomplete="off"></select>
+          <p class="hint"></p>
+        </div>
+      </div>
+    </template>
+
+    <template id="device-item">
+      <li>
+        <svg class="icon" aria-hidden="true"><use /></svg>
+        <div>
+          <strong></strong>
+          <p class="hint"></p>
+          <code class="muted"></code>
+        </div>
+        <button type="button" class="button danger">Remove</button>
+      </li>
     </template>
 
     <template id="tool-item">
@@ -597,6 +815,7 @@
             <span>Copy</span>
           </button>
         </div>
+        <p class="tool-destination"></p>
         <p class="hint"></p>
         <pre tabindex="0"></pre>
       </li>

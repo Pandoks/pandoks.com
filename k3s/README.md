@@ -89,7 +89,7 @@ For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. 
 `main`. Maintenance checks and dev deployments pull images anonymously.
 
 `sandbox-gateway` runs as a single `Recreate` replica with a `4Gi` `ReadWriteOnce` `local-path` PVC
-(`sandbox-gateway-data`) for short-lived tool-run I/O with no backups.
+(`sandbox-gateway-data`) for tool-run I/O and paired device records, with no backups.
 
 `sandbox-blender-gpu` requests `nvidia.com/gpu=1` under the `gvisor` `RuntimeClass` (`role=sandbox`)
 on `kubernetes.io/arch=amd64` nodes, tolerating `nvidia.com/gpu:NoSchedule`, with no CPU fallback
@@ -115,10 +115,12 @@ mise exec -- pulumi up --stack dev
 
 ### Workspace access
 
-**Before inviting untrusted users, narrow the wildcard grant in
-[`infra/tailscale.ts`](../infra/tailscale.ts) separately.** It allows every tailnet device to reach
-every other device on all ports. Adding
-[scoped grants](https://tailscale.com/docs/reference/syntax/grants) doesn't revoke that access.
+**Use a trusted tailnet only.** Before inviting untrusted users, restrict the wildcard grant and
+review the `hubTailscaleServices` grants and Tailscale SSH rules in
+[`infra/tailscale.ts`](../infra/tailscale.ts). The wildcard opens every port between all devices.
+Hub grants separately expose services to all devices or members. SSH lets `autogroup:member` sign in
+to `tag:ssh` devices as non-root users. Adding
+[scoped grants](https://tailscale.com/docs/reference/syntax/grants) leaves existing access intact.
 
 For [SSH workspaces](../packages/sandbox/README.md#ssh-access) on dev, list one exact Tailscale
 login per line in `overlays/workspace-access/dev/users.txt` (at least one). Users need access to
@@ -137,7 +139,13 @@ The `workspace-access` Deployment offers
 [workspace tools](../packages/sandbox/README.md#workspace-tools) with one `--tool` flag each for
 `blender`, `firefox`, and `video-frame`. Keep these names enabled on `sandbox-gateway` too. Owners
 select tools at launch or change them with **Edit tools** or `PUT /api/workspaces/{id}/tools`.
-Workers share the namespace quota with workspaces and warm pods.
+Cluster workers share the namespace quota with workspaces and warm pods.
+
+[Personal devices](../packages/sandbox/README.md#personal-devices) poll the portal over HTTPS from
+an untagged device under the owner's invited login. Only `workspace-access` may reach the gateway's
+device API on `:8083`. Keep the gateway at one replica. Restarting it loses all device runs,
+including results the workspace hasn't fetched. Device GPU access is independent of the cluster flag
+below.
 
 Both options below are off by default. Add flags to the `workspace-access` Deployment in the target
 overlay only after preparing the nodes.

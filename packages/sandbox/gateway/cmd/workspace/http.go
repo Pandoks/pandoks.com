@@ -9,6 +9,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 )
@@ -93,6 +94,10 @@ func (srv *server) publicHandler() http.Handler {
 	mux.Handle("PUT /api/workspaces/{id}/tools", apiHandler(srv.handleTools))
 	mux.Handle("POST /api/workspaces/{id}/suspend", srv.handleMode("Suspended"))
 	mux.Handle("POST /api/workspaces/{id}/resume", srv.handleMode("Running"))
+	mux.HandleFunc("GET /api/downloads/{filename}", srv.handleRunnerDownload)
+	for _, route := range gatewayRoutes {
+		mux.Handle(route.pattern, srv.proxyToGateway(route))
+	}
 
 	crossOrigin := http.NewCrossOriginProtection()
 	crossOrigin.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -113,6 +118,8 @@ func (srv *server) publicHandler() http.Handler {
 			writeError(w, httpError{http.StatusUnauthorized, "a Tailscale user identity is required"})
 		case !slices.Contains(srv.users, users[0]):
 			writeError(w, httpError{http.StatusForbidden, "this Tailscale user is not invited"})
+		case path.Clean(r.URL.Path) != r.URL.Path:
+			writeError(w, httpError{http.StatusBadRequest, "invalid path"})
 		default:
 			protected.ServeHTTP(w, r)
 		}

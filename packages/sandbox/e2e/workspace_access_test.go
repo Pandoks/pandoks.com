@@ -3,13 +3,17 @@ package sandbox_test
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"debug/elf"
 	"e2e"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"image/png"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,11 +52,13 @@ func init() {
 }
 
 type workspaceView struct {
-	ID      string   `json:"id"`
-	State   string   `json:"state"`
-	Message string   `json:"message"`
-	Tools   []string `json:"tools"`
-	SSH     struct {
+	ID              string            `json:"id"`
+	ResourceVersion string            `json:"resourceVersion"`
+	State           string            `json:"state"`
+	Message         string            `json:"message"`
+	Tools           []string          `json:"tools"`
+	DeviceByTool    map[string]string `json:"deviceByTool"`
+	SSH             struct {
 		Host       string `json:"host"`
 		Config     string `json:"config"`
 		KnownHosts string `json:"knownHosts"`
@@ -362,8 +368,8 @@ spec:
 		for _, port := range []int{3129, 8082} {
 			Expect(canConnect(sandboxNamespace, alice.ID, gatewayClusterIP, port)).To(BeTrue(), "workspace gateway port %d", port)
 		}
-		for _, port := range []int{3128, 8080, 8081} {
-			Expect(canConnect(sandboxNamespace, alice.ID, gatewayClusterIP, port)).To(BeFalse(), "job gateway port %d", port)
+		for _, port := range []int{3128, 8080, 8081, 8083} {
+			Expect(canConnect(sandboxNamespace, alice.ID, gatewayClusterIP, port)).To(BeFalse(), "gateway port %d", port)
 		}
 		Expect(canConnect(sandboxNamespace, alice.ID, bobIP, 2222)).To(BeFalse())
 		Expect(canConnect(sandboxNamespace, alice.ID, accessIP, 8080)).To(BeFalse())
@@ -374,7 +380,7 @@ spec:
 		Expect(mustSSH(aliceConfig, alice.SSH.Host, connectStatus+"example.com/ || true")).To(Equal("403"))
 
 		unmanaged := waitForWorkspace(createWorkspace("coding"))
-		for _, port := range []int{3129, 8082} {
+		for _, port := range []int{3129, 8082, 8083} {
 			Expect(canConnect(sandboxNamespace, unmanaged, gatewayClusterIP, port)).To(BeFalse(), "workspace gateway port %d", port)
 		}
 		Expect(canConnect(sandboxNamespace, unmanaged, aliceIP, 2222)).To(BeFalse())
@@ -462,6 +468,185 @@ spec:
 
 		expectSessionAlive()
 		Expect(readPodUID(alice.ID)).To(Equal(podUID))
+	})
+
+	It("serves the device runner only to an invited user", func() {
+		const path = "/api/downloads/workspace-runner-linux-amd64"
+		status, _ := callAPI("GET", path, nil)
+		Expect(status).To(Equal("401"))
+
+		status, runner := callAPI("GET", path, nil, "Tailscale-User-Login: "+aliceLogin)
+		Expect(status).To(Equal("200"))
+		binary, err := elf.NewFile(strings.NewReader(runner))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(binary.Machine).To(Equal(elf.EM_X86_64))
+	})
+
+	It("keeps a personal device and its jobs private to their owner until it is revoked", func() {
+		type personalDevice struct{ owner, id, secret string }
+		type deviceView struct {
+			ID     string   `json:"id"`
+			Name   string   `json:"name"`
+			Tools  []string `json:"tools"`
+			Online bool     `json:"online"`
+		}
+
+		beDenied := And(BeNumerically(">=", 400), BeNumerically("<", 500))
+		// curl exits 22 when the gateway refuses a request, while a broken SSH connection exits 255.
+		beRefused := MatchError(ContainSubstring("exit status 22"))
+
+		callRunner := func(device personalDevice, method, path, body string) (int, string) {
+			GinkgoHelper()
+			request, err := http.NewRequest(method, "http://127.0.0.1:"+apiPort+"/api/runner"+path, strings.NewReader(body))
+			Expect(err).NotTo(HaveOccurred())
+			request.Host = "localhost:18080"
+			request.Header.Set("Tailscale-User-Login", device.owner)
+			request.Header.Set("Authorization", "Bearer "+device.secret)
+			if path == "/register" {
+				request.Header.Set("Content-Type", "application/json")
+			}
+			response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() { _ = response.Body.Close() }()
+			content, err := io.ReadAll(response.Body)
+			Expect(err).NotTo(HaveOccurred())
+			return response.StatusCode, string(content)
+		}
+		mustCallRunner := func(device personalDevice, method, path, body string, wantStatus int) string {
+			GinkgoHelper()
+			status, response := callRunner(device, method, path, body)
+			Expect(status).To(Equal(wantStatus), "%s %s as %s: %s", method, path, device.owner, response)
+			return response
+		}
+
+		register := func(owner, name string) personalDevice {
+			GinkgoHelper()
+			secret := make([]byte, 32)
+			_, err := rand.Read(secret)
+			Expect(err).NotTo(HaveOccurred())
+			device := personalDevice{owner: owner, secret: hex.EncodeToString(secret)}
+			response := mustCallRunner(device, "POST", "/register", fmt.Sprintf(`{"name":%q,"tools":["video-frame"]}`, name), http.StatusCreated)
+			var registered deviceView
+			Expect(json.Unmarshal([]byte(response), &registered)).To(Succeed())
+			Expect(registered.ID).To(MatchRegexp(`^dev-[a-z0-9]{16}$`))
+			device.id = registered.ID
+			DeferCleanup(func() {
+				status, _ := callAPI("DELETE", "/api/devices/"+device.id, nil, "Tailscale-User-Login: "+owner)
+				Expect(status).To(BeElementOf("204", "404"))
+			})
+			return device
+		}
+		listDevices := func(owner string) []deviceView {
+			GinkgoHelper()
+			var list struct {
+				Devices []deviceView `json:"devices"`
+			}
+			Expect(json.Unmarshal([]byte(callAs(owner, "GET", "/api/devices", nil, "200")), &list)).To(Succeed())
+			return list.Devices
+		}
+		expectIdle := func(device personalDevice) {
+			GinkgoHelper()
+			mustCallRunner(device, "POST", "/"+device.id+"/next", "", http.StatusNoContent)
+		}
+
+		podUID := readPodUID(alice.ID)
+		listClusterRuns := func() string {
+			GinkgoHelper()
+			return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaims",
+				"-l", "sandbox.pandoks.com/parent-uid="+podUID, "-o", "jsonpath={.items[*].metadata.name}")
+		}
+		Expect(listClusterRuns()).To(BeEmpty())
+
+		deviceName := uniqueName("e2e-device")
+		aliceDevice, bobDevice := register(aliceLogin, deviceName), register(bobLogin, uniqueName("e2e-device"))
+		expectIdle(aliceDevice)
+		aliceView := deviceView{ID: aliceDevice.id, Name: deviceName, Tools: []string{"video-frame"}, Online: true}
+		Expect(listDevices(aliceLogin)).To(ContainElement(aliceView))
+		Expect(listDevices(bobLogin)).NotTo(ContainElement(HaveField("ID", aliceDevice.id)))
+
+		deviceByTool := map[string]string{"video-frame": aliceDevice.id}
+		binding := map[string]any{"tools": []string{"video-frame"}, "deviceByTool": deviceByTool}
+		status, _ := callAPI("PUT", "/api/workspaces/"+bob.ID+"/tools", binding, "Tailscale-User-Login: "+bobLogin)
+		Expect(status).To(HavePrefix("4"))
+		bobView := waitForState(bobLogin, bob.ID, "running")
+		Expect(bobView.Tools).To(BeEmpty())
+		Expect(bobView.DeviceByTool).To(BeEmpty())
+
+		stale := waitForState(aliceLogin, alice.ID, "running").ResourceVersion
+		Expect(stale).NotTo(BeEmpty())
+		callAs(aliceLogin, "PUT", "/api/workspaces/"+alice.ID+"/tools", binding, "200")
+		callAs(aliceLogin, "PUT", "/api/workspaces/"+alice.ID+"/tools", map[string]any{"tools": []string{"video-frame"}, "resourceVersion": stale}, "409")
+		current := waitForState(aliceLogin, alice.ID, "running")
+		Expect(current.DeviceByTool).To(Equal(deviceByTool))
+		binding["resourceVersion"] = current.ResourceVersion
+		callAs(aliceLogin, "PUT", "/api/workspaces/"+alice.ID+"/tools", binding, "200")
+
+		impostors := []personalDevice{
+			{bobLogin, aliceDevice.id, aliceDevice.secret},
+			{bobLogin, aliceDevice.id, bobDevice.secret},
+			{aliceLogin, aliceDevice.id, bobDevice.secret},
+		}
+		submitAndClaim := func() string {
+			GinkgoHelper()
+			expectIdle(aliceDevice)
+			run := mustSSH(aliceConfig, alice.SSH.Host, "printf 'alice input' | sandbox-run --detach video-frame")
+			Expect(listClusterRuns()).To(BeEmpty())
+			expectIdle(bobDevice)
+			for _, impostor := range impostors {
+				status, _ := callRunner(impostor, "POST", "/"+impostor.id+"/next", "")
+				Expect(status).To(beDenied, "claim as %s", impostor.owner)
+			}
+			job := mustCallRunner(aliceDevice, "POST", "/"+aliceDevice.id+"/next", "", http.StatusOK)
+			Expect(job).To(MatchJSON(fmt.Sprintf(`{"name":%q,"tool":"video-frame"}`, run)))
+			return run
+		}
+		expectJobDenied := func(device personalDevice, run string) {
+			GinkgoHelper()
+			for _, call := range []struct{ method, action, body string }{
+				{"POST", "heartbeat", ""}, {"GET", "input", ""}, {"PUT", "output", "forged output"}, {"POST", "fail", ""},
+			} {
+				status, _ := callRunner(device, call.method, "/"+device.id+"/runs/"+run+"/"+call.action, call.body)
+				Expect(status).To(beDenied, "%s as %s", call.action, device.owner)
+			}
+		}
+
+		run := submitAndClaim()
+		for _, impostor := range append(impostors, bobDevice) {
+			expectJobDenied(impostor, run)
+		}
+		runPath := "/" + aliceDevice.id + "/runs/" + run
+		mustCallRunner(aliceDevice, "POST", runPath+"/heartbeat", "", http.StatusNoContent)
+		Expect(mustCallRunner(aliceDevice, "GET", runPath+"/input", "", http.StatusOK)).To(Equal("alice input"))
+		mustCallRunner(aliceDevice, "PUT", runPath+"/output", "alice output", http.StatusNoContent)
+		waitForToolRun(run, "Succeeded")
+		for _, command := range []string{"status", "output", "delete"} {
+			_, err := runSSH(bobConfig, bob.SSH.Host, "sandbox-run "+command+" "+run)
+			Expect(err).To(beRefused, command)
+		}
+		Expect(mustSSH(aliceConfig, alice.SSH.Host, fmt.Sprintf(
+			"sandbox-run output %[1]s /workspace/device.out && cat /workspace/device.out && sandbox-run delete %[1]s", run))).To(Equal("alice output"))
+
+		callAs(bobLogin, "DELETE", "/api/devices/"+aliceDevice.id, nil, "404")
+		run = submitAndClaim()
+		callAs(aliceLogin, "DELETE", "/api/devices/"+aliceDevice.id, nil, "204")
+		Expect(listDevices(aliceLogin)).NotTo(ContainElement(HaveField("ID", aliceDevice.id)))
+		nextStatus, _ := callRunner(aliceDevice, "POST", "/"+aliceDevice.id+"/next", "")
+		Expect(nextStatus).To(beDenied)
+		expectJobDenied(aliceDevice, run)
+
+		// Revocation may already have removed the run; a retained one would refuse the next submission by itself.
+		_, _ = runSSH(aliceConfig, alice.SSH.Host, "sandbox-run delete "+run)
+		Expect(waitForState(aliceLogin, alice.ID, "running").DeviceByTool).To(Equal(deviceByTool))
+		_, err := runSSH(aliceConfig, alice.SSH.Host, "sandbox-run --detach video-frame /workspace/clip.mkv")
+		Expect(err).To(And(beRefused, Not(MatchError(ContainSubstring("active or retained run")))))
+		Expect(listClusterRuns()).To(BeEmpty())
+
+		setTools("video-frame")
+		clusterRun := mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run --detach video-frame /workspace/clip.mkv")
+		Expect(listClusterRuns()).To(Equal(clusterRun))
+		mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run delete "+clusterRun)
+		waitForWorkerRemoval(clusterRun)
+		setTools()
 	})
 
 	It("shares one on-demand desktop between the agent and an SSH viewer", func() {

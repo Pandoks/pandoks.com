@@ -144,9 +144,10 @@ GUI apps.
 
 ### Workspace tools
 
-A profile selects the software available inside the workspace. Tools run in separate pods, so even a
-`coding` workspace can extract a video frame without installing FFmpeg. Each worker receives one
-input and returns one output (up to 256 MiB each). It never mounts your home or project volumes.
+A profile selects the software available inside the workspace. By default tools run in separate
+pods, so even a `coding` workspace can extract a video frame without installing FFmpeg. Each worker
+receives one input and returns one output (up to 256 MiB each). It never mounts your home or project
+volumes.
 
 Owners can select **Tools** at launch (none by default) or use **Edit tools** without restarting.
 Every agent in the workspace can use the selected tools. Workspaces created before this feature lack
@@ -163,15 +164,77 @@ scp clip.mp4 workspace-app:/workspace/app/
 ssh workspace-app sandbox-run video-frame /workspace/app/clip.mp4 /workspace/app/first.png
 ```
 
-Send `{"tools":[]}` to revoke all tools. Revocation blocks new runs, status and output reads, and
-worker transfers immediately. `sandbox-run delete <run-name>` still works. Workers, including
-Firefox with its HTTPS access, can keep running until terminated. Every minute the gateway deletes
-runs for tools still disabled and discards any unfetched output. Regranting before that check can
-preserve both. Suspending or deleting a workspace or replacing its pod also removes its runs.
+To prevent stale edits, include the `resourceVersion` from `GET /api/workspaces/{id}` in the `PUT`
+body. If anything on the Sandbox has changed, the API returns `409` and saves nothing. Omitting
+`resourceVersion` replaces the tools and device assignments without that check.
 
-Each workspace can have one active or retained [run](#tool-workers) **per tool**. Workers, warm pods
-and workspaces share the [namespace quota](../../k3s/overlays/sandbox/quota.yaml) of eight pods, 2
-CPUs and 2 GiB of requested memory. Grants reserve no capacity.
+Send `{"tools":[]}` to revoke all tools. Revocation blocks new runs, status and output reads, and
+worker transfers immediately. `sandbox-run delete <run-name>` still works. Cluster workers,
+including Firefox with its HTTPS access, can keep running until terminated. Every minute the gateway
+deletes cluster runs for tools still disabled and discards any unfetched output. Regranting before
+that check can preserve both. The gateway rechecks active device runs on polls and heartbeats.
+Suspending or deleting a workspace or replacing its pod also removes its runs.
+
+Each workspace can have one active or retained [run](#tool-workers) **per tool**. Cluster workers,
+warm pods and workspaces share the [namespace quota](../../k3s/overlays/sandbox/quota.yaml) of eight
+pods, 2 CPUs and 2 GiB of requested memory. Grants reserve no capacity.
+
+### Personal devices
+
+Pair your computer to run `video-frame` or render packed `.blend` files with `blender` (CPU) or
+`blender-gpu` (NVIDIA). The workspace and agents stay in K3s. Firefox, Python scripts and temporary
+sandbox jobs always need cluster workers. Use only trusted inputs and a
+[trusted tailnet](../../k3s/README.md#workspace-access). The shared gateway briefly stores job
+inputs and outputs in plaintext, so cluster operators can read them.
+
+If you need no inbound Tailscale access, turn off **Allow incoming connections** in
+[Tailscale preferences](https://tailscale.com/docs/features/client/manage-preferences) or run
+`tailscale set --shields-up` on Linux. This blocks even your own remote SSH access over Tailscale.
+Your computer stays visible and can still poll for work.
+
+1. On your untagged computer, sign in to Tailscale with your invited account. Download the unsigned
+   runner from **My devices** for Linux, macOS or Windows (amd64 or arm64). The signed-in download
+   path is `/api/downloads/workspace-runner-{linux|darwin|windows}-{amd64|arm64}` with `.exe` on
+   Windows. Keep platform security enabled. On Linux or macOS, rename it `workspace-runner` and run
+   `chmod +x workspace-runner`. On Windows, rename it `workspace-runner.exe` and enter the pairing
+   command on one line in PowerShell without the trailing backslashes.
+2. Use Docker with Linux containers over a local Unix socket or Windows named pipe. From
+   `packages/sandbox` in a trusted checkout, run `pnpm local:build:workspace-video` for video or
+   `pnpm local:build:blender` for Blender. Pair with at least one local image ID. If you built both,
+   run these commands from the download directory.
+
+   ```sh
+   ./workspace-runner pair --server https://dev-workspaces.tailb2c81d.ts.net --name render-box \
+     --video-image "$(docker image inspect --format '{{.Id}}' localhost:12345/workspace-video:latest)" \
+     --blender-image "$(docker image inspect --format '{{.Id}}' localhost:12345/sandbox-blender:latest)"
+   ./workspace-runner
+   ```
+
+   The runner uses Docker's default runtime. Add `--runtime runsc` when pairing to use gVisor if
+   configured. `--gpu` requires both a CUDA-capable NVIDIA GPU accessible to Docker and a Blender
+   image with CUDA support. The bundled amd64 image uses the official Blender build. CUDA on arm64
+   is unverified. Pairing doesn't test CUDA. Device GPU runs are independent of the cluster GPU
+   flag. Apple GPU acceleration is unavailable. For the [local port forward](#ssh-access), use
+   `--server http://localhost:18080 --local-login alice@example.com`.
+
+3. Leave the runner open. It polls for one job at a time and opens no inbound port. Keep the pairing
+   file private. Restart the runner without arguments to reuse it. On Windows, use only the default
+   path. On Linux or macOS you can pass the same `--config <path>` to `pair` and `run`. In **New
+   workspace** or **Edit tools**, choose `render-box` for `video-frame`. In the workspace, run
+   `sandbox-run video-frame /workspace/app/clip.mp4 /workspace/app/device.png` to send the clip to
+   your device and save the first frame. The offline container receives no host mounts and agents
+   get no host shell.
+
+`GET /api/devices` lists your devices. Include `deviceByTool` alongside `tools` on creation or when
+updating tools, for example
+`{"tools":["video-frame"],"deviceByTool":{"video-frame":"<device-id>"}}`. Each update replaces the
+tool list and all assignments. Omitting a device assignment selects K3s for that tool.
+
+Runs fail if the assigned device is offline or removed. They never move to K3s automatically. To
+pair again, including to update pinned images, stop the runner, choose **Remove** in **My devices**
+(or `DELETE /api/devices/{id}`) and delete the local config file at the path printed during pairing.
+Pair again, start the runner and select the new device by name in **Edit tools**. In the API, use
+its new ID.
 
 ### Offline claims
 
@@ -240,6 +303,13 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   failed Kubernetes or GitHub request `502`. Git uses the helper automatically for
   `https://github.com`. For the GitHub CLI, run
   `GH_TOKEN="$(sandbox-github-token)" gh repo view OWNER/REPO`.
+- **Personal devices (`:8083`)** receive work through `workspace-access`. The gateway checks the
+  runner credential, owner, live workspace pod, tool grant and `sandbox.pandoks.com/device-by-tool`
+  assignment. Removing the tool or changing its assignment cancels the run on revalidation,
+  including at the next heartbeat. A failed heartbeat stops the local job immediately. If the runner
+  disappears, the gateway fails the run when its 30-second lease expires. Each container is limited
+  to 2 CPUs and 4 GiB. Runs have a 45-minute deadline. The gateway allows four active or retained
+  runs per device and eight across all devices.
 - **Tool runs**: temporary jobs (`:8080`) and managed workspaces (`:8082`) can call `GET /v1/tools`,
   `POST /v1/runs/{tool}`, `GET /v1/runs/{name}`, `GET /v1/runs/{name}/output` (only after
   `Succeeded` with `exitCode` 0), and `DELETE /v1/runs/{name}`. Managed workspaces use a projected
@@ -247,7 +317,7 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   `sandbox.pandoks.com/tools` on the managed Sandbox or the temporary job's SandboxClaim. Workers
   authenticate on `:8081` for `GET /input` and single-write `PUT /output` (removing `input` once
   stored). Each worker request rechecks the live parent's grant. Temporary jobs allow one active or
-  retained run **total**. Managed workspaces allow one per tool (`409` on conflict). Child `run-*`
+  retained run **total**. Managed workspaces allow one per tool (`409` on conflict). Cluster `run-*`
   claims target `sandbox-<tool>` (`envVarsInjectionPolicy: Disallowed`, `failedPodPolicy: Retain`,
   `restartPolicy: Never`), carry a non-controller `ownerReference` and
   `sandbox.pandoks.com/parent-uid` label for the workspace pod or temporary claim, expire after an
@@ -292,7 +362,9 @@ Both blocking modes delete the worker on success, failure, or interruption so th
 With `--detach`, `sandbox-run --detach <tool> [<input-path>]` reads `<input-path>` or stdin and
 prints `run-...` immediately. Inside the same live parent, use `status`, `output <run-name>`
 (stdout) or `output <run-name> <output-path>` (atomic no-clobber file without deleting the run), and
-`delete`. Failed detached runs retain logs until deletion or expiry.
+`delete`. Failed detached cluster runs retain logs until deletion or expiry. For device runs, check
+the runner terminal for the error and `status` for the failure reason. The gateway retains device
+results for five minutes unless deleted sooner.
 
 ### Video frame (CPU)
 
@@ -301,8 +373,9 @@ to MP4/MOV, MKV/WebM, AVI, and MPEG-TS. See the [workspace example](#workspace-t
 
 ### Blender (CPU)
 
-`sandbox-blender` runs under `sandbox-worker`, which downloads `RUN_INPUT` (`/workspace/input`),
-executes `sandbox-blender`, and uploads regular file `RUN_OUTPUT` (`/workspace/output`).
+In K3s, `sandbox-blender` runs under `sandbox-worker`, which downloads `RUN_INPUT`
+(`/workspace/input`), executes `sandbox-blender`, and uploads regular file `RUN_OUTPUT`
+(`/workspace/output`).
 
 - **Packed `.blend` input** (uncompressed `BLENDER`, zstd, or gzip magic): renders frame 1 with
   Cycles CPU (`--factory-startup --disable-autoexec --threads 2`) to PNG at `RUN_OUTPUT`.
@@ -325,9 +398,9 @@ bpy.ops.render.render(write_still=True)
 
 ### Blender (GPU)
 
-`blender-gpu` targets `sandbox-blender-gpu` and runs `/usr/local/bin/sandbox-blender --gpu` in the
-`sandbox-blender` image. It accepts one packed `.blend` file (uncompressed `BLENDER`, zstd, or gzip
-magic) and rejects Python scripts, rendering frame 1 with
+In K3s, `blender-gpu` targets `sandbox-blender-gpu` and runs `/usr/local/bin/sandbox-blender --gpu`
+in the `sandbox-blender` image. It accepts one packed `.blend` file (uncompressed `BLENDER`, zstd,
+or gzip magic) and rejects Python scripts, rendering frame 1 with
 `--factory-startup --disable-autoexec --threads 2` and `--cycles-device CUDA` to PNG at
 `RUN_OUTPUT`.
 

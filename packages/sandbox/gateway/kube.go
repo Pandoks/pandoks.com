@@ -28,6 +28,7 @@ const (
 	sandboxClaimAPIVersion   = "extensions.agents.x-k8s.io/v1beta1"
 	labelParentUID           = "sandbox.pandoks.com/parent-uid"
 	annotationTools          = "sandbox.pandoks.com/tools"
+	annotationDeviceByTool   = "sandbox.pandoks.com/device-by-tool"
 	annotationWorkspaceOwner = "sandbox.pandoks.com/workspace-owner"
 	maxAPIResponseBytes      = 8 << 20
 	kubeCallTimeout          = 15 * time.Second
@@ -58,6 +59,12 @@ type httpError struct {
 }
 
 func (err httpError) Error() string { return err.msg }
+
+// isDenied tells a conclusive refusal from a failed Kubernetes call, which is a statusError or transport error.
+func isDenied(err error) bool {
+	var he httpError
+	return errors.As(err, &he) && he.code == http.StatusForbidden
+}
 
 type statusError int
 

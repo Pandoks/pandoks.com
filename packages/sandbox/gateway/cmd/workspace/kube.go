@@ -36,6 +36,11 @@ func isNotFound(err error) bool {
 	return errors.As(err, &status) && status.code == http.StatusNotFound
 }
 
+func isConflict(err error) bool {
+	var status statusError
+	return errors.As(err, &status) && status.code == http.StatusConflict
+}
+
 type kubeClient struct {
 	baseURL     string
 	credentials *os.Root

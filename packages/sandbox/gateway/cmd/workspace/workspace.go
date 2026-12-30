@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	_ "embed"
+	"encoding/json/v2"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -31,32 +34,36 @@ var (
 )
 
 type server struct {
-	kube       *kubeClient
-	host       string
-	users      []string
-	usersFile  string
-	registries []string
-	tools      []string
-	gpu        bool
-	ardia      bool
-	maxStorage string
-	relayHost  string
-	relayPort  string
-	relayKey   string
+	kube             *kubeClient
+	host             string
+	users            []string
+	usersFile        string
+	registries       []string
+	tools            []string
+	gpu              bool
+	ardia            bool
+	maxStorage       string
+	relayHost        string
+	relayPort        string
+	relayKey         string
+	gateway          *url.URL
+	gatewayTransport *http.Transport
+	runners          fs.FS
 	// NOTE: serializes checks for duplicate names and keys, which only works with a single replica.
 	mu sync.Mutex
 }
 
 type createRequest struct {
-	Name       string   `json:"name"`
-	Profile    string   `json:"profile"`
-	PublicKeys []string `json:"publicKeys"`
-	CPU        string   `json:"cpu"`
-	Memory     string   `json:"memory"`
-	Storage    string   `json:"storage"`
-	Hardware   string   `json:"hardware"`
-	Image      string   `json:"image"`
-	Tools      []string `json:"tools"`
+	Name         string            `json:"name"`
+	Profile      string            `json:"profile"`
+	PublicKeys   []string          `json:"publicKeys"`
+	CPU          string            `json:"cpu"`
+	Memory       string            `json:"memory"`
+	Storage      string            `json:"storage"`
+	Hardware     string            `json:"hardware"`
+	Image        string            `json:"image"`
+	Tools        []string          `json:"tools"`
+	DeviceByTool map[string]string `json:"deviceByTool"`
 }
 
 type keysRequest struct {
@@ -64,7 +71,9 @@ type keysRequest struct {
 }
 
 type toolsRequest struct {
-	Tools []string `json:"tools"`
+	Tools           []string          `json:"tools"`
+	DeviceByTool    map[string]string `json:"deviceByTool"`
+	ResourceVersion string            `json:"resourceVersion"`
 }
 
 type sshAccess struct {
@@ -74,20 +83,22 @@ type sshAccess struct {
 }
 
 type workspace struct {
-	ID        string      `json:"id"`
-	Name      string      `json:"name"`
-	Profile   string      `json:"profile"`
-	Image     string      `json:"image"`
-	CPU       string      `json:"cpu"`
-	Memory    string      `json:"memory"`
-	Storage   string      `json:"storage"`
-	Hardware  string      `json:"hardware"`
-	Tools     []string    `json:"tools"`
-	CreatedAt time.Time   `json:"createdAt"`
-	State     string      `json:"state"`
-	Message   string      `json:"message"`
-	Keys      []publicKey `json:"keys"`
-	SSH       sshAccess   `json:"ssh"`
+	ID              string            `json:"id"`
+	ResourceVersion string            `json:"resourceVersion"`
+	Name            string            `json:"name"`
+	Profile         string            `json:"profile"`
+	Image           string            `json:"image"`
+	CPU             string            `json:"cpu"`
+	Memory          string            `json:"memory"`
+	Storage         string            `json:"storage"`
+	Hardware        string            `json:"hardware"`
+	Tools           []string          `json:"tools"`
+	DeviceByTool    map[string]string `json:"deviceByTool"`
+	CreatedAt       time.Time         `json:"createdAt"`
+	State           string            `json:"state"`
+	Message         string            `json:"message"`
+	Keys            []publicKey       `json:"keys"`
+	SSH             sshAccess         `json:"ssh"`
 }
 
 func (srv *server) profiles() []string {
@@ -113,8 +124,11 @@ func (srv *server) availableTools() []string {
 	return tools
 }
 
-func (srv *server) parseTools(names []string) (string, error) {
+func (srv *server) parseTools(names []string, deviceByTool map[string]string) (string, error) {
 	available := srv.availableTools()
+	if _, private := deviceByTool[gpuTool]; private && !srv.gpu {
+		available = append(available, gpuTool)
+	}
 	for _, name := range names {
 		if !slices.Contains(available, name) {
 			return "", httpError{http.StatusBadRequest, fmt.Sprintf("tool %q is not available; choose from %v", name, available)}
@@ -219,19 +233,25 @@ func (srv *server) describe(ctx context.Context, items ...sandbox) ([]workspace,
 	for _, item := range items {
 		annotations, limits := item.Metadata.Annotations, item.container().Resources.Limits
 		view := workspace{
-			ID:        item.Metadata.Name,
-			Name:      annotations[annotationName],
-			Profile:   item.Metadata.Labels[labelProfile],
-			Image:     item.container().Image,
-			CPU:       limits["cpu"],
-			Memory:    limits["memory"],
-			Storage:   item.storage(),
-			Hardware:  "standard",
-			Tools:     strings.FieldsFunc(annotations[annotationTools], func(char rune) bool { return char == ',' }),
-			CreatedAt: item.Metadata.CreationTimestamp,
-			State:     item.state(),
-			Keys:      item.publicKeys(),
-			SSH:       srv.describeSSH(&item),
+			ID:              item.Metadata.Name,
+			ResourceVersion: item.Metadata.ResourceVersion,
+			Name:            annotations[annotationName],
+			Profile:         item.Metadata.Labels[labelProfile],
+			Image:           item.container().Image,
+			CPU:             limits["cpu"],
+			Memory:          limits["memory"],
+			Storage:         item.storage(),
+			Hardware:        "standard",
+			Tools:           strings.FieldsFunc(annotations[annotationTools], func(char rune) bool { return char == ',' }),
+			CreatedAt:       item.Metadata.CreationTimestamp,
+			State:           item.state(),
+			Keys:            item.publicKeys(),
+			SSH:             srv.describeSSH(&item),
+		}
+		if routes := annotations[annotationDevices]; routes != "" {
+			if err := json.Unmarshal([]byte(routes), &view.DeviceByTool); err != nil {
+				return nil, fmt.Errorf("workspace %s: %s: %w", view.ID, annotationDevices, err)
+			}
 		}
 		if limits[gpuResource] != "" {
 			view.Hardware = "gpu"
@@ -347,7 +367,7 @@ func (srv *server) handleList(r *http.Request, owner string) (int, any, error) {
 }
 
 func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error) {
-	var request createRequest
+	request := createRequest{DeviceByTool: map[string]string{}}
 	if err := readJSON(r, &request); err != nil {
 		return 0, nil, err
 	}
@@ -361,7 +381,11 @@ func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error)
 	if err != nil {
 		return 0, nil, err
 	}
-	tools, err := srv.parseTools(request.Tools)
+	tools, err := srv.parseTools(request.Tools, request.DeviceByTool)
+	if err != nil {
+		return 0, nil, err
+	}
+	devices, err := srv.encodeDevices(r.Context(), owner, request.Tools, request.DeviceByTool)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -399,10 +423,11 @@ func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error)
 		return 0, nil, err
 	}
 	item.Metadata.Annotations = map[string]string{
-		annotationOwner: owner,
-		annotationName:  request.Name,
-		annotationHost:  publicHostKey,
-		annotationTools: tools,
+		annotationOwner:   owner,
+		annotationName:    request.Name,
+		annotationHost:    publicHostKey,
+		annotationTools:   tools,
+		annotationDevices: devices,
 	}
 	item.Spec.PodTemplate.Metadata.Annotations = map[string]string{annotationKeys: authorizedKeys}
 
@@ -492,14 +517,14 @@ func (srv *server) handleKeys(r *http.Request, owner string) (int, any, error) {
 }
 
 func (srv *server) handleTools(r *http.Request, owner string) (int, any, error) {
-	var request toolsRequest
+	request := toolsRequest{DeviceByTool: map[string]string{}}
 	if err := readJSON(r, &request); err != nil {
 		return 0, nil, err
 	}
 	if request.Tools == nil {
 		return 0, nil, httpError{http.StatusBadRequest, "tools must be a list; send [] to revoke every tool"}
 	}
-	tools, err := srv.parseTools(request.Tools)
+	tools, err := srv.parseTools(request.Tools, request.DeviceByTool)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -508,9 +533,21 @@ func (srv *server) handleTools(r *http.Request, owner string) (int, any, error) 
 	if err != nil {
 		return 0, nil, err
 	}
+	devices, err := srv.encodeDevices(r.Context(), owner, request.Tools, request.DeviceByTool)
+	if err != nil {
+		return 0, nil, err
+	}
 	var updated sandbox
-	patch := map[string]any{"metadata": map[string]any{"annotations": map[string]string{annotationTools: tools}}}
-	if err := srv.kube.do(r.Context(), http.MethodPatch, sandboxesPath+"/"+item.Metadata.Name, patch, &updated); err != nil {
+	// NOTE: one write moves both, so a tool pinned to a device never reaches the cluster in between.
+	patch := map[string]any{"metadata": objectMeta{
+		ResourceVersion: request.ResourceVersion,
+		Annotations:     map[string]string{annotationTools: tools, annotationDevices: devices},
+	}}
+	err = srv.kube.do(r.Context(), http.MethodPatch, sandboxesPath+"/"+item.Metadata.Name, patch, &updated)
+	if isConflict(err) {
+		return 0, nil, httpError{http.StatusConflict, "this workspace changed since you opened it, so nothing was saved; reopen Edit tools and try again"}
+	}
+	if err != nil {
 		return 0, nil, err
 	}
 	view, err := srv.describeOne(r.Context(), &updated)

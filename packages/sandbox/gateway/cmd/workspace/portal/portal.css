@@ -111,6 +111,10 @@ pre {
   font-size: var(--text-small);
 }
 
+.hint a {
+  color: var(--accent);
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -250,7 +254,8 @@ pre {
   gap: 0.125rem;
 }
 
-#workspace-list a {
+#workspace-list a,
+.nav-item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: 0.5rem;
@@ -261,11 +266,13 @@ pre {
   text-decoration: none;
 }
 
-#workspace-list a:hover {
+#workspace-list a:hover,
+.nav-item:hover {
   background: color-mix(in oklch, var(--surface), var(--text) 5%);
 }
 
-#workspace-list a[aria-current] {
+#workspace-list a[aria-current],
+.nav-item[aria-current] {
   background: color-mix(in oklch, var(--surface), var(--accent) 16%);
 }
 
@@ -287,7 +294,8 @@ pre {
   overflow-wrap: anywhere;
 }
 
-[data-state='running'] .icon {
+[data-state='running'] .icon,
+[data-state='online'] .icon {
   color: var(--running);
 }
 
@@ -296,7 +304,8 @@ pre {
   color: var(--changing);
 }
 
-[data-state='suspended'] .icon {
+[data-state='suspended'] .icon,
+[data-state='offline'] .icon {
   color: var(--muted);
 }
 
@@ -420,21 +429,21 @@ pre {
   line-height: 1.6;
 }
 
-.desktop {
+.disclosure {
   border-block: 1px solid var(--border);
 }
 
-.desktop summary {
+.disclosure summary {
   padding: 0.75rem 0;
   font-weight: 600;
   cursor: pointer;
 }
 
-.desktop > :not(summary) {
+.disclosure > :not(summary) {
   margin-bottom: 1rem;
 }
 
-.desktop pre {
+.disclosure pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -495,6 +504,10 @@ pre {
   white-space: pre-wrap;
 }
 
+.tool-destination:empty {
+  display: none;
+}
+
 .keys {
   display: grid;
   gap: 0.75rem;
@@ -504,6 +517,41 @@ pre {
 .keys span {
   display: block;
   font-weight: 600;
+}
+
+/* Devices */
+
+#devices {
+  display: grid;
+  gap: 1rem;
+  max-width: 44rem;
+}
+
+#devices-status:empty,
+.devices:empty {
+  display: none;
+}
+
+.devices {
+  border-top: 1px solid var(--border);
+}
+
+.devices li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.devices + .disclosure {
+  border-top: 0;
+}
+
+.steps .button:not(.quiet) {
+  justify-self: start;
 }
 
 /* Forms */
@@ -629,6 +677,12 @@ textarea {
   font-size: var(--text-small);
 }
 
+.tool-choice {
+  display: grid;
+  align-content: start;
+  gap: 0.75rem;
+}
+
 .resources {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
@@ -728,7 +782,8 @@ dialog .actions {
     font-size: 1rem;
   }
 
-  #workspace-list a {
+  #workspace-list a,
+  .nav-item {
     padding: 0.75rem 0.5rem;
   }
 

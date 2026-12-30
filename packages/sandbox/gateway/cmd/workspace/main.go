@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -84,6 +85,15 @@ func run(srv *server, relayAddress, usersPath string) error {
 	if srv.kube, err = newKubeClient("https://kubernetes.default.svc", "/var/run/secrets/kubernetes.io/serviceaccount"); err != nil {
 		return err
 	}
+	if srv.gateway, err = url.Parse(gatewayURL); err != nil {
+		return err
+	}
+	srv.gatewayTransport = newGatewayTransport()
+	runners, err := os.OpenRoot(runnersDir)
+	if err != nil {
+		return err
+	}
+	srv.runners = runners.FS()
 	if srv.relayKey, err = ensureRelayKey(context.Background(), srv.kube); err != nil {
 		return fmt.Errorf("relay host key: %w", err)
 	}

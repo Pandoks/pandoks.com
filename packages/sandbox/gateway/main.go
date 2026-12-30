@@ -18,6 +18,7 @@ const (
 	apiAddr           = ":8080"
 	workerAddr        = ":8081"
 	workspaceRunsAddr = ":8082"
+	deviceAddr        = ":8083"
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 30 * time.Second
 	idleTimeout       = 60 * time.Second
@@ -102,7 +103,12 @@ func main() {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
 
-	errCh := make(chan error, 5)
+	deviceListener, err := net.Listen("tcp4", deviceAddr) // #nosec G102 -- workspace-access must connect; NetworkPolicy restricts access
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
+
+	errCh := make(chan error, 6)
 	go func() { errCh <- newHTTPServer(newEgressProxy(allowlist)).Serve(egressListener) }()
 	go func() {
 		errCh <- newHTTPServer(newWorkspaceEgressProxy(allowlist, workspaceHosts)).Serve(workspaceListener)
@@ -110,10 +116,12 @@ func main() {
 	go func() { errCh <- newHTTPServer(api).Serve(apiListener) }()
 	go func() { errCh <- newHTTPServer(runs.workerHandler()).Serve(workerListener) }()
 	go func() { errCh <- newHTTPServer(runs.workspaceHandler()).Serve(workspaceRunsListener) }()
+	go func() { errCh <- newHTTPServer(runs.deviceHandler()).Serve(deviceListener) }()
 	go runs.startGC(context.Background())
+	go runs.startDeviceRunExpiry(context.Background())
 
-	log.Printf("sandbox-gateway listening (egress=%s workspace=%s api=%s worker=%s workspace_runs=%s allowlist=%d workspace_hosts=%d tools=%d upstream_configured=%t)",
-		egressListener.Addr(), workspaceListener.Addr(), apiListener.Addr(), workerListener.Addr(), workspaceRunsListener.Addr(), len(allowlist), len(workspaceHosts), len(tools), llmUpstream != "")
+	log.Printf("sandbox-gateway listening (egress=%s workspace=%s api=%s worker=%s workspace_runs=%s devices=%s allowlist=%d workspace_hosts=%d tools=%d upstream_configured=%t)",
+		egressListener.Addr(), workspaceListener.Addr(), apiListener.Addr(), workerListener.Addr(), workspaceRunsListener.Addr(), deviceListener.Addr(), len(allowlist), len(workspaceHosts), len(tools), llmUpstream != "")
 
 	log.Fatalf("sandbox-gateway: %v", <-errCh)
 }

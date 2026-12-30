@@ -138,6 +138,9 @@ spec:
             - name: runs
               containerPort: 8082
               protocol: TCP
+            - name: devices
+              containerPort: 8083
+              protocol: TCP
           readinessProbe:
             tcpSocket:
               port: egress
@@ -200,4 +203,8 @@ spec:
     - name: runs
       port: 8082
       targetPort: runs
+      protocol: TCP
+    - name: devices
+      port: 8083
+      targetPort: devices
       protocol: TCP
