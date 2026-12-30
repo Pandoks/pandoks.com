@@ -149,7 +149,7 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      # NOTE: allowlist, since a job that never got a runner is neither failure nor cancelled here
+      # NOTE: allowlist, since GitHub doesn't document the result of a job that never got a runner
       - if: >-
           !(needs.changes.result == 'success' &&
           contains(fromJSON('["success","skipped"]'), needs.checks.result))
