@@ -1,9 +1,11 @@
 package main
 
 import (
+	"embed"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"mime"
 	"net/http"
@@ -16,6 +18,9 @@ const (
 	funnelHeader    = "Tailscale-Funnel-Request"
 	maxRequestBytes = 64 << 10
 )
+
+//go:embed portal
+var portalFiles embed.FS
 
 type httpError struct {
 	code int
@@ -70,7 +75,15 @@ func (handler apiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (srv *server) publicHandler() http.Handler {
+	portal, err := fs.Sub(portalFiles, "portal")
+	if err != nil {
+		panic(err)
+	}
+
 	mux := http.NewServeMux()
+	files := http.FileServerFS(portal)
+	mux.Handle("GET /{$}", files)
+	mux.Handle("GET /{asset}", files)
 	mux.Handle("GET /api/options", apiHandler(srv.handleOptions))
 	mux.Handle("GET /api/workspaces", apiHandler(srv.handleList))
 	mux.Handle("POST /api/workspaces", apiHandler(srv.handleCreate))
@@ -89,7 +102,7 @@ func (srv *server) publicHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
 
 		users := r.Header.Values(identityHeader)
 		switch {

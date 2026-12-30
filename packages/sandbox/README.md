@@ -35,8 +35,12 @@ default 20 GiB workspace requests nor protects against node loss.
 
 ### SSH access
 
-On dev, [invited users](../../k3s/README.md#workspace-access) can create a workspace over Tailscale.
-Use a public key whose private key is available to your SSH client. Keep the private key local.
+Sign in to Tailscale with your [invited account](../../k3s/README.md#workspace-access) and open the
+[dev portal](https://dev-workspaces.tailb2c81d.ts.net/) in your browser. Choose **New workspace**,
+launch with your SSH public key and follow the SSH and desktop app instructions. Keep the private
+key local. Direct port forwarding doesn't supply the Tailscale identity the portal requires.
+
+You can also create a workspace through the API.
 
 ```sh
 api=https://dev-workspaces.tailb2c81d.ts.net/api

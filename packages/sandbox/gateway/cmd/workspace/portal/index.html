@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Workspaces</title>
+    <link rel="icon" href="icon.svg" />
+    <link rel="stylesheet" href="portal.css" />
+    <script type="module" src="portal.js"></script>
+  </head>
+  <body data-page="list">
+    <svg hidden>
+      <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+      <symbol id="icon-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7" /></symbol>
+      <symbol id="icon-copy" viewBox="0 0 24 24">
+        <rect x="9" y="9" width="11" height="11" rx="2" />
+        <path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" />
+      </symbol>
+      <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
+      <symbol id="icon-running" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="5" fill="currentColor" />
+      </symbol>
+      <symbol id="icon-suspended" viewBox="0 0 24 24"><path d="M9 7v10M15 7v10" /></symbol>
+      <symbol id="icon-changing" viewBox="0 0 24 24"><path d="M12 5a7 7 0 1 1-7 7" /></symbol>
+      <symbol id="icon-coding" viewBox="0 0 24 24">
+        <path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14" />
+      </symbol>
+      <symbol id="icon-web" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" />
+        <path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17" />
+      </symbol>
+      <symbol id="icon-blender" viewBox="0 0 24 24">
+        <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9" />
+      </symbol>
+      <symbol id="icon-video" viewBox="0 0 24 24">
+        <rect x="3.5" y="5" width="17" height="14" rx="2" />
+        <path d="m10.5 9 4.5 3-4.5 3z" />
+      </symbol>
+      <symbol id="icon-ardia" viewBox="0 0 24 24">
+        <rect x="3.5" y="5" width="17" height="14" rx="2" />
+        <path d="M3.5 9.5h17M7 7.25h.01M10 7.25h.01" />
+      </symbol>
+    </svg>
+
+    <p id="refresh-error" class="banner" role="status" hidden></p>
+
+    <nav class="sidebar" aria-label="Workspaces">
+      <a class="wordmark" href="#">Workspaces</a>
+      <a class="button new-link" href="#new">
+        <svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg>
+        New workspace
+      </a>
+      <p id="list-status" class="muted">Loading workspaces</p>
+      <ul id="workspace-list"></ul>
+      <p id="user" class="user muted"></p>
+    </nav>
+
+    <main>
+      <a class="back" href="#">
+        <svg class="icon" aria-hidden="true"><use href="#icon-back" /></svg>
+        Workspaces
+      </a>
+
+      <article id="detail" hidden>
+        <header class="detail-header">
+          <div>
+            <h1 id="detail-name" tabindex="-1"></h1>
+            <p id="detail-state" class="state">
+              <svg class="icon" aria-hidden="true"><use id="detail-state-icon" /></svg>
+              <strong id="detail-state-label"></strong>
+              <span id="detail-state-text" class="muted"></span>
+            </p>
+          </div>
+          <div class="actions">
+            <button id="suspend" type="button" class="button">Suspend</button>
+            <button id="resume" type="button" class="button primary">Resume</button>
+            <button id="delete" type="button" class="button danger">Delete</button>
+          </div>
+        </header>
+        <p id="detail-message" class="message" hidden></p>
+        <p id="detail-error" class="error" role="alert"></p>
+
+        <div class="columns">
+          <div>
+            <section aria-labelledby="connect-heading">
+              <h2 id="connect-heading">Connect over SSH</h2>
+              <ol class="steps">
+                <li>
+                  <div class="step-title">
+                    <p>Add this to <code>~/.ssh/config</code> on your computer</p>
+                    <button type="button" class="button quiet" data-copy="ssh-config">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                  <pre id="ssh-config" tabindex="0" aria-label="SSH config"></pre>
+                  <p class="hint">
+                    If your key has a custom file name, add an <code>IdentityFile</code> line under
+                    both <code>Host</code> entries.
+                  </p>
+                </li>
+                <li>
+                  <div class="step-title">
+                    <p>Add these host keys to <code>~/.ssh/known_hosts</code></p>
+                    <button type="button" class="button quiet" data-copy="ssh-known-hosts">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                  <pre id="ssh-known-hosts" tabindex="0" aria-label="Known hosts"></pre>
+                </li>
+                <li>
+                  <div class="step-title">
+                    <p>Check the connection in a terminal</p>
+                    <button type="button" class="button quiet" data-copy="ssh-command">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                  <pre id="ssh-command" tabindex="0" aria-label="SSH command"></pre>
+                </li>
+              </ol>
+            </section>
+
+            <section aria-labelledby="apps-heading">
+              <h2 id="apps-heading">Open it in a desktop app</h2>
+              <p>
+                Once SSH works, clone each repository into its own folder under
+                <code>/workspace</code>.
+              </p>
+              <dl class="apps">
+                <dt>Claude Desktop</dt>
+                <dd>
+                  In the Code tab, open the environment menu, choose Add SSH connection and enter
+                  <code data-ssh-host></code>. Choose a folder on the host.
+                </dd>
+                <dt>Codex</dt>
+                <dd>
+                  Enable device code login in your ChatGPT security settings or ask your ChatGPT
+                  workspace admin to enable it. Then run <code>codex login --device-auth</code> in
+                  the workspace. In ChatGPT Desktop, enable <code data-ssh-host></code> under
+                  Settings → Connections and choose a remote folder.
+                </dd>
+                <dt>OpenCode</dt>
+                <dd>
+                  On your computer, run
+                  <code>ssh -L 127.0.0.1:49375:127.0.0.1:49374 <span data-ssh-host></span></code>.
+                  In that session, run <code>opencode pair --url http://127.0.0.1:49375</code>.
+                  Paste the one-time link into the app's server address field. Keep SSH open.
+                </dd>
+                <dt>T3 Code</dt>
+                <dd>
+                  Go to Settings → Environments → Add environment → SSH and enter
+                  <code data-ssh-host></code>. Sign in to the agents you use inside the workspace.
+                </dd>
+              </dl>
+            </section>
+          </div>
+
+          <div>
+            <section aria-labelledby="resources-heading">
+              <h2 id="resources-heading">Resources</h2>
+              <dl class="facts">
+                <dt>Profile</dt>
+                <dd id="detail-profile"></dd>
+                <dt>CPU limit</dt>
+                <dd id="detail-cpu"></dd>
+                <dt>Memory limit</dt>
+                <dd id="detail-memory"></dd>
+                <dt>Requested storage</dt>
+                <dd id="detail-storage"></dd>
+                <dt>Hardware</dt>
+                <dd id="detail-hardware"></dd>
+                <dt>Created</dt>
+                <dd id="detail-created"></dd>
+                <dt class="wide">Image</dt>
+                <dd class="wide"><code id="detail-image"></code></dd>
+              </dl>
+              <p class="hint">
+                The storage request covers <code>/workspace</code>. Disk space is neither reserved
+                nor capped. Losing the node can erase both your home and project files.
+              </p>
+            </section>
+
+            <section aria-labelledby="keys-heading">
+              <h2 id="keys-heading">SSH keys</h2>
+              <ul id="detail-keys" class="keys"></ul>
+              <button id="replace-keys" type="button" class="button">Replace keys</button>
+            </section>
+          </div>
+        </div>
+      </article>
+
+      <form id="launch" novalidate hidden>
+        <h1 id="launch-heading" tabindex="-1">New workspace</h1>
+        <p id="options-status" role="status">Loading profiles</p>
+
+        <div id="launch-fields" hidden>
+          <fieldset>
+            <legend>Profile</legend>
+            <p class="hint">
+              Every built-in profile includes Claude Code, Codex, OpenCode and T3 Code. You can run
+              several at once with your own accounts.
+            </p>
+            <div id="profile-choices" class="choices"></div>
+          </fieldset>
+
+          <div class="field">
+            <label for="launch-name">Name</label>
+            <input
+              id="launch-name"
+              required
+              maxlength="32"
+              pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
+              title="Use lowercase letters, digits and hyphens. Start and end with a letter or digit."
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              aria-describedby="launch-name-hint"
+            />
+            <p id="launch-name-hint" class="hint">
+              Lowercase letters, digits and hyphens. A workspace named <code>app</code> becomes the
+              SSH host <code>workspace-app</code>.
+            </p>
+          </div>
+
+          <div class="field">
+            <label for="launch-keys">SSH public keys</label>
+            <textarea
+              id="launch-keys"
+              class="code"
+              rows="3"
+              required
+              placeholder="ssh-ed25519 AAAA..."
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              aria-describedby="launch-keys-hint"
+            ></textarea>
+            <p id="launch-keys-hint" class="hint">
+              One key per line, up to 10. Paste the contents of a <code>.pub</code> file such as
+              <code>~/.ssh/id_ed25519.pub</code>, never a private key.
+            </p>
+          </div>
+
+          <fieldset>
+            <legend>Resources</legend>
+            <p class="hint">
+              Agents share the CPU and memory limits. Resource settings are fixed at launch.
+            </p>
+            <div class="resources">
+              <div class="field">
+                <label for="launch-cpu">CPU limit</label>
+                <input
+                  id="launch-cpu"
+                  type="number"
+                  step="0.1"
+                  required
+                  aria-describedby="launch-cpu-hint"
+                />
+                <p id="launch-cpu-hint" class="hint"></p>
+              </div>
+              <div class="field">
+                <label for="launch-memory">Memory limit</label>
+                <input
+                  id="launch-memory"
+                  type="number"
+                  step="0.5"
+                  required
+                  aria-describedby="launch-memory-hint"
+                />
+                <p id="launch-memory-hint" class="hint"></p>
+              </div>
+              <div class="field">
+                <label for="launch-storage">Requested storage</label>
+                <input
+                  id="launch-storage"
+                  type="number"
+                  step="1"
+                  required
+                  aria-describedby="launch-storage-hint storage-hint"
+                />
+                <p id="launch-storage-hint" class="hint"></p>
+              </div>
+              <div class="field">
+                <label for="launch-hardware">Hardware</label>
+                <select id="launch-hardware"></select>
+                <p id="gpu-hint" class="hint" hidden>
+                  Waits until an x86 node with a free GPU is available.
+                </p>
+              </div>
+            </div>
+            <p id="storage-hint" class="hint">
+              The storage request covers <code>/workspace</code>. Disk space is neither reserved nor
+              capped. Losing the node can erase both your home and project files.
+            </p>
+          </fieldset>
+
+          <div class="field">
+            <label for="launch-image">Custom image (optional)</label>
+            <input
+              id="launch-image"
+              class="code"
+              placeholder="ghcr.io/owner/name@sha256:..."
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              aria-describedby="launch-image-hint"
+            />
+            <p id="launch-image-hint" class="hint">
+              Use a trusted image from <span id="image-registries"></span> pinned by digest. It
+              replaces the profile's tools and can read your files and credentials. Include
+              <code>/usr/sbin/sshd</code>, <code>/bin/sh</code>, env, grep, tr and a
+              <code>sandbox</code> user with UID and GID 1000, a login shell and home
+              <code>/home/sandbox</code>.
+            </p>
+          </div>
+
+          <p id="launch-error" class="error" role="alert"></p>
+          <button id="launch-submit" class="button primary">Launch workspace</button>
+        </div>
+      </form>
+    </main>
+
+    <dialog id="suspend-dialog" aria-labelledby="suspend-heading">
+      <form novalidate>
+        <h2 id="suspend-heading">Suspend <span data-target-name></span>?</h2>
+        <p>
+          Every process stops, including running agents, terminals and dev servers. Files in
+          <code>/tmp</code> are lost.
+        </p>
+        <p>
+          Files in <code>/workspace</code> and <code>/home/sandbox</code> stay, including saved
+          credentials.
+        </p>
+        <p class="error" role="alert"></p>
+        <div class="actions">
+          <button type="button" class="button" command="close" commandfor="suspend-dialog">
+            Cancel
+          </button>
+          <button class="button primary">Stop processes and suspend</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="keys-dialog" aria-labelledby="replace-heading">
+      <form novalidate>
+        <h2 id="replace-heading">Replace keys for <span data-target-name></span></h2>
+        <p>
+          Include every key you want to keep. Key changes can take time. A removed key you use in
+          another workspace may still work here until this workspace refreshes its keys. Suspend
+          this workspace to close existing sessions.
+        </p>
+        <div class="field">
+          <label for="new-keys">SSH public keys</label>
+          <textarea
+            id="new-keys"
+            class="code"
+            rows="4"
+            required
+            placeholder="ssh-ed25519 AAAA..."
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-describedby="new-keys-hint"
+          ></textarea>
+          <p id="new-keys-hint" class="hint">One <code>.pub</code> key per line, up to 10.</p>
+        </div>
+        <p class="error" role="alert"></p>
+        <div class="actions">
+          <button type="button" class="button" command="close" commandfor="keys-dialog">
+            Cancel
+          </button>
+          <button class="button primary">Replace keys</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="delete-dialog" aria-labelledby="delete-heading">
+      <form novalidate>
+        <h2 id="delete-heading">Delete <span data-target-name></span>?</h2>
+        <p>Deletion is permanent. You lose</p>
+        <ul>
+          <li>all files in <code>/workspace</code>, including work you haven't pushed</li>
+          <li>
+            all files in <code>/home/sandbox</code>, including saved agent sign-ins and other
+            credentials
+          </li>
+          <li>the workspace's SSH host key</li>
+        </ul>
+        <p>
+          There is no backup. Afterwards, remove <code data-target-host></code> from your
+          <code>~/.ssh/config</code>.
+        </p>
+        <div class="field">
+          <label for="delete-name">Type <strong data-target-name></strong> to confirm</label>
+          <input
+            id="delete-name"
+            required
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+        </div>
+        <p class="error" role="alert"></p>
+        <div class="actions">
+          <button type="button" class="button" command="close" commandfor="delete-dialog">
+            Cancel
+          </button>
+          <button id="delete-submit" class="button danger-solid">Delete workspace</button>
+        </div>
+      </form>
+    </dialog>
+
+    <p id="copy-status" class="visually-hidden" role="status"></p>
+
+    <template id="workspace-item">
+      <li>
+        <a>
+          <svg class="icon" aria-hidden="true"><use /></svg>
+          <span class="item-name"></span>
+          <span class="item-meta muted"></span>
+        </a>
+      </li>
+    </template>
+
+    <template id="profile-choice">
+      <label class="choice">
+        <input type="radio" name="profile" required />
+        <svg class="icon" aria-hidden="true"><use /></svg>
+        <span class="choice-name"></span>
+        <span class="choice-text muted"></span>
+      </label>
+    </template>
+  </body>
+</html>

@@ -17,6 +17,7 @@
     "*/*/vite.main.config.ts",
     "*/*/vite.preload.config.ts",
     "*/*/e2e/*.test.ts",
+    "packages/sandbox/gateway/cmd/workspace/portal/*.js",
     "scripts/*/*.ts"
   ]
 }
