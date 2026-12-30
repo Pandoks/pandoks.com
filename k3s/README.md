@@ -139,6 +139,19 @@ resources, and `CLUSTERS` ships with `count: 0` everywhere. On `dev`, slot `2` i
 Tailscale device) at `10.0.1.2`. Shared etcd scrape targets assume the first three control-plane
 slots (`10.0.1.2-4`) at the default `10.0.0.0/16` CIDR.
 
+Count all machines with the `control-plane` role across pools. For
+[high availability](https://docs.k3s.io/datastore/ha-embedded), start with 3 on separate hosts on
+the same low-latency private network. Two must be available for writes, so one can fail. Four still
+tolerate only one failure, so use 5 to keep a majority if a second server fails during maintenance.
+Electing a new leader can briefly pause writes. For dev, a single server is enough if downtime is
+acceptable.
+
+K3s servers can also run applications by default. With 3 machines, use all 3 as servers if the apps
+fit on 2 after reserving
+[CPU and memory for K3s](https://docs.k3s.io/installation/requirements#server-sizing-guide). Add
+workers for capacity and leave room for a node failure. For example, 10 machines could run as 3
+servers and 7 workers, and 30 as 3 servers and 27 workers.
+
 - **Add, scale, or start nodes** — set `{ machine, count }` rows under `pools`, using `count: 0` to
   disable a row. Pulumi reads existing slots and `Release` receipts from `pulumi stack export`.
   Growing or replacing picks the lowest free slot numbers from 2 to 99, giving each cluster a
@@ -388,7 +401,7 @@ patches in its etcd endpoints with a `HelmChartConfig` because they're environme
 
 ```
 k3s/bootstrap/core/kube-prometheus-stack.yaml  → monitoring namespace, HelmChart
-k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig with k3d control plane IPs (172.30.0.4-6)
+k3s/overlays/local/prom-etcd-config.yaml       → HelmChartConfig that finds the k3d control plane by label
 k3s/overlays/shared/prom-etcd-config.yaml      → HelmChartConfig with control plane IPs (10.0.1.2-4)
 k3s/base/core/monitoring.yaml                  → Grafana Service and ExternalSecret
 k3s/overlays/<stage>/<stage>-patch.yaml        → Tailscale access to <stage>-grafana (dev and prod)
@@ -399,11 +412,13 @@ k3s/base/monitoring/                           → HAProxy Grafana dashboards
 
 k3s embedded etcd requires `--etcd-expose-metrics` flag to expose metrics on port 2381:
 
-- **k3d**: Set via `--k3s-arg "--etcd-expose-metrics@server:*"` in `scripts/cluster/k3d.sh`
+- **k3d**: Set via `--k3s-arg "--etcd-expose-metrics@server:*"` in `scripts/cluster/k3d.sh`, with
+  `--cluster-init@server:0` so the single server runs etcd instead of SQLite
 - **Cloud-init**: Set in `infra/vps/cloud-config.yaml`
 
-The kube-prometheus-stack `kubeEtcd.endpoints` must list control plane IPs explicitly because k3s
-doesn't create pods with `component=etcd` labels (embedded etcd).
+K3s doesn't create pods with `component=etcd` labels (embedded etcd), so the cloud overlays list
+control plane IPs in `kubeEtcd.endpoints`. k3d's IPs change, so the local overlay scrapes nodes
+labeled `node-role.kubernetes.io/etcd`.
 
 ### Grafana Datasource Provisioning
 
