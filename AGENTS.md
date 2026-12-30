@@ -199,6 +199,9 @@ Before calling infra, cluster, or tooling work done, check:
   declarations with destructured parameters; ones reusable outside this program (no knowledge of its
   resources, SSM layout, state machine, or files) go in `packages/infra`, imported as
   `@pandoks.com/infra/<file>`. `Promise.all` instead of awaiting in loops.
+- **`apps/web` fonts:** text never flashes or changes font, however slow the connection. Each page
+  inlines the characters it uses until every full font has loaded, and clicks before then load the
+  next page's HTML. Prove font, preload, and navigation changes with the full fonts blocked.
 - **Go:** justify every `#nosec` or `//nolint` inline.
 - **Containers and manifests:** pin Dockerfile bases, third-party images, and chart defaults as
   `image:tag@sha256:…` in files a Renovate manager matches; no image lock files. Images in raw

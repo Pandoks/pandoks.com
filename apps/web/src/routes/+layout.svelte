@@ -1,30 +1,32 @@
 <script lang="ts">
   import '../app.css';
   import { page } from '$app/state';
-  import { afterNavigate, goto } from '$app/navigation';
+  import { afterNavigate, goto, onNavigate } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { onMount } from 'svelte';
   import { setVimState } from '#lib/vim.svelte.js';
-  import { FONTS, FONT_FAMILIES, type FontKey } from '#lib/fonts.js';
+  import { FONTS } from '#lib/fonts.js';
   import type { LayoutProps } from './$types';
 
   const { children }: LayoutProps = $props();
 
-  onMount(() => {
-    const criticalFonts = [
-      ...document.querySelectorAll<HTMLStyleElement>('style[data-critical-font]')
-    ].map((element) => ({ element, ...FONTS[element.dataset.criticalFont as FontKey] }));
+  let fontsLoaded = false;
 
-    for (const family of Object.keys(FONT_FAMILIES)) {
-      const familyFonts = criticalFonts.filter((font) => font.family === family);
+  onMount(async () => {
+    await Promise.all(
+      Object.values(FONTS).map(({ family, style }) =>
+        document.fonts.load(`${style} 1em "${family}"`)
+      )
+    );
+    for (const style of document.querySelectorAll('style[data-critical-font]')) style.remove();
+    fontsLoaded = true;
+  });
 
-      // NOTE: remove a family's subsets together, a lone italic one renders upright text in italics
-      void Promise.all(
-        familyFonts.map(({ style }) => document.fonts.load(`${style} 1em "${family}"`))
-      ).then(() => {
-        for (const { element } of familyFonts) element.remove();
-      });
-    }
+  // NOTE: a page only inlines its own characters, so until the full fonts load, open the next page from its HTML
+  onNavigate(({ to }) => {
+    if (fontsLoaded || !to) return;
+    location.href = to.url.href;
+    return new Promise(() => {});
   });
 
   const navLinks = [

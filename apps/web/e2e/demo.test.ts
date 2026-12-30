@@ -47,22 +47,31 @@ test('the wallet spotlight turns on only near the wallets', async ({ page }) => 
   await expect(wallet).toHaveCSS('background-image', 'none');
 });
 
-test('a post keeps its inlined fonts until its whole font family has loaded', async ({ page }) => {
-  let releaseItalic = () => {};
-  const italicReleased = new Promise<void>((resolve) => (releaseItalic = resolve));
-  await page.route('**/fonts/EBGaramond-Italic.woff2', async (route) => {
-    await italicReleased;
+test('pages never fall back to another font while the full fonts load', async ({ page }) => {
+  let releaseFonts = () => {};
+  const fontsReleased = new Promise<void>((resolve) => (releaseFonts = resolve));
+  await page.route('**/fonts/*-Italic.woff2', async (route) => {
+    await fontsReleased;
     await route.continue();
   });
 
   await page.goto('/blog/the-human-experience', { waitUntil: 'domcontentloaded' });
-  const inlinedGaramond = page.locator('style[data-critical-font^="garamond"]');
-  await expect(page.locator('style[data-critical-font="inter"]')).toHaveCount(0);
+  await expect(async () => {
+    await page.keyboard.press('l');
+    await expect(page.getByRole('link', { name: 'Work' })).toHaveClass(/bg-highlight/, {
+      timeout: 100
+    });
+  }).toPass();
   await page.evaluate(() => document.fonts.load('1em "EB Garamond"'));
-  await expect(inlinedGaramond).toHaveCount(2);
+  const inlinedFonts = page.locator('style[data-critical-font]');
+  await expect(inlinedFonts).toHaveCount(3);
 
-  releaseItalic();
-  await expect(inlinedGaramond).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL('/work');
+  await expect(inlinedFonts).toHaveCount(2);
+
+  releaseFonts();
+  await expect(inlinedFonts).toHaveCount(0);
 });
 
 test('fonts are cached by the browser', async ({ request }) => {
