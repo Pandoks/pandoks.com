@@ -672,7 +672,15 @@ const { chromium } = require("playwright-core");
 		mustSSH(aliceConfig, alice.SSH.Host, "echo "+emptyVideo+" | base64 -d | gunzip >/workspace/empty.avi")
 		_, err = runSSH(aliceConfig, alice.SSH.Host, "sandbox-run video-frame /workspace/empty.avi /workspace/empty.png")
 		Expect(err).To(MatchError(ContainSubstring("phase=Failed")))
+		failedRun := findKeptRun(err)
+		Expect(listToolRuns(aliceConfig, alice)).To(ContainElement(toolRun{Name: failedRun, Tool: "video-frame", Phase: "Failed"}))
+		Expect(extractFrame(aliceConfig, alice, "blocked.png")).To(MatchError(ContainSubstring("sandbox-run delete " + failedRun)))
+
+		mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run delete "+failedRun)
 		Expect(listToolRuns(aliceConfig, alice)).NotTo(ContainElement(HaveField("Tool", "video-frame")))
+		waitForWorkerRemoval(failedRun)
+		Expect(extractFrame(aliceConfig, alice, "retried.png")).To(Succeed())
+		expectGreenFrame("retried.png")
 
 		setTools()
 		Expect(extractFrame(aliceConfig, alice, "revoked.png")).To(notAuthorized)

@@ -255,7 +255,6 @@ while :; do
       break
       ;;
     phase=*)
-      KEEP_RUN=0
       die "run ${run} failed (${state})"
       ;;
     *)
