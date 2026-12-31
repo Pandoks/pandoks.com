@@ -49,13 +49,6 @@ set -eu
 
 cleanup() {
   trap '' HUP INT QUIT TERM
-
-  # NOTE: only an unreaped child still has this parent, so a recycled PID is never killed.
-  if { read -r _ _ _ cleanup_parent _ < "/proc/${!:-0}/stat"; } 2> /dev/null && [ "${cleanup_parent}" = "$$" ]; then
-    kill -KILL "$!"
-    wait "$!" || true
-  fi
-
   rm -f "${download}"
 }
 
@@ -71,8 +64,15 @@ if [ ! -x "${binary}" ]; then
   trap 'exit 131' QUIT
   trap 'exit 143' TERM
   download=$(trap '' HUP INT QUIT TERM && mktemp "${binary}.XXXXXX")
-  curl -fsSL -o "${download}" "${url}" &
+
+  # NOTE: the kernel kills curl when this shell exits; dash reaps after any builtin, so kill "$!" can miss.
+  {
+    setpriv --pdeathsig KILL sh -s -- "$$" "${url}" << 'DOWNLOAD' &
+[ "${PPID}" = "$1" ] && exec curl -fsSL "$2"
+DOWNLOAD
+  } > "${download}"
   wait "$!"
+
   printf '%s  %s\n' "${checksum}" "${download}" | sha256sum -c - > /dev/null
   chmod 755 "${download}"
   mv "${download}" "${binary}"
