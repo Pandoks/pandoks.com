@@ -1045,7 +1045,9 @@ EOF`), "\n")
 		receipts := func() string {
 			GinkgoHelper()
 			return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "exec", private.ID, "-c", "ardia", "--",
-				"find", "/tmp", "-type", "f", "(", "-path", "/tmp/playwright-artifacts-*/*", "-o", "-path", "/tmp/custom/*", ")", "-exec", "grep", "-lx", "private-receipt", "{}", ";")
+				"find", "/tmp", "-mindepth", "1",
+				"!", "-path", "/tmp/playwright-artifacts-*", "!", "-path", "/tmp/custom", "!", "-path", "/tmp/custom/*", "-prune",
+				"-o", "-type", "f", "-exec", "grep", "-lx", "private-receipt", "{}", ";")
 		}
 		Expect(strings.Fields(receipts())).To(ConsistOf(HavePrefix("/tmp/playwright-artifacts-"), HavePrefix("/tmp/custom/")))
 		Expect(visitShop(privateConfig, private, "quit")).To(Equal([]string{signedIn}))
