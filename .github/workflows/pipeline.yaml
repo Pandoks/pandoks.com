@@ -54,6 +54,10 @@ on:
         description: 'Image · sandbox-ardia'
         type: boolean
         default: false
+      sandbox-ml-gpu:
+        description: 'Image · sandbox-ml-gpu'
+        type: boolean
+        default: false
       workspace-coding:
         description: 'Image · workspace-coding'
         type: boolean

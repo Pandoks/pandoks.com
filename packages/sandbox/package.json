@@ -15,6 +15,8 @@
     "local:build:workspace-web": "docker build -f ./Dockerfile --target workspace-web ../../ -t localhost:12345/workspace-web:latest",
     "local:build:workspace-access": "docker build -f ./gateway/cmd/workspace/Dockerfile ../../ -t localhost:12345/workspace-access:latest",
     "local:build:workspace-ardia": "docker build -f ./ardia/Dockerfile ../../ -t localhost:12345/workspace-ardia:latest",
+    "local:ml-gpu:build": "docker build --platform linux/amd64 -f ./ml-gpu/Dockerfile ../../ -t localhost:12345/sandbox-ml-gpu:latest",
+    "local:ml-gpu:push": "docker push localhost:12345/sandbox-ml-gpu:latest",
     "local:push": "pnpm run /^local:push:/",
     "local:push:image": "docker push localhost:12345/sandbox:latest",
     "local:push:gateway": "docker push localhost:12345/sandbox-gateway:latest",

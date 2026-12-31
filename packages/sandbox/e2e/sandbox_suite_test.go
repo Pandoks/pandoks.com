@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	sandboxImage, gatewayImage, blenderImage, ardiaImage                                string
+	sandboxImage, gatewayImage, blenderImage, ardiaImage, mlGPUImage                    string
 	workspaceCodingImage, workspaceBlenderImage, workspaceVideoImage, workspaceWebImage string
 	workspaceArdiaImage                                                                 string
 )
@@ -21,6 +21,7 @@ func init() {
 	flag.StringVar(&sandboxImage, "sandbox-image", "ghcr.io/pandoks/sandbox:latest", "Sandbox image to test")
 	flag.StringVar(&gatewayImage, "sandbox-gateway-image", "ghcr.io/pandoks/sandbox-gateway:latest", "Sandbox gateway image to test")
 	flag.StringVar(&blenderImage, "sandbox-blender-image", "ghcr.io/pandoks/sandbox-blender:latest", "Sandbox blender image to test")
+	flag.StringVar(&mlGPUImage, "sandbox-ml-gpu-image", "ghcr.io/pandoks/sandbox-ml-gpu:latest", "PyTorch worker image to test")
 	flag.StringVar(&ardiaImage, "sandbox-ardia-image", "ghcr.io/pandoks/sandbox-ardia:latest", "Sandbox ardia script image to test")
 	flag.StringVar(&workspaceCodingImage, "workspace-coding-image", "ghcr.io/pandoks/workspace-coding:latest", "Coding workspace image to test")
 	flag.StringVar(&workspaceBlenderImage, "workspace-blender-image", "ghcr.io/pandoks/workspace-blender:latest", "Blender workspace image to test")
@@ -46,6 +47,7 @@ var _ = SynchronizedBeforeSuite(func() {
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox:${ImageTag}", sandboxImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-gateway:${ImageTag}", gatewayImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-blender:${ImageTag}", blenderImage)
+	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-ml-gpu:${ImageTag}", mlGPUImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-ardia:${ImageTag}", ardiaImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/workspace-coding:${ImageTag}", workspaceCodingImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/workspace-blender:${ImageTag}", workspaceBlenderImage)

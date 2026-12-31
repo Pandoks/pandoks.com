@@ -19,6 +19,9 @@ patches:
         path: /spec/podTemplate/metadata/labels/app.kubernetes.io~1name
         value: sandbox-worker
       - op: add
+        path: /spec/podTemplate/spec/priorityClassName
+        value: sandbox-tool
+      - op: add
         path: /spec/podTemplate/spec/restartPolicy
         value: Never
       - op: add

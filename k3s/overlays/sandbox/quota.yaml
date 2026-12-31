@@ -1,3 +1,12 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: sandbox-tool
+value: 0
+preemptionPolicy: Never
+description: Disposable sandbox tool workers, which have their own quota.
+---
+# NOTE: Kubernetes rejects ephemeral-storage in a quota scoped by PriorityClass, so all pods share this one.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -5,13 +14,46 @@ metadata:
   namespace: sandbox
 spec:
   hard:
+    requests.ephemeral-storage: 4Gi
+    limits.ephemeral-storage: 64Gi
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: sandbox-workspaces
+  namespace: sandbox
+spec:
+  scopeSelector:
+    matchExpressions:
+      - scopeName: PriorityClass
+        operator: NotIn
+        values:
+          - sandbox-tool
+  hard:
     pods: '8'
     requests.cpu: '2'
     requests.memory: 2Gi
-    requests.ephemeral-storage: 2Gi
     limits.cpu: '16'
     limits.memory: 16Gi
-    limits.ephemeral-storage: 32Gi
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: sandbox-tools
+  namespace: sandbox
+spec:
+  scopeSelector:
+    matchExpressions:
+      - scopeName: PriorityClass
+        operator: In
+        values:
+          - sandbox-tool
+  hard:
+    pods: '8'
+    requests.cpu: '2'
+    requests.memory: 2Gi
+    limits.cpu: '16'
+    limits.memory: 16Gi
 ---
 apiVersion: v1
 kind: LimitRange

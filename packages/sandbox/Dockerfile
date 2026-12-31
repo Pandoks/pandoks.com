@@ -35,9 +35,10 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
     esac \
     && claude_base="https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/${CLAUDE_CODE_VERSION}" \
     && claude_sha="$(curl -fsSL "${claude_base}/manifest.json" | jq -er --arg p "${claude_platform}" '.platforms[$p].checksum')" \
-    && curl -fsSL -o /usr/local/bin/claude "${claude_base}/${claude_platform}/claude" \
-    && printf '%s  /usr/local/bin/claude\n' "${claude_sha}" | sha256sum -c - \
-    && chmod 0755 /usr/local/bin/claude \
+    && curl -fsSL -o /usr/local/lib/claude "${claude_base}/${claude_platform}/claude" \
+    && printf '%s  /usr/local/lib/claude\n' "${claude_sha}" | sha256sum -c - \
+    && chmod 0755 /usr/local/lib/claude \
+    && ln -s ../lib/claude /usr/local/bin/claude \
     && corepack enable pnpm \
     && git config --system credential.https://github.com.helper /usr/local/bin/sandbox-github-token \
     && groupmod -n sandbox node \
@@ -93,6 +94,14 @@ RUN arch="$(node -p process.arch)" \
         "codex@npm:@openai/codex@${CODEX_VERSION}-linux-${arch}" \
         "opencode@npm:@opencode/cli-linux-${arch}@${OPENCODE_VERSION}"
 
+FROM golang:1.27.5-trixie@sha256:523e75d7317f946a01ec5c2be132f9b54a7440a23c82cc1c05410652921e8001 AS compute-mcp
+
+WORKDIR /src
+COPY packages/sandbox/gateway/go.mod packages/sandbox/gateway/go.sum ./
+COPY packages/sandbox/gateway/cmd/compute ./cmd/compute
+
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/compute-mcp ./cmd/compute
+
 FROM sandbox AS t3
 
 # renovate: datasource=github-releases depName=pingdotgg/t3code
@@ -130,10 +139,49 @@ COPY --from=agent-clis /opt/agent-clis /opt/agent-clis
 COPY --from=t3 /tmp/t3 /opt/t3
 
 RUN ln -s /opt/t3/t3 /usr/local/bin/t3 \
-    && ln -s /opt/agent-clis/node_modules/codex/vendor/*/bin/codex /usr/local/bin/codex \
-    && ln -s /opt/agent-clis/node_modules/opencode/bin/opencode /usr/local/bin/opencode
+    && ln -s /opt/agent-clis/node_modules/codex/vendor/*/bin/codex /usr/local/bin/codex
 
 COPY --chmod=755 ./packages/sandbox/workspace-display.sh /usr/local/bin/workspace-display
+COPY --from=compute-mcp /out/compute-mcp /usr/local/bin/compute-mcp
+
+COPY --chmod=755 <<'SCRIPT' /usr/local/lib/claude-launcher
+#!/bin/sh
+set -eu
+
+# NOTE: Claude Code has no additive system setting for stdio servers, so add ours once, on first use.
+marker="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/.compute-mcp-added"
+case "${1:-} ${2:-}" in
+  '-v '* | '--version '* | 'mcp add'*) ;;
+  *)
+    if [ -e /etc/workspace/run_token ] && [ ! -e "${marker}" ]; then
+      if /usr/local/lib/claude mcp add --scope user compute -- /usr/local/bin/compute-mcp < /dev/null > /dev/null; then
+        touch "${marker}" || printf '%s\n' 'Could not mark Claude compute setup complete.' >&2
+      fi
+    fi
+    ;;
+esac
+
+exec /usr/local/lib/claude "$@"
+SCRIPT
+
+COPY --chmod=755 <<'SCRIPT' /usr/local/bin/opencode
+#!/bin/sh
+set -eu
+
+# NOTE: /etc/opencode and OPENCODE_CONFIG both outrank the user's global config, so step aside if that mentions compute.
+global="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/opencode}"
+if [ -e /etc/workspace/opencode.json ] && [ -z "${OPENCODE_CONFIG:-}" ] \
+  && ! grep -qs '"compute"' "${global}/opencode.json" "${global}/opencode.jsonc"; then
+  export OPENCODE_CONFIG=/etc/workspace/opencode.json
+fi
+
+exec /opt/agent-clis/node_modules/opencode/bin/opencode "$@"
+SCRIPT
+
+# NOTE: only managed workspaces mount /etc/workspace, so offline claims load no compute server.
+RUN ln -sf ../lib/claude-launcher /usr/local/bin/claude \
+    && mkdir /etc/codex \
+    && ln -s /etc/workspace/codex.toml /etc/codex/config.toml
 
 USER 1000:1000
 
@@ -258,6 +306,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         xdotool \
     && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
 
+COPY --from=workspace-coding /etc/codex /etc/codex
 COPY --from=workspace-coding /etc/gitconfig /etc/gitconfig
 COPY --from=workspace-coding /opt/agent-clis /opt/agent-clis
 COPY --from=workspace-coding /opt/t3 /opt/t3

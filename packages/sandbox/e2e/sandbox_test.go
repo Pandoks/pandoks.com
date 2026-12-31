@@ -360,12 +360,15 @@ spec:
 			}
 		})
 
-		It("enforces the container limit and namespace quota at admission", func() {
+		It("reserves capacity for tool workers and enforces shared disk limits at admission", func() {
 			for _, test := range []struct {
-				request, limit, message string
+				priority, cpu, request, limit, message string
 			}{
-				{"256Mi", "5Gi", "maximum ephemeral-storage usage per Container is 4Gi"},
-				{"3Gi", "3Gi", "exceeded quota: sandbox-quota"},
+				{"", "250m", "256Mi", "5Gi", "maximum ephemeral-storage usage per Container is 4Gi"},
+				{"", "250m", "3Gi", "3Gi", "exceeded quota: sandbox-quota"},
+				// The warm sandbox uses some workspace CPU, leaving only the tool quota with two CPUs free.
+				{"", "1", "256Mi", "256Mi", "exceeded quota: sandbox-workspaces"},
+				{"sandbox-tool", "1", "256Mi", "256Mi", ""},
 			} {
 				manifest := fmt.Sprintf(`apiVersion: v1
 kind: Pod
@@ -373,6 +376,7 @@ metadata:
   name: %s
   namespace: %s
 spec:
+  priorityClassName: %q
   runtimeClassName: gvisor
   automountServiceAccountToken: false
   securityContext:
@@ -380,7 +384,8 @@ spec:
     seccompProfile:
       type: RuntimeDefault
   containers:
-    - name: sandbox
+    - &worker
+      name: sandbox
       image: %s
       securityContext:
         allowPrivilegeEscalation: false
@@ -388,16 +393,22 @@ spec:
           drop: [ALL]
       resources:
         requests:
-          cpu: 250m
+          cpu: "%s"
           memory: 256Mi
           ephemeral-storage: %s
         limits:
           cpu: '2'
           memory: 2Gi
           ephemeral-storage: %s
-`, uniqueName("resources"), sandboxNamespace, sandboxImage, test.request, test.limit)
+    - <<: *worker
+      name: helper
+`, uniqueName("resources"), sandboxNamespace, test.priority, sandboxImage, test.cpu, test.request, test.limit)
 				_, err := e2e.Run(manifest, "kubectl", "create", "--dry-run=server", "-f", "-")
-				Expect(err).To(MatchError(ContainSubstring(test.message)))
+				if test.message == "" {
+					Expect(err).NotTo(HaveOccurred())
+				} else {
+					Expect(err).To(MatchError(ContainSubstring(test.message)))
+				}
 			}
 		})
 
@@ -1396,10 +1407,10 @@ for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
 			}).WithTimeout(30 * time.Second).Should(Succeed())
 		})
 
-		It("leaves blender-gpu runs Unschedulable without GPUs and cleans up cleanly", func() {
-			parent := createToolParent("blender-gpu")
+		DescribeTable("leaves GPU runs Unschedulable without GPUs and cleans up cleanly", func(tool string, image *string, args string) {
+			parent := createToolParent(tool)
 
-			childOut, err := runCLI("BLENDER", "local", "exec", parent, "--", "sandbox-run", "--detach", "blender-gpu")
+			childOut, err := runCLI("input", "local", "exec", parent, "--", "sandbox-run", "--detach", tool)
 			Expect(err).NotTo(HaveOccurred())
 			childRun := strings.TrimSpace(childOut)
 			Expect(childRun).To(HavePrefix("run-"))
@@ -1410,7 +1421,7 @@ for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
 				g.Expect(statusErr).NotTo(HaveOccurred())
 				if status.Phase != "Pending" {
 					logs, _ := runCLI("", "local", "logs", childRun)
-					return StopTrying(fmt.Sprintf("blender-gpu run %s reached %s (%s)\n%s", childRun, status.Phase, status.Reason, logs))
+					return StopTrying(fmt.Sprintf("%s run %s reached %s (%s)\n%s", tool, childRun, status.Phase, status.Reason, logs))
 				}
 				g.Expect(status.Reason).To(Equal("Unschedulable"))
 				return nil
@@ -1430,7 +1441,7 @@ for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
 					`{.spec.containers[*].image}|{.spec.containers[0].args[*]}|`+
 					`{.spec.containers[0].resources.requests.nvidia\.com/gpu}|{.spec.containers[0].resources.limits.nvidia\.com/gpu}`)
 			Expect(podFields).To(Equal("Pending|Unschedulable||sandbox-worker|gvisor|amd64|Exists|NoSchedule|" +
-				blenderImage + "|/usr/local/bin/sandbox-blender --gpu|1|1"))
+				*image + "|" + args + "|1|1"))
 
 			deleteOut, err := runCLI("", "local", "exec", parent, "--", "sandbox-run", "delete", childRun)
 			Expect(err).NotTo(HaveOccurred())
@@ -1439,6 +1450,9 @@ for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
 
 			_, err = runCLI("", "local", "delete", parent)
 			Expect(err).NotTo(HaveOccurred())
-		})
+		},
+			Entry("Blender", "blender-gpu", &blenderImage, "/usr/local/bin/sandbox-blender --gpu"),
+			Entry("PyTorch", "ml-gpu", &mlGPUImage, ""),
+		)
 	})
 })

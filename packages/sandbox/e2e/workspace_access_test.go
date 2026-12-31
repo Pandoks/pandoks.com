@@ -343,6 +343,52 @@ Host *
 		}).Should(Equal("reached\n"))
 	})
 
+	It("exposes the default cluster tools to an agent without assigning any private device", func() {
+		for _, view := range []workspaceView{alice, bob} {
+			Expect(view.Tools).To(ConsistOf("ardia", "blender", "video-frame"))
+			Expect(view.DeviceByTool).To(BeEmpty())
+		}
+		Expect(mustSSH(aliceConfig, alice.SSH.Host, "codex mcp get compute --json")).To(ContainSubstring("/usr/local/bin/compute-mcp"))
+		Expect(mustSSH(aliceConfig, alice.SSH.Host, "claude mcp get compute")).To(ContainSubstring("Connected"))
+		Eventually(func() (string, error) {
+			return runSSH(aliceConfig, alice.SSH.Host, "opencode mcp list 2>&1")
+		}).WithTimeout(30 * time.Second).Should(MatchRegexp(`compute\s+connected`))
+		mustSSH(aliceConfig, alice.SSH.Host, "opencode service stop")
+
+		mustSSH(aliceConfig, alice.SSH.Host, "echo "+greenVideo+" | base64 -d >/workspace/input.mkv")
+		run := mustSSH(aliceConfig, alice.SSH.Host, `node --input-type=module <<'EOF'
+import {spawn} from 'node:child_process';
+import {createInterface} from 'node:readline';
+const server = spawn('compute-mcp', [], {stdio: ['pipe', 'pipe', 'inherit']});
+const replies = createInterface({input: server.stdout})[Symbol.asyncIterator]();
+function send(message) {
+  server.stdin.write(JSON.stringify({jsonrpc: '2.0', ...message}) + '\n');
+}
+async function request(id, method, params) {
+  send({id, method, params});
+  for (;;) {
+    const reply = JSON.parse((await replies.next()).value);
+    if (reply.id !== id) continue;
+    if (reply.error || reply.result.isError) throw Error(JSON.stringify(reply));
+    return reply.result;
+  }
+}
+await request(1, 'initialize', {protocolVersion: '2025-11-25', capabilities: {}, clientInfo: {name: 'agent', version: '1'}});
+send({method: 'notifications/initialized'});
+const {tools} = await request(2, 'tools/list', {});
+if (!tools.some(t => t.name === 'video-frame')) throw Error('missing frame extraction');
+const job = await request(3, 'tools/call', {name: 'video-frame', arguments: {input: '/workspace/input.mkv'}});
+console.log(job.structuredContent.name);
+server.stdin.end();
+EOF`)
+		Expect(run).To(HavePrefix("run-"))
+		waitForToolRun(run, "Succeeded")
+		mustSSH(aliceConfig, alice.SSH.Host, fmt.Sprintf("sandbox-run output %[1]s /workspace/agent.png && sandbox-run delete %[1]s", run))
+		expectGreenFrame("agent.png")
+		setTools()
+		callAs(bobLogin, "PUT", "/api/workspaces/"+bob.ID+"/tools", map[string]any{"tools": []string{}}, "200")
+	})
+
 	It("hides a workspace from everyone but its owner", func() {
 		status, _ := callAPI("GET", "/api/options", nil)
 		Expect(status).To(Equal("401"))

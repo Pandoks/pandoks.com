@@ -19,6 +19,16 @@ pnpm --filter @pandoks.com/sandbox test
 Run the [sandbox e2e suite](../e2e/README.md#running-a-suite) with the local images. The gateway
 tests start OpenSSH locally and need `/usr/sbin/sshd`, `ssh`, `ssh-keygen`, `sftp`, and `curl`.
 
+The default local build and push skip the amd64 PyTorch image (`ml-gpu/Dockerfile`). To use it on a
+[GPU node](../../k3s/README.md#cloud-clusters), build and push it separately before running the
+[PyTorch example](#pytorch-gpu). The e2e suite expects a CPU-only cluster and verifies that GPU
+requests stay unscheduled.
+
+```sh
+pnpm --filter @pandoks.com/sandbox local:ml-gpu:build
+pnpm --filter @pandoks.com/sandbox local:ml-gpu:push
+```
+
 ## Persistent Workspaces
 
 Each profile has an on-demand pool with zero idle pods. `workspace-coding` includes Git, `gh`,
@@ -84,9 +94,11 @@ kubectl --context k3d-local-cluster -n sandbox-system port-forward deploy/worksp
 ```
 
 `GET /api/options` lists your login (`user`), `profiles` with defaults and bounds, `hardware`,
-`tools`, and `imageRegistries`. Choose `coding`, `blender`, `video`, or `web`. GPU access is opt-in.
-At creation you can set `cpu` and `memory` limits, `storage` for `/workspace`, `hardware`, `image`,
-and `tools`. The API keeps the profile's resource requests and gVisor restrictions.
+`tools`, and `imageRegistries`. Choose `coding`, `blender`, `video`, or `web`. Request
+`hardware: gpu` only if the workspace itself needs a GPU. [GPU workers](#pytorch-gpu) run
+separately. At creation you can set `cpu` and `memory` limits, `storage` for `/workspace`,
+`hardware`, `image`, and `tools`. The API keeps the profile's resource requests and gVisor
+restrictions.
 
 A custom image needs an allowed registry and digest (`ghcr.io/owner/name@sha256:<64 hex digits>`),
 user `sandbox` (UID/GID 1000, home `/home/sandbox`, executable login shell), `/usr/sbin/sshd`,
@@ -165,13 +177,14 @@ pods, so even a `coding` workspace can extract a video frame without installing 
 receives one input and returns one output (up to 256 MiB each). It never mounts your home or project
 volumes.
 
-Owners can select **Tools** at launch (none by default) or use **Edit tools** without restarting.
-Every agent in the workspace can use the selected tools. Workspaces created before this feature lack
-the required run token.
+At launch, **Automatic** (omit `tools` and `deviceByTool`) grants a built-in image every cluster
+tool listed by `GET /api/options` at creation. Custom images get none by default. **Choose tools**
+to grant a specific list (`"tools":[]` for none) or assign a [personal device](#personal-devices).
+Every agent in the workspace can use those tools. Existing grants stay unchanged.
 
-In the API, choose names from `GET /api/options` at creation or replace the entire list with
-`PUT /api/workspaces/{id}/tools`. For the new `app` workspace above, substitute its ID for `<id>`
-and run these commands locally with a clip in the current directory.
+Use **Edit tools** or `PUT /api/workspaces/{id}/tools` to replace the list without restarting the
+workspace. For the new `app` workspace above, substitute its ID for `<id>` and run these commands
+locally with a clip in the current directory.
 
 ```sh
 curl -fsS -X PUT "$api/workspaces/<id>/tools" --json '{"tools":["video-frame"]}' | jq .tools
@@ -198,14 +211,29 @@ running until terminated. Restoring the grant and assignment restores access to 
 `sandbox-run delete <run-name>` still works while access is revoked.
 
 Each workspace can have one active or failed run **per tool**. Successful results free that slot.
-Cluster workers, warm pods and workspaces share the
-[namespace quota](../../k3s/overlays/sandbox/quota.yaml) of eight pods, 2 CPUs and 2 GiB of
-requested memory. Grants reserve no capacity.
+Cluster workers have a [separate quota](../../k3s/overlays/sandbox/quota.yaml) from workspaces,
+temporary agents and their warm pods. Each group can request up to 2 CPUs and 2 GiB across eight
+pods. Both share ephemeral storage. Grants reserve no capacity.
 
 The gateway keeps successful outputs without a time limit. It returns `507` if a new run would
 exceed 64 stored runs or 2 GiB across your workspaces, or the shared 3.5 GiB budget. Admission
 reserves up to 256 MiB each for input and output. Save and verify results before deleting runs to
 free space.
+
+### Compute MCP
+
+New managed workspaces with built-in images configure the `compute` stdio server for Codex
+(`/etc/codex/config.toml`), OpenCode (`OPENCODE_CONFIG` unless already set or the global config
+mentions `compute`) and Claude Code (`claude mcp add --scope user` on first use). T3 Code uses its
+provider's tools. Start a new agent session to pick up configuration changes. Offline claims lack
+gateway access. Older workspaces may lack the configuration or the run token. Save your files and
+create a new workspace for the built-in setup.
+
+Call `list_tools` to refresh grants. Use the workspace shell for `coding`. Call a worker such as
+`video-frame` with `{"input":"/workspace/app/clip.mp4"}` to get a run name. Check `run_status` with
+that name, then call `save_output` with the name and a new `path` under `/workspace` after
+`Succeeded`. Use `list_runs` to find jobs after a disconnect. Saving keeps the run. To cancel it or
+delete its saved result, use [`sandbox-run delete`](#tool-workers).
 
 ### Personal devices
 
@@ -358,11 +386,11 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   `/data/run-*` directories every minute. Operator `sandbox <env> status <run>` (JSON) and
   `logs <run>` inspect worker claims directly.
 
-**Network and RBAC:** `sandbox-worker` pods (`blender`, `blender-gpu`, `video-frame`) can only
-connect to `sandbox-gateway:8081` (no `:3128` internet egress, no `:8080` LLM/GitHub/runs API, no
-DNS). `sandbox-ardia` pods also carry `app.kubernetes.io/component=ardia` and can reach allowlisted
-HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Gateway RBAC grants
-`create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
+**Network and RBAC:** `sandbox-worker` pods (`blender`, `blender-gpu`, `ml-gpu`, `video-frame`) can
+only connect to `sandbox-gateway:8081` (no `:3128` internet egress, no `:8080` LLM/GitHub/runs API,
+no DNS). `sandbox-ardia` pods also carry `app.kubernetes.io/component=ardia` and can reach
+allowlisted HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Gateway
+RBAC grants `create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
 `get,list,create,delete` on `sandboxclaims` in `sandbox`.
 
 Each egress proxy has 512 tunnel slots. Gateway clients share 8 LLM request slots and 8 concurrent
@@ -453,6 +481,25 @@ deleted or expired. For a temporary claim, pass `--tool blender-gpu`. For a
 `sandbox-run --detach blender-gpu scene.blend`) to inspect `status`, fetch `output` after
 `Succeeded`, or `delete` a `Pending` run. See [k3s/README.md](../../k3s/README.md#cloud-clusters)
 for GPU node prerequisites.
+
+### PyTorch (GPU)
+
+`ml-gpu` runs one Python script on a cluster NVIDIA GPU with PyTorch and CUDA. It has the same
+[node requirements](../../k3s/README.md#cloud-clusters) as `blender-gpu`, with no internet or
+personal device support. Use `--tool ml-gpu` for a temporary sandbox or enable `--gpu` on
+`workspace-access` to offer it to standard and GPU workspaces.
+
+Save this as `sum.py` in your project and run `sandbox-run ml-gpu sum.py sum.txt` to write `6`.
+
+```python
+import os
+from pathlib import Path
+
+import torch
+
+total = torch.tensor([1, 2, 3], device="cuda").sum().item()
+Path(os.environ["RUN_OUTPUT"]).write_text(str(total))
+```
 
 ### Ardia (Playwright)
 

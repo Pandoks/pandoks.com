@@ -190,7 +190,7 @@ func call(t *testing.T, handler http.Handler, user, method, path string, body an
 
 func mustCreate(t *testing.T, handler http.Handler, user, name, key string) map[string]any {
 	t.Helper()
-	status, view := call(t, handler, user, "POST", "/api/workspaces", map[string]any{"name": name, "profile": "coding", "publicKeys": []string{key}})
+	status, view := call(t, handler, user, "POST", "/api/workspaces", map[string]any{"name": name, "profile": "coding", "publicKeys": []string{key}, "tools": []string{}})
 	if status != http.StatusCreated {
 		t.Fatalf("create %s for %s = %d %v", name, user, status, view)
 	}
@@ -417,7 +417,7 @@ func TestOptionsListEverythingTheAPIAccepts(t *testing.T) {
 
 	expect([]any{"standard"}, []any{"ardia", "blender"})
 	srv.gpu = true
-	expect([]any{"standard", "gpu"}, []any{"ardia", "blender", "blender-gpu"})
+	expect([]any{"standard", "gpu"}, []any{"ardia", "blender", "blender-gpu", "ml-gpu"})
 	srv.gpu, srv.tools = false, nil
 	expect([]any{"standard"}, []any{})
 }
@@ -461,6 +461,7 @@ func TestToolGrantsChangeWithoutTouchingThePod(t *testing.T) {
 		map[string]any{"tools": []string{"ardia,blender"}},
 		map[string]any{"tools": []string{"*"}},
 		map[string]any{"tools": []string{"blender-gpu"}},
+		map[string]any{"tools": []string{"ml-gpu"}},
 		map[string]any{"tools": []string{}, "args": []string{"--gpu"}},
 	} {
 		if status, response := call(t, handler, alice, "PUT", path+"/tools", body); status != http.StatusBadRequest {
@@ -489,6 +490,38 @@ func TestToolGrantsChangeWithoutTouchingThePod(t *testing.T) {
 	})
 	if status != http.StatusCreated || !reflect.DeepEqual(view["tools"], []any{"blender-gpu"}) {
 		t.Errorf("create with a tool = %d %v", status, view)
+	}
+}
+
+func TestCreateGrantsClusterToolsUnlessToldOtherwise(t *testing.T) {
+	srv, _ := newTestServer(t)
+	handler := srv.publicHandler()
+	key := newUserKey(t).public
+	image := "ghcr.io/owner/tools@sha256:" + strings.Repeat("a", 64)
+
+	for name, tc := range map[string]struct {
+		gpu     bool
+		request map[string]any
+		want    []any
+	}{
+		"omitted":             {false, map[string]any{}, []any{"ardia", "blender"}},
+		"omitted-gpu":         {true, map[string]any{}, []any{"ardia", "blender", "blender-gpu", "ml-gpu"}},
+		"none":                {true, map[string]any{"tools": []string{}}, []any{}},
+		"limited":             {true, map[string]any{"tools": []string{"blender"}}, []any{"blender"}},
+		"custom-image":        {true, map[string]any{"image": image}, []any{}},
+		"custom-image-chosen": {false, map[string]any{"image": image, "tools": []string{"ardia", "blender"}}, []any{"ardia", "blender"}},
+	} {
+		srv.gpu = tc.gpu
+		tc.request["name"], tc.request["profile"], tc.request["publicKeys"] = name, "coding", []string{key}
+		status, view := call(t, handler, alice, "POST", "/api/workspaces", tc.request)
+		if status != http.StatusCreated || !reflect.DeepEqual(view["tools"], tc.want) || !reflect.DeepEqual(view["deviceByTool"], map[string]any{}) {
+			t.Errorf("%s = %d %v, want tools %v on the cluster", name, status, view, tc.want)
+		}
+	}
+
+	null := map[string]any{"name": "null", "profile": "coding", "publicKeys": []string{key}, "tools": nil}
+	if status, body := call(t, handler, alice, "POST", "/api/workspaces", null); status != http.StatusBadRequest || !strings.Contains(body["error"].(string), "tools must be a list") {
+		t.Errorf("null = %d %v, want 400", status, body)
 	}
 }
 

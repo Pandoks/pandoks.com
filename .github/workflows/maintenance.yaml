@@ -44,6 +44,7 @@ jobs:
           - sandbox-gateway
           - sandbox-blender
           - sandbox-ardia
+          - sandbox-ml-gpu
           - workspace-coding
           - workspace-blender
           - workspace-video

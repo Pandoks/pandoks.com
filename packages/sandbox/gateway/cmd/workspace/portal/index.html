@@ -271,9 +271,8 @@
               <p id="detail-tools-empty">No tools are on.</p>
               <ul id="detail-tools" class="tools"></ul>
               <p class="hint">
-                Every agent here can run enabled tools from a project folder. Each tool has one
-                worker at a time, which takes one file and returns one, up to 256 MiB each. Files
-                left on a worker expire.
+                Agents can start jobs on demand. After a disconnect, ask an agent to list your runs
+                or use <code>sandbox-run runs</code> to find a saved result.
               </p>
               <button id="edit-tools" type="button" class="button">Edit tools</button>
             </section>
@@ -326,18 +325,39 @@
           </fieldset>
 
           <fieldset>
-            <legend>Tools (optional)</legend>
+            <legend>Tools</legend>
             <p class="hint">
-              Every agent in the workspace can use the tools you turn on. Each tool has one worker
-              at a time, which takes one file and returns one, up to 256 MiB each. Files left on a
-              worker expire. You can change tools after launch.
+              Agents start workers only when they need them. Each tool runs one job at a time with
+              one input and one output, up to 256 MiB each. You can change access later.
             </p>
-            <p class="hint">
-              Tools run on the shared cluster unless you choose one of your own computers. Pair one
-              in
-              <a href="#devices">My devices</a>.
-            </p>
-            <div id="launch-tools" class="choices"></div>
+            <div class="choices">
+              <label class="choice">
+                <input
+                  id="launch-tools-automatic"
+                  type="radio"
+                  name="tool-mode"
+                  autocomplete="off"
+                  checked
+                />
+                <span class="choice-name">Automatic</span>
+                <span id="launch-tools-default" class="choice-text muted"></span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="tool-mode" autocomplete="off" />
+                <span class="choice-name">Choose tools</span>
+                <span class="choice-text muted">
+                  Turn off the ones you don't want, or run some on your own computer.
+                </span>
+              </label>
+            </div>
+            <fieldset id="launch-tools-custom" disabled hidden>
+              <div id="launch-tools" class="choices" role="group" aria-label="Tools"></div>
+              <p class="hint">
+                Tools run on the shared cluster unless you choose one of your own computers. Pair
+                one in
+                <a href="#devices">My devices</a>.
+              </p>
+            </fieldset>
           </fieldset>
 
           <div class="field">
@@ -447,8 +467,8 @@
               replaces the profile's tools and can read your files and credentials. Include
               <code>/usr/sbin/sshd</code>, <code>/bin/sh</code>, env, grep, tr and a
               <code>sandbox</code> user with UID and GID 1000, a login shell and home
-              <code>/home/sandbox</code>. Tools also need the <code>sandbox-run</code>
-              client, curl and jq.
+              <code>/home/sandbox</code>. It gets only the tools you choose above, which also need
+              the <code>sandbox-run</code> client, curl and jq.
             </p>
           </div>
 

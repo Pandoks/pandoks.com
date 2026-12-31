@@ -115,19 +115,24 @@ GitHub App installation. Git over HTTPS uses the [gateway](../../packages/sandbo
 automatically. Local records the names but has no GitHub App.
 
 `--tool` sets `sandbox.pandoks.com/tools` on the `SandboxClaim`; the gateway controls which tool
-names are enabled (`ardia`, `blender`, `blender-gpu`, and `video-frame`). `tool <name>` runs
-`run --tool <name> -- sandbox-run <name>` with no TTY so stdin/stdout stay binary-clean and stderr
-stays separate; invoke `./scripts/cluster/main.sh` or `pnpm --silent cluster` when redirecting
-binary streams so `pnpm` does not write a header to stdout. Each tool run transfers one file up to
-256 MiB each way, allows one active or retained `run-*` child per temporary sandbox, and can be
-inspected directly from the host CLI with `status` (JSON) and `logs`.
+names are enabled (`ardia`, `blender`, `blender-gpu`, `ml-gpu`, and `video-frame`). `tool <name>`
+runs `run --tool <name> -- sandbox-run <name>` with no TTY so stdin/stdout stay binary-clean and
+stderr stays separate; invoke `./scripts/cluster/main.sh` or `pnpm --silent cluster` when
+redirecting binary streams so `pnpm` does not write a header to stdout. Each tool run transfers one
+file up to 256 MiB each way, allows one active or retained `run-*` child per temporary sandbox, and
+can be inspected directly from the host CLI with `status` (JSON) and `logs`.
 
 `blender-gpu` accepts one packed `.blend` file and requests `nvidia.com/gpu=1` on an `amd64`
 `role=sandbox` gVisor node with no CPU fallback (see
-[k3s/README.md](../../k3s/README.md#cloud-clusters) for GPU node prerequisites). `ardia` runs a
-CommonJS `playwright-core` script that connects to Ardia on `127.0.0.1:9222` in the worker pod.
-Public HTTPS requests go through the allowlist on `sandbox-gateway:3128`. `video-frame` extracts the
-first frame as a PNG using FFmpeg on CPU. It accepts only MP4/MOV, MKV/WebM, AVI, and MPEG-TS.
+[k3s/README.md](../../k3s/README.md#cloud-clusters) for GPU node prerequisites).
+[`ml-gpu`](../../packages/sandbox/README.md#pytorch-gpu) runs one PyTorch script with the same GPU
+requirements. On a CPU-only cluster both jobs stay Pending until deleted or expired. For local GPU
+testing, [build and push the ML image separately](../../packages/sandbox/README.md).
+
+`ardia` runs a CommonJS `playwright-core` script that connects to Ardia on `127.0.0.1:9222` in the
+worker pod. Public HTTPS requests go through the allowlist on `sandbox-gateway:3128`. `video-frame`
+extracts the first frame as a PNG using FFmpeg on CPU. It accepts only MP4/MOV, MKV/WebM, AVI, and
+MPEG-TS.
 
 `exec` and attached `run` always forward stdin. They allocate a TTY only when stdin and stdout are
 both terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal
