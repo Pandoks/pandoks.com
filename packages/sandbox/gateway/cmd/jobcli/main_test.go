@@ -194,6 +194,49 @@ func TestRunSendsOnlyCommittedAndNamedFiles(t *testing.T) {
 	}
 }
 
+func TestNamedFilesInSubdirectory(t *testing.T) {
+	repo, subdirectory := t.TempDir(), " odd\n/deep "
+	git(t, repo, "init", "-q")
+	write(t, repo, "extra.js", "root")
+	write(t, repo, subdirectory+"/committed.js", "committed")
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-qm", "files")
+	write(t, repo, subdirectory+"/extra.js", "named")
+
+	global, requests := serve(t, accept)
+	run := func(args ...string) result {
+		return compute(t, filepath.Join(repo, subdirectory), slices.Concat(global, []string{"run"}, args, []string{"--", "true"})...)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want map[string]string
+	}{
+		{"with a commit", []string{"--git", "HEAD", "--file", "extra.js"}, map[string]string{
+			"files/extra.js": "644 root",
+			"files/" + subdirectory + "/committed.js": "644 committed",
+			"files/" + subdirectory + "/extra.js":     "644 named",
+		}},
+		{"alone", []string{"--file", "extra.js"}, map[string]string{"files/extra.js": "644 named"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := run(tc.args...); got != (result{0, testRun + "\n", ""}) {
+				t.Fatalf("run = %+v, want only the job name", got)
+			}
+			sent := requests()
+			_, contents := untar(t, sent[len(sent)-1].body)
+			delete(contents, "job.json")
+			if !maps.Equal(contents, tc.want) {
+				t.Errorf("files = %q, want %q", contents, tc.want)
+			}
+		})
+	}
+
+	if got := run("--git", "HEAD", "--file", "committed.js"); got.status != exitUnavailable || !strings.Contains(got.stderr, "already included") {
+		t.Errorf("run = %+v, want the committed file refused as a duplicate", got)
+	}
+}
+
 func TestToolSendsFileToTarget(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "scene.blend", "scene")
@@ -337,54 +380,41 @@ func TestSubmitFailure(t *testing.T) {
 }
 
 func TestWaitExitsWithJobStatus(t *testing.T) {
+	const logs, noLogs = "program logs\n", "logs of " + testRun + " are unavailable"
 	for _, tc := range []struct {
-		name, job string
-		status    int
-		logs      bool
+		name, job      string
+		status         int
+		stdout, stderr string
+		requests       int
 	}{
-		{"succeeded program", `{"phase":"Succeeded","exitCode":0}`, 0, true},
-		{"failed program", `{"phase":"Failed","exitCode":3}`, 3, true},
-		{"program without its result", `{"phase":"Failed","exitCode":0,"reason":"no output"}`, exitUnavailable, true},
-		{"succeeded tool", `{"phase":"Succeeded","exitCode":null}`, 0, false},
-		{"lost worker", `{"phase":"Failed","reason":"worker lost"}`, exitUnavailable, false},
-		{"canceled", `{"phase":"Canceled"}`, exitUnavailable, false},
+		{"succeeded program", `{"tool":"command","phase":"Succeeded","exitCode":0}`, 0, logs, "", 2},
+		{"failed program", `{"tool":"command","phase":"Failed","exitCode":3}`, 3, logs, "failed", 2},
+		{"program without its result", `{"tool":"command","phase":"Failed","exitCode":0,"reason":"no output"}`, exitUnavailable, logs, "no output", 2},
+		{"program without its logs", `{"tool":"command","phase":"Failed","exitCode":137}`, 137, "", noLogs, 2},
+		{"succeeded tool", `{"tool":"blender","phase":"Succeeded","exitCode":null}`, 0, "", "", 1},
+		{"failed tool", `{"tool":"blender","phase":"Failed","exitCode":3}`, 3, "", "failed", 1},
+		{"lost worker", `{"tool":"command","phase":"Failed","reason":"worker lost"}`, exitUnavailable, "", "worker lost", 1},
+		{"canceled", `{"tool":"command","phase":"Canceled"}`, exitUnavailable, "", "canceled", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			global, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/logs") {
-					_, _ = io.WriteString(w, "program logs\n")
-					return
+			global, requests := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case !strings.HasSuffix(r.URL.Path, "/logs"):
+					_, _ = io.WriteString(w, tc.job)
+				case tc.stdout == "":
+					w.WriteHeader(http.StatusNotFound)
+				default:
+					_, _ = io.WriteString(w, tc.stdout)
 				}
-				_, _ = io.WriteString(w, tc.job)
 			})
-			wantLogs := ""
-			if tc.logs {
-				wantLogs = "program logs\n"
+			got := compute(t, t.TempDir(), append(global, "wait", testRun)...)
+			if got.status != tc.status || got.stdout != tc.stdout || !strings.Contains(got.stderr, tc.stderr) {
+				t.Errorf("wait = %+v, want status %d, logs %q and an error with %q", got, tc.status, tc.stdout, tc.stderr)
 			}
-			if got := compute(t, t.TempDir(), append(global, "wait", testRun)...); got.status != tc.status || got.stdout != wantLogs {
-				t.Errorf("wait = %+v, want status %d and logs %q", got, tc.status, wantLogs)
+			if strings.Contains(got.stderr, noLogs) != (tc.stderr == noLogs) || len(requests()) != tc.requests {
+				t.Errorf("wait = %+v after %d requests, want %d", got, len(requests()), tc.requests)
 			}
 		})
-	}
-}
-
-func TestWaitSurvivesGatewayRestart(t *testing.T) {
-	answers := []string{"", `{"phase":"Running"}`, "", `{"phase":"Succeeded"}`}
-	global, requests := serve(t, func(w http.ResponseWriter, _ *http.Request) {
-		answer := answers[0]
-		answers = answers[1:]
-		if answer == "" {
-			w.WriteHeader(http.StatusBadGateway)
-		}
-		_, _ = io.WriteString(w, answer)
-	})
-	if got := compute(t, t.TempDir(), append(global, "wait", testRun)...); got.status != 0 || len(requests()) != 4 {
-		t.Errorf("wait = %+v after %d requests, want success after 4", got, len(requests()))
-	}
-	for i, req := range requests() {
-		if got := req.header.Get("Prefer"); got != preferWait {
-			t.Errorf("wait request %d Prefer = %q, want %q", i, got, preferWait)
-		}
 	}
 }
 

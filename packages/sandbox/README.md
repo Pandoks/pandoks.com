@@ -499,8 +499,11 @@ FFmpeg. Use `sh -c` for shell syntax. The pod can reach only the gateway's worke
 Separate containers fetch the input and publish the result. The command gets no gateway token or
 private key.
 
-Repeat `--file` for regular files under the current directory. `--git HEAD` sends the entire
-committed tree, excluding `.git` and local edits. Symlinks, submodules and duplicate paths fail.
+Repeat `--file` to send regular files with paths relative to the current directory. `--git HEAD`
+sends the entire committed tree, excluding `.git` and local edits. With both flags, extra files keep
+their paths from the repo root. From `src/`, `--git HEAD --file extra.js` adds `src/extra.js`.
+Symlinks, submodules and duplicate paths fail.
+
 Write one regular file to `$RUN_OUTPUT` or leave it absent for an empty result. Only successful jobs
 publish a result. `output` checks its SHA-256 and requires a new path.
 
@@ -564,7 +567,8 @@ hex digits. Send the tool's file or, for `command`, an uncompressed tar starting
 The CLI generates a key per submission. If you lose the reply, check `compute list` before repeating
 the same submission with the printed `--key`. The API returns 202 for a new job and 200 for an
 identical request while the record exists. Reusing the key during upload or changing the input,
-tool, target or timeout returns 409.
+tool, target or timeout returns 409. A new submission also returns 409 if the pinned device is
+offline or the pool has no free device for the tool and the cluster can't take the job.
 
 Send `Prefer: wait=10` with `GET /api/jobs/{name}` to wait up to ten seconds for the job to end. The
 gateway holds up to four requests per job and returns the current status immediately for any extra
@@ -581,9 +585,11 @@ requests. `compute wait` repeats the request while the job is pending or running
 `10.43.0.50`) over IPv4 only.
 
 Ports `:8080`–`:8083` use HTTPS with certificates from `internal-ca-issuer`. Workers and temporary
-sandboxes mount the public `ca.crt` alongside their projected token. Managed workspaces use
-`/etc/workspace/ca.crt`. Only `workspace-access` has the client identity required for mutual TLS on
-`:8083`. Both CONNECT proxies still use plain HTTP.
+sandboxes mount the CA certificate alongside their projected token. In temporary sandboxes,
+`NODE_EXTRA_CA_CERTS` points Node.js to `/var/run/secrets/sandbox-gateway/ca.crt`. Configure other
+clients to trust that CA for gateway requests. Managed workspaces use `/etc/workspace/ca.crt`. Only
+`workspace-access` has the client identity required for mutual TLS on `:8083`. Both CONNECT proxies
+still use plain HTTP.
 
 - **Egress proxy (`:3128`)**: HTTP `CONNECT` proxy on port `443` for the `--allow-host` entries in
   `k3s/overlays/sandbox/gateway.yaml`. A `net.Dialer.Control` hook refuses non-public IPv4 ranges
