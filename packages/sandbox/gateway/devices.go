@@ -410,9 +410,10 @@ func (gw *runGateway) loadDeviceRuns() error {
 }
 
 func (gw *runGateway) handleListDevices(w http.ResponseWriter, _ *http.Request, owner string) error {
-	now := time.Now()
 	views := []deviceView{}
 	gw.mu.Lock()
+	gw.expireDeviceRuns()
+	now := time.Now()
 	for id, dev := range gw.devices {
 		if dev.Owner == owner {
 			busy, _ := gw.countSlots(id, "", (*deviceRun).holdsSlot)
@@ -620,7 +621,13 @@ func (gw *runGateway) setDraining(deviceID string, draining bool) error {
 	}
 	updated := *dev
 	updated.Draining = draining
-	return gw.saveDevice(deviceID, &updated)
+	if err := gw.saveDevice(deviceID, &updated); err != nil {
+		return err
+	}
+	if draining {
+		gw.expireDeviceRuns()
+	}
+	return nil
 }
 
 func (gw *runGateway) handleNextRun(w http.ResponseWriter, r *http.Request, deviceID string) error {

@@ -135,7 +135,7 @@ func (r *runner) checkOutputDir() error {
 
 // poll runs jobs until ctx ends, which cancels them, or accepting ends, which lets them finish.
 func (r *runner) poll(ctx, accepting context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
+	jobsCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var jobs sync.WaitGroup
 	defer jobs.Wait()
@@ -182,7 +182,7 @@ func (r *runner) poll(ctx, accepting context.Context) error {
 			}
 			jobs.Go(func() {
 				defer func() { <-slots }()
-				if err := r.runJob(ctx, *next, polledAt); err != nil {
+				if err := r.runJob(jobsCtx, *next, polledAt); err != nil {
 					log.Printf("%s %q failed after %s: %v", next.Name, next.Tool, time.Since(polledAt).Round(time.Second), err)
 				} else {
 					log.Printf("%s %s finished in %s", next.Name, next.Tool, time.Since(polledAt).Round(time.Second))
