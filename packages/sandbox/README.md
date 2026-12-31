@@ -1,10 +1,14 @@
 # Sandbox
 
-Local and dev run temporary jobs and persistent workspaces under gVisor (`runsc`). The package
-`Dockerfile` builds `sandbox`, `sandbox-blender`, `sandbox-ardia`, and the four workspace images as
-named targets. `gateway/Dockerfile` builds `sandbox-gateway`. The API and SSH relay share the
-`workspace-access` image from `gateway/cmd/workspace/Dockerfile`. Both browser workloads use the
-`workspace-ardia` sidecar image from `ardia/Dockerfile`.
+Local k3d runs temporary jobs and persistent workspaces under gVisor (`runsc`). On dev, their pods
+stay `Pending` until a [gVisor worker](../../k3s/README.md#cloud-clusters) is prepared with
+`role=sandbox` ([#359](https://github.com/Pandoks/pandoks.com/pull/359)). Web workspaces and Ardia
+workers also need the `ardia.json` seccomp profile and the `sandbox.pandoks.com/ardia=true` label.
+
+The package `Dockerfile` builds `sandbox`, `sandbox-blender`, `sandbox-ardia`, and the four
+workspace images as named targets. `gateway/Dockerfile` builds `sandbox-gateway`. The API and SSH
+relay share the `workspace-access` image from `gateway/cmd/workspace/Dockerfile`. Both browser
+workloads use the `workspace-ardia` sidecar image from `ardia/Dockerfile`.
 
 Corepack provides `pnpm` and, in workspace images, `npm` and `npx`. First use can require registry
 access to download the version specified by the project's `packageManager` field. Offline, use
@@ -72,7 +76,10 @@ gateway's copy.
 
 ### SSH access
 
-Sign in to Tailscale with your [invited account](../../k3s/README.md#workspace-access) and open the
+Before deploying to dev,
+[prepare a `role=sandbox` gVisor worker](../../k3s/README.md#cloud-clusters). For Ardia, install its
+seccomp profile and label the worker `sandbox.pandoks.com/ardia=true`. After deployment, sign in to
+Tailscale with your [invited account](../../k3s/README.md#workspace-access) and open the
 [dev portal](https://dev-workspaces.tailb2c81d.ts.net/) in your browser. Choose **New workspace**,
 launch with your SSH public key and follow the SSH and desktop app instructions. Keep the private
 key local. Direct port forwarding doesn't supply the Tailscale identity the portal requires.
@@ -135,10 +142,10 @@ workspace again and review the change before retrying.
 
 ### Browser sessions
 
-**Private** is the default. Ardia clears its temporary files before each launch. The gateway limits
-Ardia's RAM-backed `/tmp` to 512 MiB per Web workspace. Offline claims use node disk. Closing the
-viewer leaves the browser running. Suspend the workspace to end the session. Files an agent saved to
-the project, screenshots, job results and records at websites can remain.
+**Private** is the default. Ardia clears its temporary files before each launch. The workspace API
+limits Ardia's RAM-backed `/tmp` to 512 MiB per Web workspace. Offline claims use node disk. Closing
+the viewer leaves the browser running. Suspend the workspace to end the session. Files an agent
+saved to the project, screenshots, job results and records at websites can remain.
 
 **Saved** is for a trusted, dedicated Web workspace. At creation, choose it in the portal or send
 `"profile":"web","saveBrowser":true` without a custom image. This adds a separate 1 GiB storage
@@ -633,8 +640,9 @@ exhaust gateway memory and force a restart, dropping every sandbox's connections
 ## Tool Workers
 
 Temporary agent sandboxes and built-in SSH workspace images include `sandbox-run`. Use
-`sandbox-run --list` to print the tools granted to this sandbox and enabled on the gateway in
-alphabetical order, for example `{"tools":["ardia","video-frame"]}`.
+`sandbox-run --list` to print granted tools in alphabetical order. The list includes enabled cluster
+tools and, in managed workspaces, tools assigned to personal devices, for example
+`{"tools":["ardia","js-check","video-frame"]}`.
 
 ```sh
 sandbox-run <tool> <input-path> <output-path>

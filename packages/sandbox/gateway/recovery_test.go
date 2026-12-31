@@ -927,10 +927,23 @@ func TestStoredOutputOutranksAFailedTemporaryWorker(t *testing.T) {
 		return code, strings.TrimSpace(string(body))
 	}
 
-	if code := h.putOutput(t, run, "png"); code != http.StatusNoContent {
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	uploaded := make(chan int, 1)
+	go func() {
+		code, _ := doReq(t, http.MethodPut, h.workSrv.URL+"/output", "tok-"+run, reader, nil)
+		uploaded <- code
+	}()
+	_, _ = writer.Write([]byte("png"))
+	h.waitTransfers(t, 1)
+	failWorker(h, run)
+	if code, body := get(""); code != http.StatusOK || !strings.Contains(body, `"phase":"Running"`) {
+		t.Errorf("status during the upload code=%d body=%s want Running", code, body)
+	}
+	_ = writer.Close()
+	if code := <-uploaded; code != http.StatusNoContent {
 		t.Fatalf("output code=%d want 204", code)
 	}
-	failWorker(h, run)
 	if code, body := get(""); code != http.StatusOK || body != clusterSucceeded {
 		t.Errorf("status code=%d body=%s want %s", code, body, clusterSucceeded)
 	}
@@ -977,6 +990,79 @@ func TestOutputStoredDuringAStatusLookupOutranksTheWorkersEnd(t *testing.T) {
 			}
 			if heldPath.Load() != "" {
 				t.Error("the status never looked up the worker")
+			}
+		})
+	}
+}
+
+func TestCompleteOutputOutlivesItsWorkerButNotItsRun(t *testing.T) {
+	for name, tc := range map[string]struct {
+		during     func(t *testing.T, h *runTestHarness, run string)
+		wantStatus int
+	}{
+		"worker failed": {func(_ *testing.T, h *runTestHarness, run string) { failWorker(h, run) }, http.StatusOK},
+		"claim expired": {func(t *testing.T, h *runTestHarness, run string) {
+			h.expireClaim(run)
+			h.settle(t)
+		}, http.StatusOK},
+		"deleted": {func(t *testing.T, h *runTestHarness, run string) {
+			if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+run); code != http.StatusNoContent {
+				t.Errorf("delete code=%d want 204", code)
+			}
+		}, http.StatusNotFound},
+		"suspended": {func(_ *testing.T, h *runTestHarness, _ string) {
+			h.annotate("ws-a", annotationSuspensionID, "during-publication")
+		}, http.StatusNotFound},
+		"revoked": {func(_ *testing.T, h *runTestHarness, _ string) { h.setTools("ws-a", "") }, http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRunTestHarness(t, "blender")
+			holdNextLookup := h.interceptLookups(t)
+			hungUp := make(chan struct{})
+			worker := h.workSrv.Config.Handler
+			h.workSrv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				context.AfterFunc(r.Context(), func() { close(hungUp) })
+				worker.ServeHTTP(w, r)
+			})
+			h.addWorkspace("ws-a", "blender")
+			run := h.mustSubmit(t, "ws-a", "blender", "scene")
+
+			ctx, hangUp := context.WithCancel(context.Background())
+			defer hangUp()
+			reader, writer := io.Pipe()
+			defer func() { _ = writer.Close() }()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPut, h.workSrv.URL+"/output", reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer tok-"+run)
+			go func() {
+				if resp, err := http.DefaultClient.Do(req); err == nil {
+					_ = resp.Body.Close()
+				}
+			}()
+			_, _ = writer.Write([]byte("png"))
+			h.waitTransfers(t, 1)
+			publishing, publish := holdNextLookup()
+			_ = writer.Close()
+			waitFor(t, publishing)
+			hangUp()
+			<-hungUp
+
+			tc.during(t, h, run)
+			h.gw.gcOnce(context.Background())
+			if tc.wantStatus == http.StatusOK {
+				h.wantStatus(t, "ws-a", run, "Running", "VerifyingOutput")
+			} else if code, body := h.workspaceReq(t, "ws-a", http.MethodGet, "runs/"+run); code != tc.wantStatus {
+				t.Errorf("status of an ended run code=%d body=%s want %d", code, body, tc.wantStatus)
+			}
+			publish()
+			h.waitTransfers(t, 0)
+			h.gw.gcOnce(context.Background())
+			if tc.wantStatus == http.StatusOK {
+				h.wantOutput(t, "ws-a", run, "png")
+			} else {
+				h.wantNoFiles(t, run)
 			}
 		})
 	}

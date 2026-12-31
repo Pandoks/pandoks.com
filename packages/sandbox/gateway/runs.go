@@ -1043,6 +1043,8 @@ func (gw *runGateway) handleDeleteRun(w http.ResponseWriter, r *http.Request, ca
 }
 
 func (gw *runGateway) handleWorkerOutput(w http.ResponseWriter, r *http.Request) error {
+	// A worker that hangs up after its last byte must not cost a complete output. Each check stays bounded by kubeCallTimeout.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	caller, err := gw.authenticateWorker(r)
 	if err != nil {
 		return err
@@ -1081,6 +1083,7 @@ func (gw *runGateway) runStatus(ctx context.Context, caller *runParent, run *own
 		return run.deviceStatus, nil
 	}
 	completed := runStatusResponse{Phase: phaseSucceeded, ExitCode: new(int), Reason: "Completed"}
+	verifying := runStatusResponse{Phase: phaseRunning, Reason: reasonVerifying}
 	if run.Parent.Kind == "Sandbox" {
 		if stored, err := gw.hasOutput(run.name); err != nil || stored {
 			return completed, err
@@ -1096,12 +1099,14 @@ func (gw *runGateway) runStatus(ctx context.Context, caller *runParent, run *own
 				return runStatusResponse{}, err
 			}
 			// Read last, because the worker may store its output, which also ends settling, during the lookup.
-			stored, err := gw.hasOutput(run.name)
+			stored, uploading, err := gw.getOutputState(run.name)
 			switch {
 			case err != nil:
 				return runStatusResponse{}, err
 			case stored && run.Parent.Kind == "Sandbox":
 				return completed, nil
+			case uploading && run.Parent.Kind == "Sandbox":
+				return verifying, nil
 			case stored || !settling || run.SuspensionID != caller.annotations[annotationSuspensionID]:
 				return runStatusResponse{}, errRunNotFound
 			}
@@ -1115,9 +1120,15 @@ func (gw *runGateway) runStatus(ctx context.Context, caller *runParent, run *own
 	if err != nil || (status.Phase != phaseFailed && (status.ExitCode == nil || *status.ExitCode == 0)) {
 		return status, err
 	}
-	// A worker that lost the reply to its upload fails after its output was stored, maybe during the lookup.
-	if stored, err := gw.hasOutput(run.name); err != nil || stored {
-		return completed, err
+	// A worker that lost the reply to its upload fails while its output is being stored or after, maybe during the lookup.
+	stored, uploading, err := gw.getOutputState(run.name)
+	switch {
+	case err != nil:
+		return runStatusResponse{}, err
+	case stored:
+		return completed, nil
+	case uploading:
+		return verifying, nil
 	}
 	return status, nil
 }
@@ -1467,6 +1478,19 @@ func (gw *runGateway) readRecord(name string) (runRecord, error) {
 }
 
 func (gw *runGateway) hasOutput(name string) (bool, error) { return gw.hasFile(name, "output") }
+
+// getOutputState holds gw.mu so that an upload ending meanwhile is seen as either uploading or stored. A canceled run's upload is neither.
+func (gw *runGateway) getOutputState(name string) (stored, uploading bool, err error) {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	if stored, err = gw.hasOutput(name); err != nil || stored {
+		return stored, false, err
+	}
+	if _, uploading = gw.writing[path.Join(name, "output")]; uploading {
+		uploading, err = gw.hasFile(name, "input")
+	}
+	return false, uploading, err
+}
 
 func (gw *runGateway) hasFile(name, fileName string) (bool, error) {
 	_, err := gw.root.Stat(path.Join(name, fileName))
