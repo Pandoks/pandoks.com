@@ -156,7 +156,6 @@ func writeClipInput(target io.Writer, source string) error {
 	return input.tar.Close()
 }
 
-// isSaved refuses any file that this clip's jobs did not write.
 func (clip clip) isSaved(ctx context.Context) (bool, error) {
 	record, err := clip.readRecord()
 	recorded := err == nil
