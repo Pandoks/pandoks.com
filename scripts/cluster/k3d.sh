@@ -122,12 +122,13 @@ cmd_k3d_up() {
   echo "Creating k3d cluster 'local-cluster' on network 'pandoks-net'..."
   k3d cluster create local-cluster \
     --image "${cmd_k3d_up_k3s_image}" \
-    --servers 3 \
-    --agents 3 \
+    --servers 1 \
+    --agents 5 \
     --registry-create local-registry:12345 \
     --api-port 6444 \
     --k3s-arg "--disable=traefik@server:*" \
     --k3s-arg "--disable=servicelb@server:*" \
+    --k3s-arg "--cluster-init@server:0" \
     --k3s-arg "--etcd-expose-metrics@server:*" \
     --k3s-node-label "role=sandbox@agent:2" \
     --k3s-arg "--node-taint=role=sandbox:NoSchedule@agent:2" \

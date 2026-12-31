@@ -46,3 +46,9 @@ test('the wallet spotlight turns on only near the wallets', async ({ page }) => 
   await page.mouse.move(box.x + 20, box.y - 200);
   await expect(wallet).toHaveCSS('background-image', 'none');
 });
+
+test('fonts are cached by the browser', async ({ request }) => {
+  test.skip(!process.env.CI, 'vite preview ignores _headers');
+  const response = await request.get('/fonts/Inter.woff2');
+  expect(response.headers()['cache-control']).toBe('max-age=31536000,public,immutable');
+});

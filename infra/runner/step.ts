@@ -156,6 +156,11 @@ const waitForSsm = {
     Choices: [
       {
         Variable: '$.ssmStatus.InstanceInformationList[0].PingStatus',
+        IsPresent: false,
+        Next: 'TerminateAfterFailure'
+      },
+      {
+        Variable: '$.ssmStatus.InstanceInformationList[0].PingStatus',
         StringEquals: 'Online',
         Next: 'RunJob'
       }
@@ -255,6 +260,8 @@ export function runnerStateMachineDefinition({
       ]) => {
         const bashScript = [
           `set -euo pipefail`,
+          // NOTE: two minutes lets SSM report the result before the machine terminates
+          `trap "shutdown -h +2" EXIT`,
           `export RUNNER_JOB_ID={}`,
           `export RUNNER_CACHE_BUCKET=${cacheBucket}`,
           `export RUNNER_ARTIFACTS_BUCKET=${artifactsBucket}`,

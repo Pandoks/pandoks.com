@@ -2,7 +2,10 @@
 
 First-party container images, gateway, and e2e suite for coding-agent sandboxes running under gVisor
 (`runsc`). `pnpm` is a Corepack shim that needs registry egress on first use to fetch the version
-named in the repository's `packageManager` field. Manage sandboxes with
+named in the repository's `packageManager` field. `claude` works the same way: the first run in each
+sandbox downloads the pinned release (about 300 MB) through the gateway and checks its SHA-256,
+because Claude Code's [licence](https://code.claude.com/docs/en/legal-and-compliance) grants no
+right to redistribute the binary in a public image. Manage sandboxes with
 [`pnpm cluster sandbox`](../../scripts/cluster/README.md#sandbox).
 
 ```sh

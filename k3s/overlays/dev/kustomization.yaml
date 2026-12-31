@@ -1,7 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - ../cluster
+  - ../shared
   - ../../bootstrap/dev
   - ../sandbox
   - sandbox-gateway.yaml
@@ -24,13 +24,26 @@ patches:
         value: --llm-api-key=cliproxyapi
       - op: add
         path: /spec/template/spec/containers/0/args/-
-        value: --github-app-id=${SandboxGithubAppId}
+        value: --github-app-id=$(GITHUB_APP_ID)
       - op: add
         path: /spec/template/spec/containers/0/args/-
-        value: --github-installation-id=${SandboxGithubInstallationId}
+        value: --github-installation-id=$(GITHUB_INSTALLATION_ID)
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: --github-private-key=github/private-key.pem
+      - op: add
+        path: /spec/template/spec/containers/0/env
+        value:
+          - name: GITHUB_APP_ID
+            valueFrom:
+              secretKeyRef:
+                name: sandbox-github
+                key: app-id
+          - name: GITHUB_INSTALLATION_ID
+            valueFrom:
+              secretKeyRef:
+                name: sandbox-github
+                key: installation-id
       - op: add
         path: /spec/template/spec/containers/0/volumeMounts
         value:
@@ -53,3 +66,5 @@ patches:
       - op: replace
         path: /spec/egress/1/to/0/ipBlock/cidr
         value: 10.0.1.0/24
+  - path: dev-patch.yaml
+  - path: ../../../apps/example/kube/dev-patch.yaml

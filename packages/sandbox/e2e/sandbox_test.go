@@ -624,6 +624,9 @@ echo LLM_ENV_OK
 		})
 
 		It("routes default claude CLI invocations past the gateway model prefix check", func() {
+			_, err := sandboxExec(sandboxPod, "claude", "--version")
+			Expect(err).NotTo(HaveOccurred())
+
 			for _, arguments := range [][]string{
 				{"-p", "hi"},
 				{"--model", "fable", "-p", "hi"},

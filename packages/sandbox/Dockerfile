@@ -33,9 +33,7 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
     esac \
     && claude_base="https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/${CLAUDE_CODE_VERSION}" \
     && claude_sha="$(curl -fsSL "${claude_base}/manifest.json" | jq -er --arg p "${claude_platform}" '.platforms[$p].checksum')" \
-    && curl -fsSL -o /usr/local/bin/claude "${claude_base}/${claude_platform}/claude" \
-    && printf '%s  /usr/local/bin/claude\n' "${claude_sha}" | sha256sum -c - \
-    && chmod 0755 /usr/local/bin/claude \
+    && printf '%s %s\n' "${claude_sha}" "${claude_base}/${claude_platform}/claude" > /usr/local/share/claude-release \
     && corepack enable pnpm \
     && git config --system credential.https://github.com.helper /usr/local/bin/sandbox-github-token \
     && groupmod -n sandbox node \
@@ -67,6 +65,27 @@ if [ "${1:-}" = get ]; then
 else
   printf '%s\n' "${token}"
 fi
+SCRIPT
+
+# NOTE: Claude Code's licence grants no redistribution, so this public image downloads it on first use instead.
+COPY --chmod=755 <<'SCRIPT' /usr/local/bin/claude
+#!/bin/sh
+set -eu
+
+read -r checksum url < /usr/local/share/claude-release
+binary="${HOME}/.cache/claude/${checksum}/claude"
+
+if [ ! -x "${binary}" ]; then
+  mkdir -p "${binary%/*}"
+  download=$(mktemp "${binary}.XXXXXX")
+  trap 'rm -f "${download}"' EXIT
+  curl -fsSL -o "${download}" "${url}"
+  printf '%s  %s\n' "${checksum}" "${download}" | sha256sum -c - > /dev/null
+  chmod 755 "${download}"
+  mv "${download}" "${binary}"
+fi
+
+exec "${binary}" "$@"
 SCRIPT
 
 ENV NODE_USE_ENV_PROXY=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0

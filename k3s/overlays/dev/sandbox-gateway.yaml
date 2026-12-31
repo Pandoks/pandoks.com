@@ -1,10 +1,22 @@
-apiVersion: v1
-kind: Secret
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
 metadata:
   name: sandbox-github
   namespace: sandbox-system
-data:
-  private-key.pem: ${SandboxGithubPrivateKey | base64}
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: cluster-secrets
+  data:
+    - secretKey: app-id
+      remoteRef:
+        key: SandboxGithubAppId
+    - secretKey: installation-id
+      remoteRef:
+        key: SandboxGithubInstallationId
+    - secretKey: private-key.pem
+      remoteRef:
+        key: SandboxGithubPrivateKey
 ---
 apiVersion: v1
 kind: Service
@@ -12,8 +24,8 @@ metadata:
   name: cliproxyapi
   namespace: sandbox-system
   annotations:
-    tailscale.com/hostname: ${StageName}-cliproxyapi
-    tailscale.com/tags: tag:k8s,tag:${StageName}
+    tailscale.com/hostname: dev-cliproxyapi
+    tailscale.com/tags: tag:k8s,tag:dev
     tailscale.com/tailnet-fqdn: cliproxyapi.tailb2c81d.ts.net
 spec:
   type: ExternalName
