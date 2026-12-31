@@ -86,14 +86,6 @@ type deviceView struct {
 	CostPerHour int      `json:"costPerHour"`
 	Slots       int      `json:"slots"`
 	Busy        int      `json:"busy"`
-
-	RentalPreview *rentalPreview `json:"rentalPreview"`
-}
-
-type rentalPreview struct {
-	MaxSlots     int `json:"maxSlots"`
-	PricePerHour int `json:"pricePerHour"`
-	SpareSlots   int `json:"spareSlots"`
 }
 
 func runLocal(name string, arguments ...string) (string, error) {
@@ -830,13 +822,6 @@ const { chromium } = require("playwright-core");
 		callAs(bobLogin, "PUT", "/api/devices/"+cheap.id, map[string]any{"pooled": true, "costPerHour": 1}, "404")
 		cheapView := deviceView{ID: cheap.id, Name: cheapName, Tools: tools, Slots: 2}
 		Expect(listDevices(aliceLogin)).To(ContainElement(cheapView))
-
-		previewPath := "/api/devices/" + cheap.id + "/rental-preview"
-		callAs(bobLogin, "PUT", previewPath, map[string]any{"maxSlots": 0, "pricePerHour": 100}, "404")
-		callAs(aliceLogin, "PUT", previewPath, map[string]any{"maxSlots": 0, "pricePerHour": 100}, "204")
-		cheapView.RentalPreview = &rentalPreview{PricePerHour: 100}
-		Expect(listDevices(aliceLogin)).To(ContainElement(cheapView))
-
 		setPool(cheap, true, 10)
 		setPool(costly, true, 20)
 		setPool(bobDevice, true, 0)
@@ -857,18 +842,11 @@ const { chromium } = require("playwright-core");
 		mustCallRunner(cheap, "PUT", runPath(cheap, videoRun)+"/output", "drained output", http.StatusNoContent)
 		Expect(mustSSH(aliceConfig, alice.SSH.Host, fmt.Sprintf(
 			"sandbox-run output %[1]s /workspace/drained.out && cat /workspace/drained.out && sandbox-run delete %[1]s", videoRun))).To(Equal("drained output"))
-		expectIdle(cheap)
-		cheapView.Busy, cheapView.RentalPreview.SpareSlots = 0, 1
-		Expect(listDevices(aliceLogin)).To(ContainElement(cheapView))
 
 		mustCallRunner(costly, "POST", runPath(costly, blenderRun)+"/heartbeat", "", http.StatusNoContent)
-		// The opted-out device still has a rental preview with a spare slot, which must not make it eligible.
 		_, err := submit("video-frame", "/workspace/clip.mkv")
 		Expect(err).To(And(MatchError(ContainSubstring("exit status 22")), Not(MatchError(ContainSubstring("active or retained run")))))
 		Expect(listClusterRuns()).To(BeEmpty())
-		callAs(bobLogin, "DELETE", previewPath, nil, "404")
-		callAs(aliceLogin, "DELETE", previewPath, nil, "204")
-		Expect(listDevices(aliceLogin)).To(ContainElement(And(HaveField("ID", cheap.id), HaveField("RentalPreview", BeNil()))))
 
 		routeVideo("devices-or-cluster")
 		clusterRun, err := submit("video-frame", "/workspace/clip.mkv")

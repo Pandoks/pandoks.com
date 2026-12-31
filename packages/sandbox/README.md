@@ -386,17 +386,6 @@ loses failure reports and submissions the gateway has yet to accept. If status s
 `VerifyingOutput`, the gateway has the file and needs to recheck the grant. Wait for `Succeeded`
 before suspending.
 
-Under **My devices**, open **Rental estimate** to see a private projection. Set a price in US
-dollars per slot-hour. **Automatic** counts unused job slots, excluding one for your next job. A
-manual limit can lower that count. Offline devices, devices with queued work and one-slot devices
-show zero. This uses job counts, not measured CPU or GPU use. At $1 per slot-hour, two spare slots
-used for an hour would gross $2 and leave $1.70 after a proposed 15% fee, before expenses.
-
-Save with `PUT /api/devices/{id}/rental-preview` and `{"maxSlots":0,"pricePerHour":100}`. Both
-fields are required. Set `maxSlots` to 0 for automatic or a whole number from 1 through the device's
-slot count. Set `pricePerHour` to 1 through 1,000,000 whole cents. `GET /api/devices` includes the
-saved settings and current `spareSlots` under `rentalPreview`. **Clear estimate** sends `DELETE` to
-the same preview URL. Estimates never list a device, reserve capacity, route work or transfer money.
 A machine owner can inspect the jobs on that machine, so the gateway sends each device only its
 owner's work.
 

@@ -32,7 +32,6 @@ const (
 	maxDevicesPerOwner      = 16
 	maxDeviceSlots          = 4
 	maxCostPerHour          = 1_000_000
-	maxRentalPricePerHour   = 1_000_000
 	maxRunsPerOwner         = 4
 	maxDeviceRuns           = 8
 	deviceLease             = 30 * time.Second
@@ -70,23 +69,17 @@ var (
 )
 
 type device struct {
-	Owner         string         `json:"owner"`
-	Name          string         `json:"name"`
-	Tools         []string       `json:"tools"`
-	TokenHash     string         `json:"tokenHash"`
-	Slots         int            `json:"slots"`
-	Pooled        bool           `json:"pooled"`
-	CostPerHour   int            `json:"costPerHour"` // in cents
-	Draining      bool           `json:"draining"`    // the runner takes no work until its next poll, whatever it still finishes
-	RentalPreview *rentalPreview `json:"rentalPreview,omitzero"`
-	seenAt        time.Time
-	waits         int
-	wake          chan struct{} // closed once a queued run can start or the device is removed
-}
-
-type rentalPreview struct {
-	MaxSlots     int `json:"maxSlots"`     // 0 for automatic
-	PricePerHour int `json:"pricePerHour"` // in cents per slot
+	Owner       string   `json:"owner"`
+	Name        string   `json:"name"`
+	Tools       []string `json:"tools"`
+	TokenHash   string   `json:"tokenHash"`
+	Slots       int      `json:"slots"`
+	Pooled      bool     `json:"pooled"`
+	CostPerHour int      `json:"costPerHour"` // in cents
+	Draining    bool     `json:"draining"`    // the runner takes no work until its next poll, whatever it still finishes
+	seenAt      time.Time
+	waits       int
+	wake        chan struct{} // closed once a queued run can start or the device is removed
 }
 
 func (dev *device) wakeWaits() {
@@ -109,14 +102,6 @@ type deviceView struct {
 	CostPerHour int      `json:"costPerHour"`
 	Slots       int      `json:"slots"`
 	Busy        int      `json:"busy"`
-
-	RentalPreview *rentalPreviewView `json:"rentalPreview,omitzero"`
-}
-
-type rentalPreviewView struct {
-	MaxSlots     int `json:"maxSlots"`
-	PricePerHour int `json:"pricePerHour"`
-	SpareSlots   int `json:"spareSlots"`
 }
 
 type deviceSettings struct {
@@ -163,12 +148,10 @@ func isPool(route string) bool { return route == poolDevices || route == poolDev
 func (gw *runGateway) deviceHandler() http.Handler {
 	mux := http.NewServeMux()
 	for pattern, handler := range map[string]func(http.ResponseWriter, *http.Request, string) error{
-		"GET /api/devices":                        gw.handleListDevices,
-		"PUT /api/devices/{id}":                   gw.handleUpdateDevice,
-		"DELETE /api/devices/{id}":                gw.handleDeleteDevice,
-		"PUT /api/devices/{id}/rental-preview":    gw.handleSaveRentalPreview,
-		"DELETE /api/devices/{id}/rental-preview": gw.handleDeleteRentalPreview,
-		"POST /api/runner/register":               gw.handleRegisterDevice,
+		"GET /api/devices":          gw.handleListDevices,
+		"PUT /api/devices/{id}":     gw.handleUpdateDevice,
+		"DELETE /api/devices/{id}":  gw.handleDeleteDevice,
+		"POST /api/runner/register": gw.handleRegisterDevice,
 	} {
 		mux.HandleFunc(pattern, handleErr(func(w http.ResponseWriter, r *http.Request) error {
 			owner, err := authenticateOwner(r)
@@ -419,14 +402,10 @@ func (gw *runGateway) handleListDevices(w http.ResponseWriter, _ *http.Request, 
 	for id, dev := range gw.devices {
 		if dev.Owner == owner {
 			busy, _ := gw.countSlots(id, "", (*deviceRun).holdsSlot)
-			view := deviceView{
+			views = append(views, deviceView{
 				ID: id, Name: dev.Name, Tools: dev.Tools, Online: dev.isOnline(now),
 				Pooled: dev.Pooled, CostPerHour: dev.CostPerHour, Slots: dev.Slots, Busy: busy,
-			}
-			if preview := dev.RentalPreview; preview != nil {
-				view.RentalPreview = &rentalPreviewView{preview.MaxSlots, preview.PricePerHour, gw.estimateSpareSlots(id, busy, now)}
-			}
-			views = append(views, view)
+			})
 		}
 	}
 	gw.mu.Unlock()
@@ -488,12 +467,15 @@ func (gw *runGateway) handleRegisterDevice(w http.ResponseWriter, r *http.Reques
 
 // handleUpdateDevice only affects later placements, so runs a device already accepted still finish.
 func (gw *runGateway) handleUpdateDevice(w http.ResponseWriter, r *http.Request, owner string) error {
+	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
+		return httpError{http.StatusUnsupportedMediaType, "Content-Type must be application/json"}
+	}
 	var request struct {
 		deviceSettings
 		Previous *deviceSettings `json:"previous"`
 	}
-	if err := readSettings(w, r, &request); err != nil {
-		return err
+	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, maxRegisterBytes), &request, json.RejectUnknownMembers(true)); err != nil {
+		return httpError{http.StatusBadRequest, "invalid request body"}
 	}
 	if !request.isComplete() || *request.CostPerHour < 0 || *request.CostPerHour > maxCostPerHour {
 		return httpError{http.StatusBadRequest, fmt.Sprintf("pooled and costPerHour are required, and costPerHour must be between 0 and %d cents", maxCostPerHour)}
@@ -504,78 +486,23 @@ func (gw *runGateway) handleUpdateDevice(w http.ResponseWriter, r *http.Request,
 	}
 
 	id := r.PathValue("id")
-	if err := gw.updateDevice(id, owner, func(dev *device) error {
-		if previous != nil && (*previous.Pooled != dev.Pooled || *previous.CostPerHour != dev.CostPerHour) {
-			return errDeviceChanged
-		}
-		dev.Pooled, dev.CostPerHour = *request.Pooled, *request.CostPerHour
-		return nil
-	}); err != nil {
-		return err
-	}
-	log.Printf("device updated id=%q pooled=%t cost_per_hour=%d", id, *request.Pooled, *request.CostPerHour) // #nosec G706 -- id matched a generated device ID and is quoted
-	w.WriteHeader(http.StatusNoContent)
-	return nil
-}
-
-func (gw *runGateway) handleSaveRentalPreview(w http.ResponseWriter, r *http.Request, owner string) error {
-	var request struct {
-		MaxSlots     *int `json:"maxSlots"`
-		PricePerHour *int `json:"pricePerHour"`
-	}
-	if err := readSettings(w, r, &request); err != nil {
-		return err
-	}
-	if request.MaxSlots == nil || request.PricePerHour == nil || *request.PricePerHour < 1 || *request.PricePerHour > maxRentalPricePerHour {
-		return httpError{http.StatusBadRequest, fmt.Sprintf("maxSlots and pricePerHour are required, and pricePerHour must be between 1 and %d cents", maxRentalPricePerHour)}
-	}
-
-	if err := gw.updateDevice(r.PathValue("id"), owner, func(dev *device) error {
-		if *request.MaxSlots < 0 || *request.MaxSlots > dev.Slots {
-			return httpError{http.StatusBadRequest, fmt.Sprintf("maxSlots must be between 0 and %d", dev.Slots)}
-		}
-		dev.RentalPreview = &rentalPreview{*request.MaxSlots, *request.PricePerHour}
-		return nil
-	}); err != nil {
-		return err
-	}
-	w.WriteHeader(http.StatusNoContent)
-	return nil
-}
-
-func (gw *runGateway) handleDeleteRentalPreview(w http.ResponseWriter, r *http.Request, owner string) error {
-	if err := gw.updateDevice(r.PathValue("id"), owner, func(dev *device) error {
-		dev.RentalPreview = nil
-		return nil
-	}); err != nil {
-		return err
-	}
-	w.WriteHeader(http.StatusNoContent)
-	return nil
-}
-
-func readSettings(w http.ResponseWriter, r *http.Request, target any) error {
-	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
-		return httpError{http.StatusUnsupportedMediaType, "Content-Type must be application/json"}
-	}
-	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, maxRegisterBytes), target, json.RejectUnknownMembers(true)); err != nil {
-		return httpError{http.StatusBadRequest, "invalid request body"}
-	}
-	return nil
-}
-
-func (gw *runGateway) updateDevice(id, owner string, update func(*device) error) error {
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
 	dev, ok := gw.devices[id]
 	if !ok || dev.Owner != owner {
 		return httpError{http.StatusNotFound, "device not found"}
 	}
+	if previous != nil && (*previous.Pooled != dev.Pooled || *previous.CostPerHour != dev.CostPerHour) {
+		return errDeviceChanged
+	}
 	updated := *dev
-	if err := update(&updated); err != nil {
+	updated.Pooled, updated.CostPerHour = *request.Pooled, *request.CostPerHour
+	if err := gw.saveDevice(id, &updated); err != nil {
 		return err
 	}
-	return gw.saveDevice(id, &updated)
+	log.Printf("device updated id=%q pooled=%t cost_per_hour=%d", id, updated.Pooled, updated.CostPerHour) // #nosec G706 -- id matched a generated device ID and is quoted
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 func (gw *runGateway) handleDeleteDevice(w http.ResponseWriter, r *http.Request, owner string) error {
@@ -948,20 +875,6 @@ func (gw *runGateway) countSlots(deviceID, tool string, occupies func(*deviceRun
 		}
 	}
 	return busy, busy < gw.devices[deviceID].Slots && (tool != gpuTool || !gpuBusy)
-}
-
-// estimateSpareSlots keeps one slot free for the owner's next run, and every slot while one of their runs is queued.
-func (gw *runGateway) estimateSpareSlots(deviceID string, busy int, now time.Time) int {
-	dev := gw.devices[deviceID]
-	queued, _ := gw.countSlots(deviceID, "", func(run *deviceRun) bool { return run.status.Phase == phasePending })
-	if !dev.isOnline(now) || queued > 0 {
-		return 0
-	}
-	spare := max(0, dev.Slots-busy-1)
-	if dev.RentalPreview.MaxSlots > 0 {
-		spare = min(spare, dev.RentalPreview.MaxSlots)
-	}
-	return spare
 }
 
 // findClaimableRun returns the oldest queued run that has a free slot on the device.

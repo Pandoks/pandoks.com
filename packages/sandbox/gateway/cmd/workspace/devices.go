@@ -70,8 +70,6 @@ var gatewayRoutes = []gatewayRoute{
 	{"GET /api/devices", false, 0, gatewayCallTimeout},
 	{"PUT /api/devices/{id}", false, maxRequestBytes, gatewayCallTimeout},
 	{"DELETE /api/devices/{id}", false, 0, gatewayCallTimeout},
-	{"PUT /api/devices/{id}/rental-preview", false, maxRequestBytes, gatewayCallTimeout},
-	{"DELETE /api/devices/{id}/rental-preview", false, 0, gatewayCallTimeout},
 	{"POST /api/runner/register", true, maxRequestBytes, gatewayCallTimeout},
 	{nextRunPattern, true, 0, gatewayCallTimeout},
 	{"POST /api/runner/{id}/drain", true, 0, gatewayCallTimeout},

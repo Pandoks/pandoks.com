@@ -537,7 +537,7 @@ pre {
   border-top: 1px solid var(--border);
 }
 
-.devices > li {
+.devices li {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 0.75rem;
@@ -557,57 +557,6 @@ pre {
 .device-cost {
   display: flex;
   gap: 0.5rem;
-}
-
-.rental {
-  grid-column: 2 / -1;
-}
-
-.rental summary {
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.rental-summary {
-  margin-left: 0.5rem;
-  font-weight: 400;
-}
-
-.rental > :not(summary),
-.rental ul {
-  margin-top: 0.75rem;
-}
-
-.rental form {
-  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
-}
-
-.rental form > :not(.field) {
-  grid-column: 1 / -1;
-}
-
-.rental-quote {
-  display: grid;
-  gap: 0.75rem;
-  padding: 1rem;
-  border-radius: 0.5rem;
-  background: var(--surface);
-}
-
-.rental-quote .facts {
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-
-.rental-quote dd {
-  white-space: nowrap;
-}
-
-.rental ul {
-  display: grid;
-  gap: 0.5rem;
-  padding-left: 1.25rem;
-  list-style: disc;
-  font-size: var(--text-small);
 }
 
 #setup-steps {
