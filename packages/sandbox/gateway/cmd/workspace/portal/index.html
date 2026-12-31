@@ -880,9 +880,10 @@
           <p class="hint">
             You can have 4 active jobs. Records, logs and results stay on the gateway's disk until
             you delete them, and losing that disk loses them. Together with your workspaces' runs
-            they can hold 64 entries and 2 GiB, and a new job needs 512 MiB of that free. Logs keep
-            the last 64 KiB. Files are stored on the shared cluster wherever a job runs, and its
-            operators can read them.
+            they can hold 64 entries and 2 GiB plus 4 MiB. All users share 3.5 GiB plus 4 MiB. A new
+            job needs 512 MiB free in both, plus 64 KiB for a program's logs. Logs keep the last 64
+            KiB. Files are stored on the shared cluster wherever a job runs, and its operators can
+            read them.
           </p>
         </section>
 
@@ -1250,10 +1251,10 @@
             <dl class="facts"></dl>
             <p class="error" role="alert"></p>
             <div class="actions">
-              <a class="button job-download">Download result</a>
-              <button type="button" class="button job-show-logs">Show logs</button>
-              <button type="button" class="button job-cancel">Cancel job</button>
-              <button type="button" class="button danger job-delete">Delete</button>
+              <button type="button" class="button job-download"></button>
+              <button type="button" class="button job-show-logs"></button>
+              <button type="button" class="button job-cancel"></button>
+              <button type="button" class="button danger job-delete"></button>
             </div>
             <pre class="job-logs" tabindex="0" hidden></pre>
           </div>

@@ -41,7 +41,9 @@ const CLUSTER = 'cluster';
 const COMMAND_TOOL = 'command';
 const MAX_INPUT_BYTES = 256 * 1024 * 1024;
 // NOTE: outlasts the server's own 10-minute limit, whose error says more.
-const UPLOAD_TIMEOUT_MS = 11 * 60_000;
+const TRANSFER_TIMEOUT_MS = 11 * 60_000;
+// NOTE: revoking a download's URL too soon can cancel it.
+const SAVE_MS = 60_000;
 const DEVICE_TOOLS = ['js-check', 'blender', 'blender-gpu', 'video-frame'];
 
 /** @type {Record<string, string>} */
@@ -375,10 +377,13 @@ let jobs;
 /** @type {string | undefined} */
 let jobTarget;
 /**
- * The job being sent, or one whose reply was lost. It keeps its key, so sending it again never starts a second job.
+ * The job being sent, or one whose reply was lost. Sending it again uses the same key, which can't start a second job
+ * while the first one's record exists.
  * @type {Submission | undefined}
  */
 let submission;
+/** @type {string | undefined} */
+let downloadingJob;
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let workspaceTimer;
 /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -453,6 +458,9 @@ async function send(method, path, body, { headers, signal } = {}) {
   if (response.status === 204) return undefined;
   if (response.ok && response.headers.get('Content-Type') === 'text/plain; charset=utf-8') {
     return response.text();
+  }
+  if (response.ok && response.headers.get('Content-Type') === 'application/octet-stream') {
+    return response.blob();
   }
   if (response.headers.get('Content-Type') !== 'application/json') {
     throw new Error(`unexpected response with status ${response.status}`);
@@ -879,7 +887,7 @@ function getJobFacts(job) {
   const facts = [
     {
       label: 'Status',
-      value: job.exitCode ? `${job.phase} with exit code ${job.exitCode}` : job.phase
+      value: job.exitCode === null ? job.phase : `${job.phase} with exit code ${job.exitCode}`
     },
     {
       label: 'Reason',
@@ -901,12 +909,27 @@ function getJobFacts(job) {
   return facts.filter(({ value }) => value);
 }
 
+/**
+ * @param {HTMLElement} item
+ * @param {string} selector
+ * @param {string} text
+ */
+function setJobAction(item, selector, text) {
+  const button = find(item, selector, HTMLButtonElement);
+  setText(button, text);
+  button.ariaLabel = `${text} ${item.dataset.key}`;
+  return button;
+}
+
 /** @param {string} name */
 function createJobItem(name) {
   const item = find(cloneTemplate(page.jobItem), 'li', HTMLElement);
   const error = find(item, '.error', HTMLElement);
   const path = `${JOBS_PATH}/${name}`;
-  find(item, '.job-download', HTMLAnchorElement).href = `${path}/output`;
+  find(item, '.job-download', HTMLButtonElement).addEventListener(
+    'click',
+    () => void downloadResult(item, name)
+  );
   find(item, '.job-logs', HTMLElement).ariaLabel = `Logs of ${name}`;
   find(item, '.job-show-logs', HTMLButtonElement).addEventListener(
     'click',
@@ -935,8 +958,6 @@ function createJobItem(name) {
  */
 function renderJob(item, job) {
   const isActive = isActiveJob(job);
-  const { extension = '' } = getTool(job.tool);
-  const download = find(item, '.job-download', HTMLAnchorElement);
   const cancel = find(item, '.job-cancel', HTMLButtonElement);
   item.dataset.state = job.phase.toLowerCase();
   find(item, 'use', SVGUseElement).setAttribute('href', `#icon-${PHASE_ICONS[job.phase]}`);
@@ -946,9 +967,9 @@ function renderJob(item, job) {
     `${job.phase}, ${getPlaceLabel(job.target)}, ${formatTime(job.submittedAt)}`
   );
 
-  download.download = `${job.name}${extension}`;
-  download.hidden = job.phase !== 'Succeeded';
-  find(item, '.job-show-logs', HTMLElement).hidden = isActive || job.tool !== COMMAND_TOOL;
+  find(item, '.job-download', HTMLElement).hidden = job.phase !== 'Succeeded';
+  find(item, '.job-show-logs', HTMLElement).hidden =
+    isActive || job.tool !== COMMAND_TOOL || (!job.startedAt && job.exitCode === null);
   find(item, '.job-delete', HTMLElement).hidden = isActive;
   if (!isActive && document.activeElement === cancel) find(item, 'summary', HTMLElement).focus();
   cancel.hidden = !isActive;
@@ -984,6 +1005,7 @@ function renderJobs() {
 
 /** Offers only tools and places that can take a job now, and never picks a place on its own. */
 function renderJobForm() {
+  if (submission) return;
   const offered = [...(options?.tools ?? []), ...(devices ?? []).flatMap(({ tools }) => tools)];
   const tools = [...new Set(offered)].filter((tool) => tool !== COMMAND_TOOL);
   syncSelect(jobForm.tool, [
@@ -1158,7 +1180,15 @@ function renderPending() {
   for (const item of jobsPage.list.children) {
     if (!(item instanceof HTMLElement)) continue;
     const isCanceling = pendingPaths.has(`${JOBS_PATH}/${item.dataset.key}/cancel`);
-    setText(find(item, '.job-cancel', HTMLElement), isCanceling ? 'Canceling' : 'Cancel job');
+    const isDownloading = downloadingJob === item.dataset.key;
+    setJobAction(item, '.job-show-logs', 'Show logs');
+    setJobAction(item, '.job-cancel', isCanceling ? 'Canceling' : 'Cancel job');
+    setJobAction(item, '.job-delete', 'Delete').disabled = Boolean(submission);
+    setJobAction(
+      item,
+      '.job-download',
+      isDownloading ? 'Downloading' : 'Download result'
+    ).disabled = Boolean(downloadingJob) && !isDownloading;
   }
 
   const latest = workspaces?.find(({ id }) => id === dialogTarget?.id);
@@ -1780,14 +1810,12 @@ function openDeviceDialog(device) {
 }
 
 /**
- * Reports whether an answer proves that a job didn't start. A repeat gets 409 while its first upload may still be
- * running, and 503 even if its job exists.
+ * Reports whether the answer to a first submission proves that its job didn't start. A 409 means that an earlier copy
+ * of it already arrived.
  * @param {unknown} error
- * @param {boolean} isRepeat
  */
-function isRefused(error, isRepeat) {
-  if (!(error instanceof RequestError)) return false;
-  if (isRepeat && (error.status === 409 || error.status === 503)) return false;
+function isRefused(error) {
+  if (!(error instanceof RequestError) || error.status === 409) return false;
   return error.status < 500 || error.status === 503 || error.status === 507;
 }
 
@@ -1818,7 +1846,7 @@ async function submitJob() {
           'X-Compute-Target': current.target,
           'X-Compute-Timeout-Seconds': String(current.seconds)
         },
-        signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS)
+        signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS)
       })
     );
     submission = undefined;
@@ -1826,11 +1854,11 @@ async function submitJob() {
     status = `Submitted ${name}.`;
   } catch (error) {
     const problem = getErrorMessage(error);
-    if (isRefused(error, isRepeat)) {
+    if (!isRepeat && isRefused(error)) {
       submission = undefined;
       jobForm.error.textContent = `The job didn't start: ${problem}`;
     } else {
-      jobForm.error.textContent = `Can't tell whether the job started: ${problem}. Look for it under Your jobs. If it isn't there, choose Send again. It repeats this exact job with the same key, so it can't start twice. Start over only to submit a different job.`;
+      jobForm.error.textContent = `Can't tell whether the job started: ${problem}. Choose Send again to repeat this exact job with the same key. That can't start a second job while the first one's record exists, so you can't delete jobs here until this is settled. Reloading this page forgets the key. Start over only to submit a different job.`;
     }
   }
   pendingPaths.delete(JOBS_PATH);
@@ -1864,6 +1892,43 @@ async function showJobLogs(item, path) {
   } catch (problem) {
     error.textContent = `Can't show logs: ${getErrorMessage(problem)}`;
   }
+}
+
+/**
+ * @param {HTMLElement} item
+ * @param {string} name
+ */
+async function downloadResult(item, name) {
+  const job = jobs?.find((candidate) => candidate.name === name);
+  if (!job || downloadingJob) return;
+  const error = find(item, '.error', HTMLElement);
+  error.textContent = '';
+  downloadingJob = name;
+  renderPending();
+  try {
+    const result = /** @type {Blob} */ (
+      await request('GET', `${JOBS_PATH}/${name}/output`, undefined, {
+        signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS)
+      })
+    );
+    const digest = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', await result.arrayBuffer())
+    );
+    const hash = [...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    if (hash !== job.outputSHA256) {
+      throw new Error("it doesn't match its SHA-256, so nothing was saved");
+    }
+
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(result);
+    link.download = `${name}${getTool(job.tool).extension ?? ''}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), SAVE_MS);
+  } catch (problem) {
+    error.textContent = `Can't download the result: ${getErrorMessage(problem)}`;
+  }
+  downloadingJob = undefined;
+  renderPending();
 }
 
 /** @param {string} name */
@@ -2003,7 +2068,7 @@ jobForm.root.addEventListener('submit', (event) => {
 jobForm.startOver.addEventListener('click', () => {
   submission = undefined;
   jobForm.error.textContent = '';
-  renderPending();
+  render();
   jobForm.tool.focus();
 });
 
