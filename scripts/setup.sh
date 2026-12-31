@@ -15,12 +15,15 @@ readonly REPO_ROOT
 . "${REPO_ROOT}/scripts/lib/aws.sh"
 . "${REPO_ROOT}/scripts/lib/device.sh"
 
+readonly DEVICE_LOGIN_DEFAULT_DAYS=365
+
 usage() {
-  printf "%bUsage:%b %s [--device [<name>]]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
+  printf "%bUsage:%b %s [--device [<name>] [--days <1-%s>]]\n\n" "${BOLD}" "${NORMAL}" "$0" "${DEVICE_LOGIN_MAX_DAYS}" >&2
   printf "Sets up mise tools, pnpm deps, AWS login, and Pulumi state.\n\n" >&2
 
   printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  %b--device%b [<name>]  Enroll or renew always-on dev host (default: %s)\n\n" "${GREEN}" "${NORMAL}" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
+  printf "  %b--device%b [<name>]  Enroll or renew always-on dev host (default: %s; renews on rerun if <30d left)\n" "${GREEN}" "${NORMAL}" "${DEVICE_LOGIN_DEFAULT_NAME}" >&2
+  printf "  %b--days%b <1-%s>    Certificate lifetime in days (default: %s; forces reissue when set)\n\n" "${GREEN}" "${NORMAL}" "${DEVICE_LOGIN_MAX_DAYS}" "${DEVICE_LOGIN_DEFAULT_DAYS}" >&2
 
   exit "${1:-0}"
 }
@@ -50,6 +53,8 @@ cleanup_on_exit() {
 main() {
   main_device_login=false
   main_device_name=''
+  main_device_days="${DEVICE_LOGIN_DEFAULT_DAYS}"
+  main_device_force_reissue=false
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -70,6 +75,25 @@ main() {
           shift
         fi
         ;;
+      --device=*)
+        main_device_login=true
+        main_device_name=${1#--device=}
+        validate_device_name "${main_device_name}"
+        shift
+        ;;
+      --days)
+        [ $# -ge 2 ] || die "--days requires a value (1-${DEVICE_LOGIN_MAX_DAYS})"
+        validate_device_days "$2"
+        main_device_days=$2
+        main_device_force_reissue=true
+        shift 2
+        ;;
+      --days=*)
+        main_device_days=${1#--days=}
+        validate_device_days "${main_device_days}"
+        main_device_force_reissue=true
+        shift
+        ;;
       -h | --help)
         usage
         ;;
@@ -78,6 +102,10 @@ main() {
         ;;
     esac
   done
+
+  if [ "${main_device_force_reissue}" = true ] && [ "${main_device_login}" != true ]; then
+    die "--days requires --device"
+  fi
 
   trap 'cleanup_on_exit' EXIT
   trap 'exit 130' HUP INT TERM
@@ -98,8 +126,6 @@ main() {
   esac
   if [ "${main_device_login}" = true ]; then
     umask 077
-    command -v aws_signing_helper > /dev/null 2>&1 \
-      || die "aws_signing_helper v1.8.0+ is not on PATH: https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html"
     if [ "${AWS_PROFILE:-pandoks-dev}" = 'pandoks-dev' ]; then
       DEVICE_LOGIN_SSO_USED=true
       ensure_aws_login
@@ -117,7 +143,7 @@ main() {
     fi
     main_device_outputs=$(read_device_login_outputs)
     main_device_names=$(read_device_login_allowlist "${main_device_name}" "${main_device_outputs}")
-    ensure_device_certificate "${main_device_name}"
+    ensure_device_certificate "${main_device_name}" "${main_device_days}" "${main_device_force_reissue}"
     ensure_device_allowlisted "${main_device_name}" "${main_device_outputs}" "${main_device_names}"
     ensure_device_login_profile "${main_device_name}" "${main_device_outputs}"
     verify_device_login "${main_device_name}" "${main_device_outputs}"
