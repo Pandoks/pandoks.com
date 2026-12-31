@@ -3,16 +3,19 @@
 set -eu
 
 if [ -d /etc/workspace ]; then
+  readonly MANAGED=1
   readonly GATEWAY_URL='http://10.43.0.50:8082'
   readonly TOKEN_FILE='/etc/workspace/run_token'
 else
+  readonly MANAGED=0
   readonly GATEWAY_URL='http://10.43.0.50:8080'
   readonly TOKEN_FILE='/var/run/secrets/sandbox-gateway/token'
 fi
 readonly WORKSPACE_DIR='/workspace'
 
 CHILD_PID=''
-CLEANUP_RUN=''
+BLOCKING_RUN=''
+KEEP_RUN="${MANAGED}"
 OUTPUT_FILE=''
 OUTPUT_TMP=''
 
@@ -27,6 +30,7 @@ usage() {
   printf '  sandbox-run --detach TOOL [INPUT]\n' >&2
   printf '  sandbox-run TOOL <INPUT >OUTPUT\n' >&2
   printf '  sandbox-run --list\n' >&2
+  printf '  sandbox-run runs (managed workspaces only)\n' >&2
   printf '  sandbox-run output NAME [OUTPUT]\n' >&2
   printf '  sandbox-run <status|delete> NAME\n' >&2
   printf 'File paths must be under %s (existing regular input, new output).\n' "${WORKSPACE_DIR}" >&2
@@ -100,8 +104,14 @@ cleanup() {
     wait "${CHILD_PID}" 2> /dev/null || true
   fi
   [ -z "${OUTPUT_TMP}" ] || rm -f -- "${OUTPUT_TMP}"
-  if [ -n "${CLEANUP_RUN}" ] && ! (api DELETE "/v1/runs/${CLEANUP_RUN}" --fail --max-time 5) > /dev/null; then
-    printf 'sandbox-run: could not delete %s\n' "${CLEANUP_RUN}" >&2
+  [ -n "${BLOCKING_RUN}" ] || return 0
+  if [ "${KEEP_RUN}" -eq 1 ]; then
+    printf 'sandbox-run: %s was not deleted. Recover it with:\n' "${BLOCKING_RUN}" >&2
+    printf '  sandbox-run status %s\n' "${BLOCKING_RUN}" >&2
+    printf '  sandbox-run output %s OUTPUT\n' "${BLOCKING_RUN}" >&2
+    printf '  sandbox-run delete %s\n' "${BLOCKING_RUN}" >&2
+  elif ! (api DELETE "/v1/runs/${BLOCKING_RUN}" --fail --max-time 5) > /dev/null; then
+    printf 'sandbox-run: could not delete %s\n' "${BLOCKING_RUN}" >&2
     [ "${cleanup_status}" -ne 0 ] || exit 1
   fi
 }
@@ -135,6 +145,12 @@ case "${1:-}" in
   --list)
     [ $# -eq 1 ] || usage 1
     request GET /v1/tools
+    exit
+    ;;
+  runs)
+    [ $# -eq 1 ] || usage 1
+    [ "${MANAGED}" -eq 1 ] || die 'runs is only available in managed workspaces'
+    request GET /v1/runs
     exit
     ;;
   status | delete)
@@ -178,7 +194,13 @@ if [ $# -ge 2 ]; then
   exec < "${input}"
 fi
 
-body=$(request POST "/v1/runs/$1" -T - -H 'Content-Type: application/octet-stream')
+body=$(request POST "/v1/runs/$1" -T - -H 'Content-Type: application/octet-stream') || {
+  submit_status=$?
+  if [ "${MANAGED}" -eq 1 ] && [ "${submit_status}" -ne 22 ]; then
+    die 'no reply to the submission; check "sandbox-run runs" before retrying' "${submit_status}"
+  fi
+  exit "${submit_status}"
+}
 run=$(printf '%s' "${body}" | jq -r '.name // empty')
 check_name run "${run}"
 if [ "${detach}" -eq 1 ]; then
@@ -186,7 +208,7 @@ if [ "${detach}" -eq 1 ]; then
   exit 0
 fi
 
-CLEANUP_RUN="${run}"
+BLOCKING_RUN="${run}"
 trap_cleanup
 
 while :; do
@@ -206,9 +228,16 @@ while :; do
       CHILD_PID=''
       ;;
     ok) break ;;
-    phase=*) die "run ${run} failed (${state})" ;;
+    phase=*)
+      KEEP_RUN=0
+      die "run ${run} failed (${state})"
+      ;;
     *) die "unexpected status for ${run}: ${poll}" ;;
   esac
 done
 
 fetch_output "${run}"
+# NOTE: redirected stdout can point to an ephemeral file or a disconnected SSH client.
+if [ -n "${OUTPUT_FILE}" ]; then
+  KEEP_RUN=0
+fi

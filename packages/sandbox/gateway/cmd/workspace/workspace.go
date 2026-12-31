@@ -465,6 +465,10 @@ func (srv *server) handleMode(mode string) apiHandler {
 			return 0, nil, err
 		}
 		patch := map[string]any{"spec": map[string]any{"operatingMode": mode}}
+		if mode == "Suspended" {
+			// A worker can miss the entire pause between authorization checks.
+			patch["metadata"] = map[string]any{"annotations": map[string]string{"sandbox.pandoks.com/suspension-id": rand.Text()}}
+		}
 		var updated sandbox
 		if err := srv.kube.do(r.Context(), http.MethodPatch, sandboxesPath+"/"+item.Metadata.Name, patch, &updated); err != nil {
 			return 0, nil, err

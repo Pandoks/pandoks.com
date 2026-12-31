@@ -10,17 +10,18 @@ scripts—no Bash-specific features are required.
 ./scripts/cluster/main.sh <command> [subcommand] [options]
 ```
 
-Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, `deploy`, or `sandbox` to
-view detailed options. Package scripts in `package.json` are wired directly to
+Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, `deploy`, `sandbox`, or
+`workspace` to view detailed options. Package scripts in `package.json` are wired directly to
 `./scripts/cluster/main.sh`, so you can invoke everything via `pnpm` as well.
 
 ## Top-Level Commands
 
-| Command   | Description                                       |
-| --------- | ------------------------------------------------- |
-| `k3d`     | Manage the local k3d cluster and dependencies.    |
-| `deploy`  | Deploy environment overlay (local, dev, or prod). |
-| `sandbox` | Manage isolated gVisor sandboxes (local or dev).  |
+| Command     | Description                                                 |
+| ----------- | ----------------------------------------------------------- |
+| `k3d`       | Manage the local k3d cluster and dependencies.              |
+| `deploy`    | Deploy environment overlay (local, dev, or prod).           |
+| `sandbox`   | Manage isolated gVisor sandboxes (local or dev).            |
+| `workspace` | Save SSH workspace files to your computer and recover them. |
 
 ## k3d Subcommands
 
@@ -140,6 +141,66 @@ until the claim expires, whichever comes first.
 An interrupt within about 1 ms of a step finishing can leave a waiting `kubectl` or a sandbox that
 is deleted when its `--ttl` expires. A signal to `exec` stops the local `kubectl`; the command
 inside the sandbox keeps running until the sandbox is deleted.
+
+## workspace
+
+`workspace` saves encrypted snapshots of `/workspace` and `/home/sandbox` from an
+[SSH workspace](../../packages/sandbox/README.md#ssh-access) to your computer, so losing the node or
+deleting the workspace doesn't lose your files. Your computer connects out with your existing SSH
+alias, and the workspace never receives the snapshot password.
+
+```sh
+./scripts/cluster/main.sh workspace <init|save|watch|list|restore> [args...]
+```
+
+| Subcommand                              | Description                                                                          |
+| --------------------------------------- | ------------------------------------------------------------------------------------ |
+| `init`                                  | Create the repository and a random password in `~/.pandoks/workspace-recovery`.      |
+| `save <ssh-alias>`                      | Save one snapshot of a running workspace.                                            |
+| `watch <ssh-alias>`                     | Save now and again 15 minutes after each attempt ends, until you press Ctrl-C.       |
+| `list`                                  | List snapshots with their ID, time, SSH alias (`Host`), and size.                    |
+| `restore <snapshot-id> <new-ssh-alias>` | Copy a snapshot into a new workspace. It refuses a workspace that already has files. |
+
+Use macOS, Linux, or Windows through WSL, with OpenSSH and
+[restic](https://restic.readthedocs.io/en/stable/020_installation.html) 0.19 or newer. Custom
+workspace images also need `find` and GNU `tar`.
+
+Run `init` once and copy `~/.pandoks/workspace-recovery/password` to your password manager. Then
+leave `watch` running in a terminal for each workspace.
+
+```sh
+./scripts/cluster/main.sh workspace init
+./scripts/cluster/main.sh workspace watch workspace-app
+```
+
+For another schedule, run `save` from cron, launchd, or a systemd timer. It never prompts, so
+`restic` must be on the job's `PATH` and the SSH key must work without a passphrase prompt.
+
+To recover, create a new workspace, add its SSH entries, and restore an ID from `list`. Don't open
+the new workspace in an editor or agent first, since that can create files in its home.
+
+```sh
+./scripts/cluster/main.sh workspace list
+./scripts/cluster/main.sh workspace restore 1a2b3c4d workspace-app-recovered
+```
+
+Files are unpacked only inside the new workspace, never on your computer. If a restore fails
+partway, create another new workspace and try again.
+
+- **You can lose changes made since the last successful save.** Nothing is saved while your computer
+  is asleep or offline, or while the workspace is suspended. Check `list` for the latest time.
+- A failed, interrupted, or empty save adds no snapshot and leaves earlier ones unchanged. A file
+  the workspace user can't read fails the save.
+- Files can change during a save. Stop databases and other writers first if their files must match
+  each other. Running processes and `/tmp` aren't saved.
+- **Snapshots include credentials saved in the home directory**, such as agent logins. The password
+  sits beside the repository, so encryption protects copies of the repository but not a stolen
+  unlocked computer. The snapshots are also lost if that disk fails, unless you copy them elsewhere.
+- Every save reads and transfers all files, but stores only new data. Nothing is deleted
+  automatically. To thin old snapshots, use
+  [`restic forget --prune`](https://restic.readthedocs.io/en/stable/060_forget.html) with
+  `--repo ~/.pandoks/workspace-recovery/repository` and
+  `--password-file ~/.pandoks/workspace-recovery/password`.
 
 ## Examples
 

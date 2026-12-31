@@ -24,6 +24,8 @@ import (
 const (
 	identityHeader          = "Tailscale-User-Login"
 	devicesFile             = "devices.json"
+	unverifiedFile          = "unverified"
+	reasonVerifying         = "VerifyingOutput"
 	maxRegisterBytes        = 4 << 10
 	maxDevicesPerOwner      = 16
 	maxRunsPerOwner         = 4
@@ -48,7 +50,6 @@ var (
 	errDeviceUnavailable = httpError{http.StatusForbidden, "the device assigned to this tool is not paired; assign another device or clear the assignment"}
 	errDeviceOffline     = httpError{http.StatusServiceUnavailable, "the device assigned to this tool is offline"}
 	errDeviceDenied      = httpError{http.StatusForbidden, "device is not paired or its credential is invalid"}
-	errDeviceRunNotFound = httpError{http.StatusNotFound, "run not found"}
 	errDeviceRunInactive = httpError{http.StatusConflict, "run is not active"}
 )
 
@@ -69,23 +70,31 @@ type deviceView struct {
 	Online bool     `json:"online"`
 }
 
-// deviceRun is guarded by runGateway.mu, except for the fields before status, which never change.
+// deviceRun is guarded by runGateway.mu, except for the fields before resultCtx, which never change.
 type deviceRun struct {
-	name, tool, deviceID string
-	parent               ownerReference
-	// ctx ends when the run finishes, resultCtx when it is dropped.
-	ctx, resultCtx context.Context
-	cancel, drop   context.CancelFunc
+	runRecord
+	name   string
+	ctx    context.Context // ends when the run finishes or is dropped
+	cancel context.CancelFunc
 
+	resultCtx  context.Context // ends when the run is dropped or its result may no longer be read
+	drop       context.CancelFunc
 	status     runStatusResponse
 	expiresAt  time.Time
 	leaseUntil time.Time
-	readers    int
 }
 
-func (run *deviceRun) isFinished() bool {
-	return run.status.Phase == phaseSucceeded || run.status.Phase == phaseFailed
+func newDeviceRun(name string, record runRecord, phase string) *deviceRun {
+	run := &deviceRun{runRecord: record, name: name, status: runStatusResponse{Phase: phase}}
+	run.resultCtx, run.drop = context.WithCancel(context.Background())
+	run.ctx, run.cancel = context.WithCancel(run.resultCtx)
+	return run
 }
+
+// isVerifying reports whether the device is done but its output waits for the Kubernetes API to confirm the grant.
+func (run *deviceRun) isVerifying() bool { return run.status.Reason == reasonVerifying }
+
+func (run *deviceRun) isActive() bool { return run.status.Phase == phaseRunning && !run.isVerifying() }
 
 func (gw *runGateway) deviceHandler() http.Handler {
 	mux := http.NewServeMux()
@@ -176,11 +185,12 @@ func (gw *runGateway) authenticateDeviceRun(r *http.Request) (*deviceRun, error)
 
 	gw.mu.Lock()
 	run, ok := gw.deviceRuns[r.PathValue("name")]
-	found := ok && run.deviceID == deviceID
-	active := found && run.status.Phase == phaseRunning
+	found := ok && run.DeviceID == deviceID
+	// A finished run still accepts a repeat of the output it already stored.
+	active := found && (run.isActive() || (run.status.Phase == phaseSucceeded && r.Method == http.MethodPut))
 	gw.mu.Unlock()
 	if !found {
-		return nil, errDeviceRunNotFound
+		return nil, errRunNotFound
 	}
 	if !active {
 		return nil, errDeviceRunInactive
@@ -189,15 +199,54 @@ func (gw *runGateway) authenticateDeviceRun(r *http.Request) (*deviceRun, error)
 }
 
 func (gw *runGateway) checkDeviceRun(ctx context.Context, run *deviceRun) error {
-	parent, err := gw.getWorkspaceParent(ctx, run.parent.Name, run.parent.UID)
+	gw.mu.Lock()
+	check := gw.checkActiveRun
+	if run.status.Phase == phaseSucceeded {
+		check = gw.checkRun
+	}
+	gw.mu.Unlock()
+	parent, err := gw.getWorkspaceParent(ctx, run.Parent.Name, run.Parent.UID)
 	if err == nil {
-		err = gw.checkRoute(parent, run.tool, run.deviceID)
+		err = check(parent, run.runRecord)
 	}
-	if isDenied(err) {
-		gw.removeDeviceRun(run.name)
-		log.Printf("device run canceled name=%q tool=%q device=%q: %v", run.name, run.tool, run.deviceID, err) // #nosec G706 -- names are generated or validated and quoted
+	if !isDenied(err) {
+		return err
 	}
+
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	if gw.deviceRuns[run.name] != run {
+		return err
+	}
+	if run.status.Phase == phaseSucceeded && !errors.Is(err, errWorkspaceGone) {
+		run.drop()
+		run.resultCtx, run.drop = context.WithCancel(context.Background())
+		return err
+	}
+	gw.dropDeviceRun(run.name)
+	log.Printf("device run canceled name=%q tool=%q device=%q: %v", run.name, run.Tool, run.DeviceID, err) // #nosec G706 -- names are generated or validated and quoted
 	return err
+}
+
+// verifyDeviceRun checks a run and publishes an output that was already waiting for that check.
+func (gw *runGateway) verifyDeviceRun(ctx context.Context, run *deviceRun) error {
+	gw.mu.Lock()
+	verifying := run.isVerifying()
+	gw.mu.Unlock()
+	if err := gw.checkDeviceRun(ctx, run); err != nil || !verifying {
+		return err
+	}
+
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	if gw.deviceRuns[run.name] != run {
+		return nil
+	}
+	if err := gw.root.Rename(path.Join(run.name, unverifiedFile), path.Join(run.name, "output")); err != nil {
+		return err
+	}
+	gw.finishDeviceRun(run, phaseSucceeded, "Completed")
+	return gw.syncDir(run.name)
 }
 
 func (gw *runGateway) startDeviceRunExpiry(ctx context.Context) {
@@ -229,32 +278,44 @@ func (gw *runGateway) loadDevices() error {
 	return nil
 }
 
-func (gw *runGateway) saveDevices(devices map[string]*device) error {
-	data, err := json.Marshal(devices, json.Deterministic(true))
+func (gw *runGateway) loadDeviceResults() error {
+	names, err := gw.listRunDirs()
 	if err != nil {
 		return err
 	}
-	const pendingFile = devicesFile + ".tmp"
-	file, err := gw.root.OpenFile(pendingFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(data)
-	if err == nil {
-		err = file.Sync()
-	}
-	if err := errors.Join(err, file.Close()); err != nil {
-		return err
-	}
-	if err := gw.root.Rename(pendingFile, devicesFile); err != nil {
-		return err
-	}
+	for _, name := range names {
+		record, err := gw.readRecord(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		stored, err := gw.hasOutput(name)
+		if err != nil {
+			return err
+		}
+		if stored {
+			_ = gw.root.Remove(path.Join(name, "input"))
+		}
+		if _, paired := gw.devices[record.DeviceID]; !paired {
+			continue
+		}
 
-	dir, err := gw.root.Open(".")
-	if err != nil {
-		return err
+		run := newDeviceRun(name, record, phaseSucceeded)
+		run.status.Reason = "Completed"
+		if !stored {
+			if _, err := gw.root.Stat(path.Join(name, unverifiedFile)); errors.Is(err, fs.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			run.status = runStatusResponse{Phase: phaseRunning, Reason: reasonVerifying}
+		}
+		run.cancel()
+		gw.deviceRuns[name] = run
 	}
-	return errors.Join(dir.Sync(), dir.Close())
+	return nil
 }
 
 func (gw *runGateway) handleListDevices(w http.ResponseWriter, _ *http.Request, owner string) error {
@@ -312,7 +373,7 @@ func (gw *runGateway) handleRegisterDevice(w http.ResponseWriter, r *http.Reques
 	id := "dev-" + strings.ToLower(rand.Text()[:16])
 	devices := maps.Clone(gw.devices)
 	devices[id] = &device{Owner: owner, Name: request.Name, Tools: request.Tools, TokenHash: tokenHash}
-	if err := gw.saveDevices(devices); err != nil {
+	if err := gw.saveJSON(devicesFile, devices); err != nil {
 		return err
 	}
 	gw.devices = devices
@@ -330,12 +391,12 @@ func (gw *runGateway) handleDeleteDevice(w http.ResponseWriter, r *http.Request,
 	}
 	devices := maps.Clone(gw.devices)
 	delete(devices, id)
-	if err := gw.saveDevices(devices); err != nil {
+	if err := gw.saveJSON(devicesFile, devices); err != nil {
 		return err
 	}
 	gw.devices = devices
 	for name, run := range gw.deviceRuns {
-		if run.deviceID == id {
+		if run.DeviceID == id {
 			gw.dropDeviceRun(name)
 		}
 	}
@@ -360,8 +421,8 @@ func (gw *runGateway) handleNextRun(w http.ResponseWriter, r *http.Request, devi
 		if !gw.claimDeviceRun(run) {
 			continue
 		}
-		log.Printf("device run claimed name=%q tool=%q device=%q", run.name, run.tool, deviceID) // #nosec G706 -- names are generated or validated and quoted
-		writeJSON(w, http.StatusOK, map[string]string{"name": run.name, "tool": run.tool})
+		log.Printf("device run claimed name=%q tool=%q device=%q", run.name, run.Tool, deviceID) // #nosec G706 -- names are generated or validated and quoted
+		writeJSON(w, http.StatusOK, map[string]string{"name": run.name, "tool": run.Tool})
 		return nil
 	}
 }
@@ -372,10 +433,10 @@ func (gw *runGateway) getNextDeviceRun(deviceID string) *deviceRun {
 	gw.expireDeviceRuns()
 	var next *deviceRun
 	for _, run := range gw.deviceRuns {
-		if run.deviceID != deviceID {
+		if run.DeviceID != deviceID {
 			continue
 		}
-		if run.status.Phase == phaseRunning {
+		if run.isActive() {
 			return nil
 		}
 		if run.status.Phase == phasePending && (next == nil || run.expiresAt.Before(next.expiresAt)) {
@@ -390,7 +451,7 @@ func (gw *runGateway) claimDeviceRun(run *deviceRun) bool {
 	defer gw.mu.Unlock()
 	gw.expireDeviceRuns()
 	for _, other := range gw.deviceRuns {
-		if other.deviceID == run.deviceID && other.status.Phase == phaseRunning {
+		if other.DeviceID == run.DeviceID && other.isActive() {
 			return false
 		}
 	}
@@ -406,9 +467,9 @@ func (gw *runGateway) updateActiveRun(run *deviceRun, update func()) error {
 	defer gw.mu.Unlock()
 	gw.expireDeviceRuns()
 	if gw.deviceRuns[run.name] != run {
-		return errDeviceRunNotFound
+		return errRunNotFound
 	}
-	if run.status.Phase != phaseRunning {
+	if !run.isActive() {
 		return errDeviceRunInactive
 	}
 	update()
@@ -431,27 +492,48 @@ func (gw *runGateway) handleRunInput(w http.ResponseWriter, r *http.Request, run
 }
 
 func (gw *runGateway) handleRunOutput(w http.ResponseWriter, r *http.Request, run *deviceRun) error {
-	written, err := gw.writeFileAtomic(w, r.WithContext(run.ctx), run.name, "output")
+	gw.mu.Lock()
+	repeated, uploadCtx := run.status.Phase == phaseSucceeded, run.ctx
+	if repeated {
+		uploadCtx = run.resultCtx
+	}
+	gw.mu.Unlock()
+
+	verified := true
+	written, err := gw.writeFileAtomic(w, r.WithContext(uploadCtx), run.name, "output", func() (string, error) {
+		err := gw.checkDeviceRun(r.Context(), run)
+		if err != nil && !isDenied(err) {
+			// The runner never retries, so keep its output until gc can check the grant.
+			verified = false
+			return unverifiedFile, nil
+		}
+		return "output", err
+	})
 	if err != nil {
 		switch {
-		case run.ctx.Err() != nil || errors.Is(err, os.ErrExist):
+		case isDenied(err):
+			return err
+		case uploadCtx.Err() != nil || errors.Is(err, os.ErrExist):
 			return errDeviceRunInactive
 		case errors.Is(err, os.ErrNotExist):
-			return errDeviceRunNotFound
+			return errRunNotFound
 		default:
 			return err
 		}
 	}
 
-	err = gw.checkDeviceRun(r.Context(), run)
-	if err == nil {
-		err = gw.updateActiveRun(run, func() { gw.finishDeviceRun(run, phaseSucceeded, "Completed") })
+	if !repeated {
+		if err := gw.updateActiveRun(run, func() {
+			if verified {
+				gw.finishDeviceRun(run, phaseSucceeded, "Completed")
+			} else {
+				run.status.Reason = reasonVerifying
+			}
+		}); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		_ = gw.root.Remove(path.Join(run.name, "output"))
-		return err
-	}
-	log.Printf("device run output stored name=%q device=%q bytes=%d", run.name, run.deviceID, written) // #nosec G706 -- names are generated and quoted
+	log.Printf("device run output stored name=%q device=%q bytes=%d verified=%t", run.name, run.DeviceID, written, verified) // #nosec G706 -- names are generated and quoted
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -464,34 +546,33 @@ func (gw *runGateway) handleRunFailure(w http.ResponseWriter, _ *http.Request, r
 	return nil
 }
 
-func (gw *runGateway) reserveDeviceRun(name, tool, deviceID string, parent ownerReference) (*deviceRun, error) {
+func (gw *runGateway) reserveDeviceRun(name string, record runRecord) (*deviceRun, error) {
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
 	gw.expireDeviceRuns()
-	dev, ok := gw.devices[deviceID]
+	dev, ok := gw.devices[record.DeviceID]
 	if !ok {
 		return nil, errDeviceUnavailable
 	}
 	if !dev.isOnline(time.Now()) {
 		return nil, errDeviceOffline
 	}
-	assigned := 0
+	owned, total := 0, 0
 	for _, run := range gw.deviceRuns {
-		if gw.devices[run.deviceID].Owner == dev.Owner {
-			assigned++
+		if run.status.Phase == phaseSucceeded {
+			continue
+		}
+		total++
+		if gw.devices[run.DeviceID].Owner == dev.Owner {
+			owned++
 		}
 	}
-	if assigned >= maxRunsPerOwner || len(gw.deviceRuns) >= maxDeviceRuns {
-		return nil, httpError{http.StatusTooManyRequests, "too many active or retained device runs"}
+	if owned >= maxRunsPerOwner || total >= maxDeviceRuns {
+		return nil, httpError{http.StatusTooManyRequests, "too many active or failed device runs"}
 	}
 
-	run := &deviceRun{
-		name: name, tool: tool, deviceID: deviceID, parent: parent,
-		status:    runStatusResponse{Phase: phaseUploading},
-		expiresAt: time.Now().Add(deviceRunDeadline),
-	}
-	run.resultCtx, run.drop = context.WithCancel(context.Background())
-	run.ctx, run.cancel = context.WithCancel(run.resultCtx)
+	run := newDeviceRun(name, record, phaseUploading)
+	run.expiresAt = time.Now().Add(deviceRunDeadline)
 	gw.deviceRuns[name] = run
 	return run, nil
 }
@@ -502,25 +583,11 @@ func (gw *runGateway) queueDeviceRun(run *deviceRun) error {
 	if gw.deviceRuns[run.name] != run {
 		return errDeviceUnavailable
 	}
-	if !gw.devices[run.deviceID].isOnline(time.Now()) {
+	if !gw.devices[run.DeviceID].isOnline(time.Now()) {
 		return errDeviceOffline
 	}
 	run.status.Phase = phasePending
 	return nil
-}
-
-func (gw *runGateway) holdDeviceResult(run *deviceRun) (release func(), err error) {
-	gw.mu.Lock()
-	defer gw.mu.Unlock()
-	if gw.deviceRuns[run.name] != run || !time.Now().Before(run.expiresAt) {
-		return nil, errDeviceRunNotFound
-	}
-	run.readers++
-	return func() {
-		gw.mu.Lock()
-		defer gw.mu.Unlock()
-		run.readers--
-	}, nil
 }
 
 func (gw *runGateway) removeDeviceRun(name string) {
@@ -548,23 +615,23 @@ func (gw *runGateway) finishDeviceRun(run *deviceRun, phase, reason string) {
 		return
 	}
 	_ = gw.root.RemoveAll(run.name)
-	log.Printf("device run failed name=%q tool=%q device=%q reason=%q", run.name, run.tool, run.deviceID, reason) // #nosec G706 -- names are generated or validated and quoted
+	log.Printf("device run failed name=%q tool=%q device=%q reason=%q", run.name, run.Tool, run.DeviceID, reason) // #nosec G706 -- names are generated or validated and quoted
 }
 
 func (gw *runGateway) expireDeviceRuns() {
 	now := time.Now()
 	for name, run := range gw.deviceRuns {
 		switch {
-		case run.status.Phase == phaseUploading:
-		case run.isFinished():
-			if run.readers == 0 && !now.Before(run.expiresAt) {
+		case run.status.Phase == phaseUploading || run.status.Phase == phaseSucceeded || run.isVerifying():
+		case run.status.Phase == phaseFailed:
+			if !now.Before(run.expiresAt) {
 				gw.dropDeviceRun(name)
 			}
 		case !now.Before(run.expiresAt):
 			gw.finishDeviceRun(run, phaseFailed, "DeadlineExceeded")
 		case run.status.Phase == phaseRunning && !now.Before(run.leaseUntil):
 			gw.finishDeviceRun(run, phaseFailed, "DeviceLost")
-		case run.status.Phase == phasePending && !gw.devices[run.deviceID].isOnline(now):
+		case run.status.Phase == phasePending && !gw.devices[run.DeviceID].isOnline(now):
 			gw.finishDeviceRun(run, phaseFailed, "DeviceOffline")
 		}
 	}

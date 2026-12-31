@@ -30,7 +30,9 @@ type runTestHarness struct {
 	podsJSON          map[string]string
 	created           map[string]map[string]any
 	workspaces        map[string]workspaceSandbox
+	tokenPodUIDs      map[string]string
 	failPath          string
+	claimFault        string
 	kubeSrv           *httptest.Server
 	secrets           fstest.MapFS
 	dataDir           string
@@ -48,6 +50,8 @@ func newRunTestHarness(t *testing.T, tools ...string) *runTestHarness {
 		created:    make(map[string]map[string]any),
 		workspaces: make(map[string]workspaceSandbox),
 		dataDir:    t.TempDir(),
+
+		tokenPodUIDs: make(map[string]string),
 	}
 	h.kubeSrv = httptest.NewTLSServer(http.HandlerFunc(h.serveKube))
 	t.Cleanup(h.kubeSrv.Close)
@@ -142,6 +146,26 @@ func (h *runTestHarness) setTools(name, tools string) {
 	h.workspaces[name] = workspace
 }
 
+func (h *runTestHarness) replacePod(name, uid string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.podsJSON[name] = workspacePod(name, uid, "")
+	h.tokenPodUIDs[name] = uid
+}
+
+func (h *runTestHarness) deleteWorkspace(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.workspaces, name)
+	h.podsJSON[name] = ""
+}
+
+func (h *runTestHarness) expireClaim(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.claims, name)
+}
+
 func (h *runTestHarness) hasClaim(name string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -186,7 +210,11 @@ func (h *runTestHarness) serveKube(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, `{"status":{"authenticated":false}}`)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"status":{"authenticated":true,"audiences":[%q],"user":{"username":"system:serviceaccount:sandbox:default","extra":{"authentication.kubernetes.io/pod-name":[%q],"authentication.kubernetes.io/pod-uid":["pod-%s"]}}}}`, audience, name, name)
+		uid := h.tokenPodUIDs[name]
+		if uid == "" {
+			uid = "pod-" + name
+		}
+		_, _ = fmt.Fprintf(w, `{"status":{"authenticated":true,"audiences":[%q],"user":{"username":"system:serviceaccount:sandbox:default","extra":{"authentication.kubernetes.io/pod-name":[%q],"authentication.kubernetes.io/pod-uid":[%q]}}}}`, audience, name, uid)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/namespaces/sandbox/pods/"):
 		name := strings.TrimPrefix(r.URL.Path, "/api/v1/namespaces/sandbox/pods/")
 		if raw, ok := h.podsJSON[name]; ok {
@@ -225,7 +253,14 @@ func (h *runTestHarness) serveKube(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.MarshalWrite(w, map[string]any{"items": items})
 	case r.Method == http.MethodPost && r.URL.Path == sandboxClaimsPath:
+		if h.claimFault == "rejected" {
+			http.Error(w, "exceeded quota", http.StatusForbidden)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
+		if h.claimFault == "request lost" {
+			panic(http.ErrAbortHandler)
+		}
 		var raw map[string]any
 		var c sandboxClaim
 		_ = json.Unmarshal(body, &raw)
@@ -234,6 +269,9 @@ func (h *runTestHarness) serveKube(w http.ResponseWriter, r *http.Request) {
 		c.Status.Sandbox.Name = c.Metadata.Name
 		h.claims[c.Metadata.Name] = c
 		h.created[c.Metadata.Name] = raw
+		if h.claimFault == "reply lost" {
+			panic(http.ErrAbortHandler)
+		}
 		w.WriteHeader(http.StatusCreated)
 	case strings.HasPrefix(r.URL.Path, sandboxClaimsPath+"/"):
 		name := strings.TrimPrefix(r.URL.Path, sandboxClaimsPath+"/")
@@ -415,14 +453,17 @@ func TestToolValidationAndRoleIsolation(t *testing.T) {
 
 func TestRunTransferLimit(t *testing.T) {
 	h := newRunTestHarness(t, "blender")
-	h.addParent("agent", "sandbox", "blender", time.Hour)
-	status, run := submitRun(t, h.agentSrv.URL+"/v1/runs/blender", "tok-agent", strings.NewReader("scene"))
-	if status != http.StatusAccepted {
-		t.Fatalf("submit returned %d", status)
-	}
-
+	var run string
 	addr := h.workSrv.Listener.Addr().String()
-	for range maxConcurrentTransfers {
+	for i := range maxConcurrentTransfers {
+		parent := fmt.Sprintf("agent%d", i)
+		h.addParent(parent, "sandbox", "blender", time.Hour)
+		var status int
+		status, run = submitRun(t, h.agentSrv.URL+"/v1/runs/blender", "tok-"+parent, strings.NewReader("scene"))
+		if status != http.StatusAccepted {
+			t.Fatalf("submit returned %d", status)
+		}
+
 		conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 		if err != nil {
 			t.Fatal(err)
@@ -678,10 +719,10 @@ func TestWorkspaceRunNeedsALiveGrantedWorkspace(t *testing.T) {
 	metadata := h.created[run]["metadata"].(map[string]any)
 	h.mu.Unlock()
 	wantOwners := []any{map[string]any{
-		"apiVersion": "v1", "kind": "Pod", "name": "ws-a", "uid": "pod-ws-a", "controller": false, "blockOwnerDeletion": false,
+		"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox", "name": "ws-a", "uid": "sbx-ws-a", "controller": false, "blockOwnerDeletion": false,
 	}}
-	if !reflect.DeepEqual(metadata["ownerReferences"], wantOwners) || !reflect.DeepEqual(metadata["labels"], map[string]any{labelParentUID: "pod-ws-a"}) {
-		t.Fatalf("child claim is not bound to the workspace pod: %v", metadata)
+	if !reflect.DeepEqual(metadata["ownerReferences"], wantOwners) || !reflect.DeepEqual(metadata["labels"], map[string]any{labelParentUID: "sbx-ws-a"}) {
+		t.Fatalf("child claim is not bound to the workspace Sandbox: %v", metadata)
 	}
 
 	for caller, url := range map[string]string{"runs-ws-b": runs + run, "tok-agent": h.agentSrv.URL + "/v1/runs/" + run} {
@@ -732,13 +773,18 @@ func TestWorkspaceRunNeedsALiveGrantedWorkspace(t *testing.T) {
 				h.mu.Unlock()
 			}()
 
-			for _, request := range []struct{ method, url, token string }{
+			type request struct{ method, url, token string }
+			requests := []request{
 				{http.MethodPost, runs + "blender", "runs-ws-a"},
 				{http.MethodGet, runs + run, "runs-ws-a"},
 				{http.MethodGet, runs + run + "/output", "runs-ws-a"},
-				{http.MethodGet, h.workSrv.URL + "/input", "tok-" + run},
-				{http.MethodPut, h.workSrv.URL + "/output", "tok-" + run},
-			} {
+			}
+			if tc.mutate != nil {
+				requests = append(requests,
+					request{http.MethodGet, h.workSrv.URL + "/input", "tok-" + run},
+					request{http.MethodPut, h.workSrv.URL + "/output", "tok-" + run})
+			}
+			for _, request := range requests {
 				if code, body := doReq(t, request.method, request.url, request.token, strings.NewReader("x"), nil); code != http.StatusForbidden {
 					t.Errorf("%s %s code=%d want 403, body=%s", request.method, request.url, code, body)
 				}
@@ -807,7 +853,7 @@ func TestWorkspaceRunsOncePerTool(t *testing.T) {
 		uploading <- result{code, run}
 	}()
 	_, _ = writer.Write([]byte("scene"))
-	h.waitInFlight(t, "pod-ws-a/blender")
+	h.waitInFlight(t, "sbx-ws-a/blender")
 	if code, _ := submit("blender", strings.NewReader("x")); code != http.StatusConflict {
 		t.Fatalf("same tool during upload code=%d want 409", code)
 	}
@@ -845,7 +891,7 @@ func TestRevokedDuringUploadCreatesNoWorker(t *testing.T) {
 		done <- code
 	}()
 	_, _ = writer.Write([]byte("scene"))
-	h.waitInFlight(t, "pod-ws-a/blender")
+	h.waitInFlight(t, "sbx-ws-a/blender")
 	h.setTools("ws-a", "")
 	_ = writer.Close()
 
@@ -866,7 +912,7 @@ func TestGCCancelsRevokedAndOrphanedWorkspaceRuns(t *testing.T) {
 	h.addParent("agent", "sandbox", "blender", time.Hour)
 	_, agentRun := submitRun(t, h.agentSrv.URL+"/v1/runs/blender", "tok-agent", strings.NewReader("x"))
 	runs := make(map[string]string)
-	for _, name := range []string{"ws-granted", "ws-revoked", "ws-suspended", "ws-orphaned"} {
+	for _, name := range []string{"ws-granted", "ws-revoked", "ws-suspended", "ws-deleted", "ws-fileless"} {
 		h.addWorkspace(name, "blender")
 		_, runs[name] = submitRun(t, h.workspaceSrv.URL+"/v1/runs/blender", "runs-"+name, strings.NewReader("x"))
 	}
@@ -879,28 +925,23 @@ func TestGCCancelsRevokedAndOrphanedWorkspaceRuns(t *testing.T) {
 	suspended := h.workspaces["ws-suspended"]
 	suspended.Spec.OperatingMode = "Suspended"
 	h.workspaces["ws-suspended"] = suspended
-	h.podsJSON["ws-orphaned"] = ""
+	h.failPath = sandboxesPath
 	h.mu.Unlock()
+	h.deleteWorkspace("ws-deleted")
 
-	for _, path := range []string{podsPath, sandboxesPath} {
-		h.mu.Lock()
-		h.failPath = path
-		h.mu.Unlock()
-		h.gw.gcOnce(context.Background())
-		for name, run := range runs {
-			// A missing pod is conclusive even while the Sandbox API is down.
-			if name == "ws-orphaned" && path == sandboxesPath {
-				continue
-			}
-			if !h.hasClaim(run) {
-				t.Fatalf("GC canceled the %s run while %s was failing", name, path)
-			}
+	h.gw.gcOnce(context.Background())
+	for name, run := range runs {
+		if !h.hasClaim(run) {
+			t.Fatalf("GC canceled the %s run while the Sandbox API was failing", name)
 		}
 	}
 
 	h.mu.Lock()
 	h.failPath = ""
 	h.mu.Unlock()
+	if err := os.RemoveAll(filepath.Join(h.dataDir, runs["ws-fileless"])); err != nil {
+		t.Fatal(err)
+	}
 	h.gw.gcOnce(context.Background())
 	for name, run := range runs {
 		if want := name == "ws-granted"; h.hasClaim(run) != want {
@@ -911,6 +952,7 @@ func TestGCCancelsRevokedAndOrphanedWorkspaceRuns(t *testing.T) {
 		t.Error("GC canceled a temporary sandbox's run")
 	}
 
+	h.settle(t)
 	h.gw.gcOnce(context.Background())
 	if _, err := os.Stat(filepath.Join(h.dataDir, runs["ws-revoked"])); !os.IsNotExist(err) {
 		t.Errorf("canceled run files were kept: %v", err)

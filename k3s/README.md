@@ -88,7 +88,8 @@ For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. 
 `main`. Maintenance checks and dev deployments pull images anonymously.
 
 `sandbox-gateway` runs as a single `Recreate` replica with a `4Gi` `ReadWriteOnce` `local-path` PVC
-(`sandbox-gateway-data`) for tool-run I/O and paired device records, with no backups.
+(`sandbox-gateway-data`) for tool runs and paired device records. Losing that disk loses both.
+[Workspace snapshots](../scripts/cluster/README.md#workspace) cover home and project files only.
 
 Before deploying to dev, prepare a `role=sandbox` gVisor node for both `web` workspaces and `ardia`
 workers. Build the `seccomp` target of `packages/sandbox/ardia/Dockerfile` for the node
@@ -147,13 +148,15 @@ The `workspace-access` Deployment offers
 [workspace tools](../packages/sandbox/README.md#workspace-tools) with one `--tool` flag each for
 `ardia`, `blender`, and `video-frame`. Keep these names enabled on `sandbox-gateway` too. Owners
 select tools at launch or change them with **Edit tools** or `PUT /api/workspaces/{id}/tools`.
-Cluster workers share the namespace quota with workspaces and warm pods.
+Cluster workers share the namespace quota with workspaces and warm pods. Their claims belong to the
+workspace Sandbox, so replacing its pod leaves jobs running. Suspending through the API cancels
+unfinished work. [Saved results](../packages/sandbox/README.md#workspace-tools) survive worker
+cleanup and count toward the owner's storage quota until deleted.
 
 [Personal devices](../packages/sandbox/README.md#personal-devices) poll the portal over HTTPS from
 an untagged device under the owner's invited login. Only `workspace-access` may reach the gateway's
-device API on `:8083`. Keep the gateway at one replica. Restarting it loses all device runs,
-including results the workspace hasn't fetched. Device GPU access is independent of the cluster flag
-below.
+device API on `:8083`. A gateway restart restores successful results from disk. It loses unfinished
+device jobs and device failure reports. Device GPU access is independent of the cluster flag below.
 
 After preparing the NVIDIA nodes described above, add `--gpu` to the `workspace-access` Deployment
 in the target overlay to offer both `hardware: gpu` and the separate `blender-gpu` worker. A

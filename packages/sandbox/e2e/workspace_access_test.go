@@ -44,6 +44,7 @@ var (
 	workspaceAccessImage string
 
 	forwardedPortRe = regexp.MustCompile(`^Forwarding from 127\.0\.0\.1:(\d+) `)
+	recoveryRe      = regexp.MustCompile(`sandbox-run output (run-[a-z0-9]+) OUTPUT`)
 	usersConfigRe   = regexp.MustCompile(`workspace-users-[a-z0-9]+`)
 )
 
@@ -63,6 +64,12 @@ type workspaceView struct {
 		Config     string `json:"config"`
 		KnownHosts string `json:"knownHosts"`
 	} `json:"ssh"`
+}
+
+type toolRun struct {
+	Name  string `json:"name"`
+	Tool  string `json:"tool"`
+	Phase string `json:"phase"`
 }
 
 func runLocal(name string, arguments ...string) (string, error) {
@@ -229,6 +236,40 @@ Host *
 	readPodUID := func(id string) string {
 		GinkgoHelper()
 		return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pod", id, "-o", "jsonpath={.metadata.uid}")
+	}
+
+	listClusterRuns := func() string {
+		GinkgoHelper()
+		sandboxUID := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandbox", alice.ID, "-o", "jsonpath={.metadata.uid}")
+		Expect(sandboxUID).NotTo(BeEmpty())
+		return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaims",
+			"-l", "sandbox.pandoks.com/parent-uid="+sandboxUID, "-o", "jsonpath={.items[*].metadata.name}")
+	}
+
+	listToolRuns := func(config string, view workspaceView) []toolRun {
+		GinkgoHelper()
+		var list struct {
+			Runs []toolRun `json:"runs"`
+		}
+		Expect(json.Unmarshal([]byte(mustSSH(config, view.SSH.Host, "sandbox-run runs")), &list)).To(Succeed())
+		return list.Runs
+	}
+
+	findKeptRun := func(err error) string {
+		GinkgoHelper()
+		Expect(err).To(HaveOccurred())
+		match := recoveryRe.FindStringSubmatch(err.Error())
+		Expect(match).NotTo(BeNil(), err.Error())
+		return match[1]
+	}
+
+	expectGreenFrame := func(output string) {
+		GinkgoHelper()
+		frame, err := runSSH(aliceConfig, alice.SSH.Host, "cat /workspace/"+output)
+		Expect(err).NotTo(HaveOccurred())
+		red, green, blue, _ := expectPNG32(frame).At(16, 16).RGBA()
+		Expect([]uint32{red >> 8, green >> 8, blue >> 8}).To(HaveExactElements(
+			BeNumerically("<", 16), BeNumerically(">", 240), BeNumerically("<", 16)))
 	}
 
 	setTools := func(tools ...string) {
@@ -406,14 +447,6 @@ const { chromium } = require("playwright-core");
 			_, err := runSSH(config, view.SSH.Host, "sandbox-run video-frame /workspace/clip.mkv /workspace/"+output)
 			return err
 		}
-		expectGreenFrame := func(output string) {
-			GinkgoHelper()
-			frame, err := runSSH(aliceConfig, alice.SSH.Host, "cat /workspace/"+output)
-			Expect(err).NotTo(HaveOccurred())
-			red, green, blue, _ := expectPNG32(frame).At(16, 16).RGBA()
-			Expect([]uint32{red >> 8, green >> 8, blue >> 8}).To(HaveExactElements(
-				BeNumerically("<", 16), BeNumerically(">", 240), BeNumerically("<", 16)))
-		}
 
 		podUID := readPodUID(alice.ID)
 		for _, workspace := range []struct {
@@ -449,14 +482,14 @@ const { chromium } = require("playwright-core");
 		Expect(extractFrame(bobConfig, bob, "denied.png")).To(notAuthorized)
 		blenderRun := startSleepingBlender()
 		waitForToolRun(blenderRun, "Running")
-		Expect(e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaims",
-			"-l", "sandbox.pandoks.com/parent-uid="+podUID, "-o", "jsonpath={.items[*].metadata.name}")).To(Equal(blenderRun))
+		Expect(listClusterRuns()).To(Equal(blenderRun))
 		_, err = runSSH(aliceConfig, alice.SSH.Host, "echo pass | sandbox-run --detach blender")
 		Expect(err).To(MatchError(ContainSubstring("already has an active or retained run")))
 		_, err = runSSH(bobConfig, bob.SSH.Host, "sandbox-run status "+blenderRun)
 		Expect(err).To(MatchError(ContainSubstring("run is not owned by")))
 
-		videoRun := mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run --detach video-frame /workspace/clip.mkv")
+		_, err = runSSH(aliceConfig, alice.SSH.Host, "sandbox-run video-frame </workspace/clip.mkv >/dev/full")
+		videoRun := findKeptRun(err)
 		waitForToolRun(videoRun, "Succeeded")
 
 		setTools("video-frame")
@@ -472,9 +505,16 @@ const { chromium } = require("playwright-core");
 		Expect(extractFrame(aliceConfig, alice, "direct.png")).To(Succeed())
 		expectGreenFrame("direct.png")
 
+		mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run video-frame </workspace/clip.mkv >/tmp/frame.png && rm /tmp/frame.png")
+		kept := listToolRuns(aliceConfig, alice)
+		Expect(kept).To(HaveLen(1))
+		mustSSH(aliceConfig, alice.SSH.Host, fmt.Sprintf("sandbox-run output %[1]s /workspace/saved.png && sandbox-run delete %[1]s", kept[0].Name))
+		expectGreenFrame("saved.png")
+
 		mustSSH(aliceConfig, alice.SSH.Host, "echo "+emptyVideo+" | base64 -d | gunzip >/workspace/empty.avi")
 		_, err = runSSH(aliceConfig, alice.SSH.Host, "sandbox-run video-frame /workspace/empty.avi /workspace/empty.png")
 		Expect(err).To(MatchError(ContainSubstring("phase=Failed")))
+		Expect(listToolRuns(aliceConfig, alice)).NotTo(ContainElement(HaveField("Tool", "video-frame")))
 
 		setTools()
 		Expect(extractFrame(aliceConfig, alice, "revoked.png")).To(notAuthorized)
@@ -562,12 +602,6 @@ const { chromium } = require("playwright-core");
 			mustCallRunner(device, "POST", "/"+device.id+"/next", "", http.StatusNoContent)
 		}
 
-		podUID := readPodUID(alice.ID)
-		listClusterRuns := func() string {
-			GinkgoHelper()
-			return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaims",
-				"-l", "sandbox.pandoks.com/parent-uid="+podUID, "-o", "jsonpath={.items[*].metadata.name}")
-		}
 		Expect(listClusterRuns()).To(BeEmpty())
 
 		deviceName := uniqueName("e2e-device")
@@ -766,8 +800,42 @@ const { chromium } = require("playwright-core");
 		Expect(waitForState(aliceLogin, alice.ID, "running").SSH).To(Equal(alice.SSH))
 	})
 
-	It("keeps files and the pinned host key across suspension, which ends tool runs", func() {
+	It("recovers an interrupted run from a replacement pod only for its owner", func() {
 		setTools("blender")
+		mustSSH(aliceConfig, alice.SSH.Host,
+			`echo 'import os, time; time.sleep(40); open(os.environ["RUN_OUTPUT"], "w").write("recovered")' >/workspace/slow.py`)
+		_, err := runSSH(aliceConfig, alice.SSH.Host, "timeout -s HUP 10 sandbox-run blender /workspace/slow.py /workspace/slow.txt")
+		run := findKeptRun(err)
+		waitForToolRun(run, "Running")
+		podUID := readPodUID(alice.ID)
+		e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "delete", "pod", alice.ID)
+		Eventually(func() (string, error) {
+			return runSSH(aliceConfig, alice.SSH.Host, "echo reached")
+		}).WithTimeout(3 * time.Minute).Should(Equal("reached\n"))
+		Expect(readPodUID(alice.ID)).NotTo(Equal(podUID))
+
+		waitForToolRun(run, "Succeeded")
+
+		// Exercise recovery after the controller has reaped the worker.
+		e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", run, "--ignore-not-found")
+		waitForWorkerRemoval(run)
+
+		Expect(listToolRuns(aliceConfig, alice)).To(ConsistOf(toolRun{Name: run, Tool: "blender", Phase: "Succeeded"}))
+		Expect(listToolRuns(bobConfig, bob)).To(BeEmpty())
+		for _, command := range []string{"output", "delete"} {
+			_, err := runSSH(bobConfig, bob.SSH.Host, "sandbox-run "+command+" "+run)
+			Expect(err).To(MatchError(ContainSubstring("exit status 22")), command)
+		}
+
+		Expect(mustSSH(aliceConfig, alice.SSH.Host, fmt.Sprintf(
+			"sandbox-run output %[1]s /workspace/slow.txt && cat /workspace/slow.txt && sandbox-run delete %[1]s", run))).To(Equal("recovered"))
+		Expect(listToolRuns(aliceConfig, alice)).To(BeEmpty())
+	})
+
+	It("keeps files, finished results and the pinned host key across suspension, which ends active runs", func() {
+		setTools("blender", "video-frame")
+		videoRun := mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run --detach video-frame /workspace/clip.mkv")
+		waitForToolRun(videoRun, "Succeeded")
 		blenderRun := startSleepingBlender()
 		waitForToolRun(blenderRun, "Running")
 		mustSSH(aliceConfig, alice.SSH.Host, "echo project >/workspace/kept && echo login >/home/sandbox/kept")
@@ -782,6 +850,10 @@ const { chromium } = require("playwright-core");
 			return runSSH(aliceConfig, alice.SSH.Host, "cat /workspace/kept /home/sandbox/kept")
 		}).Should(Equal("project\nlogin\n"))
 		waitForWorkerRemoval(blenderRun)
+
+		Expect(listToolRuns(aliceConfig, alice)).To(ContainElement(toolRun{Name: videoRun, Tool: "video-frame", Phase: "Succeeded"}))
+		mustSSH(aliceConfig, alice.SSH.Host, fmt.Sprintf("sandbox-run output %[1]s /workspace/resumed.png && sandbox-run delete %[1]s", videoRun))
+		expectGreenFrame("resumed.png")
 	})
 
 	It("disconnects a user removed from users.txt and keeps the others", func() {

@@ -623,8 +623,8 @@
       <form novalidate>
         <h2 id="suspend-heading">Suspend <span data-target-name></span>?</h2>
         <p>
-          Every process stops, including running agents, terminals and dev servers. Files in
-          <code>/tmp</code> are lost.
+          This stops running agents, tools, terminals and dev servers. You lose files in
+          <code>/tmp</code>. Completed results stay available after you resume.
         </p>
         <p>
           Files in <code>/workspace</code> and <code>/home/sandbox</code> stay, including saved
@@ -645,8 +645,8 @@
         <h2 id="edit-tools-heading">Edit tools for <span data-target-name></span></h2>
         <p>
           Every agent in this workspace can use the tools you turn on. Changes need no restart.
-          Turning a tool off or changing where it runs can cancel its current runs and lose results
-          you haven't fetched. Save those results first.
+          Turning a tool off or moving it can cancel active jobs and block access to previous
+          results. Save your results first.
         </p>
         <div id="tool-choices" class="choices" role="group" aria-label="Tools"></div>
         <p class="hint">
@@ -666,8 +666,9 @@
       <form novalidate>
         <h2 id="device-dialog-heading">Remove <span id="device-target"></span>?</h2>
         <p>
-          The device loses access and any job running on it fails. To pair it again, first delete
-          the pairing file on the device. The runner prints its location.
+          Removing this device cancels its jobs and deletes its saved results from the gateway.
+          Download any results you need first. To pair again, delete the pairing file at the
+          location printed by the runner.
         </p>
         <div id="device-uses">
           <p>
@@ -729,10 +730,11 @@
             all files in <code>/home/sandbox</code>, including saved agent sign-ins and other
             credentials
           </li>
+          <li>all tool runs and their saved results</li>
           <li>the workspace's SSH host key</li>
         </ul>
         <p>
-          There is no backup. Afterwards, remove <code data-target-host></code> from your
+          Save a separate backup first. Afterwards, remove <code data-target-host></code> from your
           <code>~/.ssh/config</code>.
         </p>
         <div class="field">

@@ -119,7 +119,8 @@ checkout.
   (see `scripts/cluster/README.md`).
 - [Persistent workspaces](packages/sandbox/README.md#persistent-workspaces) use offline claims or
   API-managed Sandboxes with SSH on local and dev. Deleting either removes its home and project
-  files.
+  files. `pnpm cluster workspace <init|save|watch|list|restore>` keeps SSH workspace snapshots on
+  the owner's computer.
 
 ## Verifying
 

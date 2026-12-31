@@ -14,6 +14,9 @@ usage() {
   printf "  %bsandbox%b         Manage isolated gVisor agent sandboxes\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Usage: sandbox <local|dev> <create|exec|run|tool|status|logs|list|delete>\n\n" >&2
 
+  printf "  %bworkspace%b       Save SSH workspace files to this computer and recover them\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Usage: workspace <init|save|watch|list|restore>\n\n" >&2
+
   printf "Run '%s <command> --help' for more information on a command.\n\n" "$0" >&2
 
   exit "${1:-0}"
@@ -204,6 +207,36 @@ usage_sandbox() {
   printf "  %s sandbox local exec <name> -- ls -la /workspace\n" "$0" >&2
   printf "  %s sandbox local list\n" "$0" >&2
   printf "  %s sandbox local delete <name>\n\n" "$0" >&2
+
+  exit "${1:-0}"
+}
+
+usage_workspace() {
+  printf "%bUsage:%b %s workspace <subcommand> [args...]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
+  printf "Save encrypted snapshots of /workspace and /home/sandbox to this computer over\n" >&2
+  printf "SSH and recover them. Requires restic 0.19 or newer.\n\n" >&2
+
+  printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %binit%b\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Create the snapshot repository and its password in\n" >&2
+  printf "      ~/.pandoks/workspace-recovery.\n\n" >&2
+
+  printf "  %bsave%b <ssh-alias>\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Save one snapshot of a running workspace.\n\n" >&2
+
+  printf "  %bwatch%b <ssh-alias>\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Save now and again 15 minutes after each attempt ends, until stopped.\n\n" >&2
+
+  printf "  %blist%b\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      List snapshots (ID, time, SSH alias as Host, size).\n\n" >&2
+
+  printf "  %brestore%b <snapshot-id> <new-ssh-alias>\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Copy a snapshot into a new workspace. Refuses one that already has files.\n\n" >&2
+
+  printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %s workspace init\n" "$0" >&2
+  printf "  %s workspace watch workspace-app\n" "$0" >&2
+  printf "  %s workspace restore 1a2b3c4d workspace-app-recovered\n\n" "$0" >&2
 
   exit "${1:-0}"
 }

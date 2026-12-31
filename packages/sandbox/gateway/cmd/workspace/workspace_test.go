@@ -574,11 +574,19 @@ func TestStateAndMessage(t *testing.T) {
 	setConditions(1, map[string]any{"type": "Ready", "status": "True", "observedGeneration": 1})
 	expect("GET", "", "running", "")
 	expect("POST", "/suspend", "suspending", "")
+	annotations := object["metadata"].(map[string]any)["annotations"].(map[string]any)
+	suspension, _ := annotations["sandbox.pandoks.com/suspension-id"].(string)
+	if suspension == "" {
+		t.Fatal("a worker that misses the pause cannot detect suspension after resume")
+	}
 	setConditions(2, map[string]any{"type": "Suspended", "status": "True", "observedGeneration": 2},
 		map[string]any{"type": "Ready", "status": "False", "message": "Sandbox is suspended", "observedGeneration": 2})
 	expect("GET", "", "suspended", "")
 	object["metadata"].(map[string]any)["generation"] = 3
 	expect("POST", "/resume", "starting", "")
+	if annotations["sandbox.pandoks.com/suspension-id"] != suspension {
+		t.Fatal("resume lost the suspension ID")
+	}
 	setConditions(3, map[string]any{"type": "Ready", "status": "False", "message": "exceeded quota", "observedGeneration": 3})
 	expect("GET", "", "starting", "exceeded quota")
 	fake.objects[podsPath+"/"+id] = map[string]any{
@@ -589,6 +597,10 @@ func TestStateAndMessage(t *testing.T) {
 		}}},
 	}
 	expect("GET", "", "starting", "incompatible workspace image: /usr/sbin/sshd is missing")
+	expect("POST", "/suspend", "suspending", "")
+	if annotations["sandbox.pandoks.com/suspension-id"] == suspension {
+		t.Fatal("the next suspension must also invalidate earlier workers")
+	}
 }
 
 func TestWebProfileRunsArdiaBesideTheAgent(t *testing.T) {

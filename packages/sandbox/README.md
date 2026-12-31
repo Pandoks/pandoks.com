@@ -45,7 +45,10 @@ Keep repositories in subdirectories because root owns `/workspace`. Suspension a
 replacement preserve `/home/sandbox` (including any saved credentials) and `/workspace` on the same
 healthy node. Processes and `/tmp` are lost. Ardia starts with a fresh browser profile after
 suspension or restart, so cookies and browser logins are lost too. `local-path` neither enforces the
-10 GiB home and default 20 GiB workspace requests nor protects against node loss.
+10 GiB home and default 20 GiB workspace requests nor protects against node loss. To recover files
+on another node,
+[save encrypted snapshots to your computer](../../scripts/cluster/README.md#workspace). Save tool
+results under `/workspace` first. Snapshots exclude the gateway's copy.
 
 ### SSH access
 
@@ -181,24 +184,36 @@ To prevent stale edits, include the `resourceVersion` from `GET /api/workspaces/
 body. If anything on the Sandbox has changed, the API returns `409` and saves nothing. Omitting
 `resourceVersion` replaces the tools and device assignments without that check.
 
-Send `{"tools":[]}` to revoke all tools. Revocation blocks new runs, status and output reads, and
-worker transfers immediately. `sandbox-run delete <run-name>` still works. Cluster workers,
-including Ardia with its HTTPS access, can keep running until terminated. Every minute the gateway
-deletes cluster runs for tools still disabled and discards any unfetched output. Regranting before
-that check can preserve both. The gateway rechecks active device runs on polls and heartbeats.
-Suspending or deleting a workspace or replacing its pod also removes its runs.
+If your connection drops or K3s replaces the workspace pod, reconnect and use
+[`sandbox-run runs`](#tool-workers) to find jobs and results. Workers belong to the workspace and
+can keep running. Choosing **Suspend** in the portal or calling `POST /api/workspaces/{id}/suspend`
+cancels unfinished jobs even if you resume immediately. Successful outputs remain available after
+resume and after a gateway restart as long as the gateway disk survives. Deleting the workspace
+discards its results.
 
-Each workspace can have one active or retained [run](#tool-workers) **per tool**. Cluster workers,
-warm pods and workspaces share the [namespace quota](../../k3s/overlays/sandbox/quota.yaml) of eight
-pods, 2 CPUs and 2 GiB of requested memory. Grants reserve no capacity.
+Send `{"tools":[]}` to revoke all tools. Revoking a tool or changing its assignment blocks status,
+output reads and worker transfers for the old assignment. The gateway checks workers every minute
+and on device polls and heartbeats. Cluster workers, including Ardia with its HTTPS access, can keep
+running until terminated. Restoring the grant and assignment restores access to saved results.
+`sandbox-run delete <run-name>` still works while access is revoked.
+
+Each workspace can have one active or failed run **per tool**. Successful results free that slot.
+Cluster workers, warm pods and workspaces share the
+[namespace quota](../../k3s/overlays/sandbox/quota.yaml) of eight pods, 2 CPUs and 2 GiB of
+requested memory. Grants reserve no capacity.
+
+The gateway keeps successful outputs without a time limit. It returns `507` if a new run would
+exceed 64 stored runs or 2 GiB across your workspaces, or the shared 3.5 GiB budget. Admission
+reserves up to 256 MiB each for input and output. Save and verify results before deleting runs to
+free space.
 
 ### Personal devices
 
 Pair your computer to run `video-frame` or render packed `.blend` files with `blender` (CPU) or
 `blender-gpu` (NVIDIA). The workspace and agents stay in K3s. Ardia, Python scripts and temporary
 sandbox jobs always need cluster workers. Use only trusted inputs and a
-[trusted tailnet](../../k3s/README.md#workspace-access). The shared gateway briefly stores job
-inputs and outputs in plaintext, so cluster operators can read them.
+[trusted tailnet](../../k3s/README.md#workspace-access). The shared gateway stores job inputs and
+outputs in plaintext, so cluster operators can read them.
 
 If you need no inbound Tailscale access, turn off **Allow incoming connections** in
 [Tailscale preferences](https://tailscale.com/docs/features/client/manage-preferences) or run
@@ -243,7 +258,8 @@ updating tools, for example
 `{"tools":["video-frame"],"deviceByTool":{"video-frame":"<device-id>"}}`. Each update replaces the
 tool list and all assignments. Omitting a device assignment selects K3s for that tool.
 
-Runs fail if the assigned device is offline or removed. They never move to K3s automatically. To
+A gateway restart loses unfinished device jobs and failure reports. Jobs never move to K3s if a
+device goes offline. **Removing a device deletes its runs, including saved gateway outputs.** To
 pair again, including to update pinned images, stop the runner, choose **Remove** in **My devices**
 (or `DELETE /api/devices/{id}`) and delete the local config file at the path printed during pairing.
 Pair again, start the runner and select the new device by name in **Edit tools**. In the API, use
@@ -290,8 +306,8 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
 ## Gateway
 
 `gateway/` runs in `sandbox-system` on ordinary nodes as a single `Recreate` Deployment backed by a
-`4Gi` `ReadWriteOnce` `local-path` PVC (`/data`, short retention, no backups; Service
-`sandbox-gateway`, ClusterIP `10.43.0.50`) over IPv4 only:
+`4Gi` `ReadWriteOnce` `local-path` PVC (`/data`, no backups, Service `sandbox-gateway`, ClusterIP
+`10.43.0.50`) over IPv4 only:
 
 - **Egress proxy (`:3128`)**: HTTP `CONNECT` proxy on port `443` for the `--allow-host` entries in
   `k3s/overlays/sandbox/gateway.yaml`. A `net.Dialer.Control` hook refuses non-public IPv4 ranges
@@ -317,26 +333,28 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   `https://github.com`. For the GitHub CLI, run
   `GH_TOKEN="$(sandbox-github-token)" gh repo view OWNER/REPO`.
 - **Personal devices (`:8083`)** receive work through `workspace-access`. The gateway checks the
-  runner credential, owner, live workspace pod, tool grant and `sandbox.pandoks.com/device-by-tool`
-  assignment. Removing the tool or changing its assignment cancels the run on revalidation,
+  runner credential, owner, running workspace, tool grant and `sandbox.pandoks.com/device-by-tool`
+  assignment. Removing the tool or changing its assignment cancels unfinished work on revalidation,
   including at the next heartbeat. A failed heartbeat stops the local job immediately. If the runner
   disappears, the gateway fails the run when its 30-second lease expires. Each container is limited
-  to 2 CPUs and 4 GiB. Runs have a 45-minute deadline. The gateway allows four active or retained
-  runs per owner and eight across all owners.
+  to 2 CPUs and 4 GiB. Runs have a 45-minute deadline. The gateway allows four active or failed runs
+  per owner and eight across all owners. Failed device runs expire after five minutes.
 - **Tool runs**: temporary jobs (`:8080`) and managed workspaces (`:8082`) can call `GET /v1/tools`,
   `POST /v1/runs/{tool}`, `GET /v1/runs/{name}`, `GET /v1/runs/{name}/output` (only after
-  `Succeeded` with `exitCode` 0), and `DELETE /v1/runs/{name}`. Managed workspaces use a projected
-  pod token at `/etc/workspace/run_token` with audience `workspace-runs`. The gateway checks
-  `sandbox.pandoks.com/tools` on the managed Sandbox or the temporary job's SandboxClaim. Workers
-  authenticate on `:8081` for `GET /input` and single-write `PUT /output` (removing `input` once
-  stored). Each worker request rechecks the live parent's grant. Temporary jobs allow one active or
-  retained run **total**. Managed workspaces allow one per tool (`409` on conflict). Cluster `run-*`
-  claims target `sandbox-<tool>` (`envVarsInjectionPolicy: Disallowed`, `failedPodPolicy: Retain`,
-  `restartPolicy: Never`), carry a non-controller `ownerReference` and
-  `sandbox.pandoks.com/parent-uid` label for the workspace pod or temporary claim, expire after an
-  hour (or sooner at the temporary claim's shutdown time) with `ttlSecondsAfterFinished: 300`, and
-  enforce `activeDeadlineSeconds` (`2700` / 45m for tool workers). Deleting or expiring the parent
-  revokes worker auth and garbage-collects the child claim. Gateway GC removes orphaned
+  `Succeeded` with `exitCode` 0 for cluster workers or `null` for devices), and
+  `DELETE /v1/runs/{name}`. Managed workspaces can also list accessible runs with `GET /v1/runs`.
+  They use a projected pod token at `/etc/workspace/run_token` with audience `workspace-runs`. The
+  gateway checks `sandbox.pandoks.com/tools` on the managed Sandbox or the temporary job's
+  SandboxClaim. Workers authenticate on `:8081` for `GET /input` and `PUT /output`. The gateway
+  removes `input` after storing the output and accepts repeat uploads only for identical bytes. Each
+  worker request rechecks the live parent's grant. Temporary jobs allow one active or retained run
+  **total**. Managed workspaces allow one active or failed run per tool (`409` on conflict). Cluster
+  `run-*` claims target `sandbox-<tool>` (`envVarsInjectionPolicy: Disallowed`,
+  `failedPodPolicy: Retain`, `restartPolicy: Never`), carry a non-controller `ownerReference` and
+  `sandbox.pandoks.com/parent-uid` label for the workspace Sandbox or temporary claim, expire after
+  an hour (or sooner at the temporary claim's shutdown time) with `ttlSecondsAfterFinished: 300`,
+  and enforce `activeDeadlineSeconds` (`2700` / 45m for tool workers). Deleting or expiring the
+  parent revokes worker auth and garbage-collects the child claim. Gateway GC removes orphaned
   `/data/run-*` directories every minute. Operator `sandbox <env> status <run>` (JSON) and
   `logs <run>` inspect worker claims directly.
 
@@ -363,21 +381,31 @@ alphabetical order, for example `{"tools":["ardia","video-frame"]}`.
 sandbox-run <tool> <input-path> <output-path>
 sandbox-run --detach <tool> [<input-path>]
 sandbox-run <tool> <input >output
+sandbox-run runs
 sandbox-run output <run-name> [<output-path>]
 sandbox-run <status|delete> <run-name>
 ```
 
-File path modes run without shell redirection (for agents with `Bash(sandbox-run:*)`), reading an
-existing regular file and creating a new file under `/workspace` (refusing symlink escapes,
-overwrites, and special files). `sandbox-run <tool> <input-path> <output-path>` runs synchronously
-and deletes the run; without paths, `sandbox-run <tool>` reads stdin and streams output to stdout.
-Both blocking modes delete the worker on success, failure, or interruption so the agent can retry.
-With `--detach`, `sandbox-run --detach <tool> [<input-path>]` reads `<input-path>` or stdin and
-prints `run-...` immediately. Inside the same live parent, use `status`, `output <run-name>`
-(stdout) or `output <run-name> <output-path>` (atomic no-clobber file without deleting the run), and
-`delete`. Failed detached cluster runs retain logs until deletion or expiry. For device runs, check
-the runner terminal for the error and `status` for the failure reason. The gateway retains device
-results for five minutes unless deleted sooner.
+With file paths, `sandbox-run` reads an existing regular file and creates a new file atomically
+under `/workspace`, refusing symlink escapes, overwrites, and special files. This works without
+shell redirection for agents with `Bash(sandbox-run:*)`. Without paths it reads stdin and writes
+stdout. `--detach` reads the input file or stdin and prints the run name immediately.
+
+In a **managed workspace**, reconnect to the same workspace and check `sandbox-run runs` before
+retrying a submission. It lists accessible runs, including detached jobs, as
+`{"runs":[{"name":"run-abc","tool":"video-frame","phase":"Succeeded"}]}`. Blocking commands keep the
+run if interrupted or if output goes to stdout, even when redirected to a file. They delete it after
+saving to an explicit output path under `/workspace` or confirming worker failure.
+
+In a **temporary sandbox**, blocking commands delete the run even on interruption. Use `--detach`
+and keep the run name to fetch the result while the sandbox is alive. Only managed workspaces
+support `sandbox-run runs`.
+
+For a retained run, check `sandbox-run status <run-name>`. On success, use
+`sandbox-run output <run-name> [<output-path>]` to save the result or stream it to stdout. Verify
+the output, then run `sandbox-run delete <run-name>` to free space. Failed detached cluster runs
+retain logs until deletion or expiry. For device failures, check the runner terminal for the error
+and `status` for the reason.
 
 ### Video frame (CPU)
 

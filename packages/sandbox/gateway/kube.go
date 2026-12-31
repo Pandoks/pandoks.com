@@ -25,11 +25,13 @@ const (
 	gatewayAudience          = "sandbox-gateway"
 	workspaceRunsAudience    = "workspace-runs"
 	sandboxNamespace         = "sandbox"
+	sandboxAPIVersion        = "agents.x-k8s.io/v1beta1"
 	sandboxClaimAPIVersion   = "extensions.agents.x-k8s.io/v1beta1"
 	labelParentUID           = "sandbox.pandoks.com/parent-uid"
 	annotationTools          = "sandbox.pandoks.com/tools"
 	annotationDeviceByTool   = "sandbox.pandoks.com/device-by-tool"
 	annotationWorkspaceOwner = "sandbox.pandoks.com/workspace-owner"
+	annotationSuspensionID   = "sandbox.pandoks.com/suspension-id"
 	maxAPIResponseBytes      = 8 << 20
 	kubeCallTimeout          = 15 * time.Second
 	podsPath                 = "/api/v1/namespaces/" + sandboxNamespace + "/pods"
@@ -40,6 +42,7 @@ const (
 
 var (
 	errUnboundSandbox = httpError{http.StatusForbidden, "sandbox is not live or bound"}
+	errWorkspaceGone  = httpError{http.StatusForbidden, "workspace was deleted"}
 
 	kubeNameRe   = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
 	toolNameRe   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,53}[a-z0-9])?$`)
@@ -199,12 +202,12 @@ func (claim *sandboxClaim) workerParent() (ownerReference, string, bool) {
 	}
 	var matched ownerReference
 	for _, ref := range claim.Metadata.Owners {
-		if ref.Kind != "SandboxClaim" && ref.Kind != "Pod" {
+		if ref.Kind != "SandboxClaim" && ref.Kind != "Sandbox" {
 			continue
 		}
 		if matched.UID != "" || ref.Controller || ref.UID != parentUID || !isValidKubeName(ref.Name) ||
 			(ref.Kind == "SandboxClaim" && ref.APIVersion != "" && ref.APIVersion != sandboxClaimAPIVersion) ||
-			(ref.Kind == "Pod" && ref.APIVersion != "v1") {
+			(ref.Kind == "Sandbox" && ref.APIVersion != sandboxAPIVersion) {
 			return ownerReference{}, "", false
 		}
 		matched = ref
@@ -342,21 +345,19 @@ func (kube *kubeClient) resolveClaim(ctx context.Context, podName, podUID string
 	return claim, nil
 }
 
-func (kube *kubeClient) resolveWorkspace(ctx context.Context, podName, podUID string) (*workspaceSandbox, error) {
-	ref, err := kube.getController(ctx, podsPath, podName, podUID, "Sandbox", "agents.x-k8s.io/")
-	if err != nil {
-		return nil, err
-	}
-
+func (kube *kubeClient) getWorkspace(ctx context.Context, name, uid string) (*workspaceSandbox, error) {
 	var workspace workspaceSandbox
-	if err := kube.do(ctx, http.MethodGet, sandboxesPath+"/"+ref.Name, nil, &workspace); err != nil {
+	if err := kube.do(ctx, http.MethodGet, sandboxesPath+"/"+name, nil, &workspace); err != nil {
 		if errors.Is(err, errNotFound) {
-			return nil, errUnboundSandbox
+			return nil, errWorkspaceGone
 		}
 		return nil, err
 	}
 	meta := workspace.Metadata
-	if meta.UID != ref.UID || meta.DeletionTimestamp != "" || len(meta.Owners) != 0 ||
+	if meta.UID != uid || meta.DeletionTimestamp != "" {
+		return nil, errWorkspaceGone
+	}
+	if len(meta.Owners) != 0 ||
 		meta.Labels["app.kubernetes.io/name"] != "workspace" ||
 		meta.Labels["app.kubernetes.io/managed-by"] != "workspace-access" ||
 		meta.Annotations[annotationWorkspaceOwner] == "" || workspace.Spec.OperatingMode != "Running" {

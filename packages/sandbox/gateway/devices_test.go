@@ -549,11 +549,7 @@ func TestLostAuthorizationCancelsDeviceRuns(t *testing.T) {
 		"assignment broken":  func() { h.annotate("ws-a", annotationDeviceByTool, "{") },
 		"owner changed":      func() { h.annotate("ws-a", annotationWorkspaceOwner, bobLogin) },
 		"suspended":          func() { h.editWorkspace("ws-a", func(ws *workspaceSandbox) { ws.Spec.OperatingMode = "Suspended" }) },
-		"pod replaced": func() {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			h.podsJSON["ws-a"] = workspacePod("ws-a", "pod-other", "")
-		},
+		"workspace deleted":  func() { h.deleteWorkspace("ws-a") },
 	}
 	setup := func(t *testing.T) string {
 		h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
@@ -585,7 +581,7 @@ func TestLostAuthorizationCancelsDeviceRuns(t *testing.T) {
 		t.Run(name+" noticed by gc", func(t *testing.T) {
 			run := setup(t)
 			h.mu.Lock()
-			h.failPath = podsPath
+			h.failPath = sandboxesPath
 			h.mu.Unlock()
 			revoke()
 			h.gw.gcOnce(context.Background())
@@ -630,14 +626,14 @@ func TestLostAuthorizationHidesFinishedDeviceOutput(t *testing.T) {
 			t.Errorf("GET %s after reassignment code=%d want 403", path, code)
 		}
 	}
-	if code, _ := h.submit(t, "ws-a", "blender", "x"); code != http.StatusConflict {
-		t.Errorf("cluster submit beside a retained device run code=%d want 409", code)
+	if _, body := h.workspaceReq(t, "ws-a", http.MethodGet, "runs"); body != `{"runs":[]}` {
+		t.Errorf("runs after reassignment: %s", body)
 	}
+	clusterRun := h.mustSubmit(t, "ws-a", "blender", "x")
 	if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+run); code != http.StatusNoContent {
 		t.Errorf("delete after reassignment code=%d want 204", code)
 	}
 
-	clusterRun := h.mustSubmit(t, "ws-a", "blender", "x")
 	h.assign("ws-a", "blender", dev.id)
 	if code, _ := h.submit(t, "ws-a", "blender", "x"); code != http.StatusConflict {
 		t.Errorf("device submit beside a retained cluster run code=%d want 409", code)
@@ -711,55 +707,39 @@ func TestStalledTransfersEndWithTheRun(t *testing.T) {
 	}
 }
 
-func TestResultDownloadOutlivesRetentionButNotRevocation(t *testing.T) {
+func TestRevokedDeviceStopsAResultDownload(t *testing.T) {
 	const size = 32 << 20
 	h := newRunTestHarness(t, "blender")
 	dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
 	h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
 	h.assign("ws-a", "blender", dev.id)
-
-	for _, revoke := range []bool{false, true} {
-		run := h.mustSubmit(t, "ws-a", "blender", "scene")
-		h.mustClaim(t, dev, run, "blender")
-		if code, _ := h.deviceReq(t, http.MethodPut, "/api/runner/"+dev.id+"/runs/"+run+"/output", dev.owner, dev.token, &zeroReader{remaining: size}); code != http.StatusNoContent {
-			t.Fatalf("output code=%d want 204", code)
-		}
-		req, err := http.NewRequest(http.MethodGet, h.workspaceSrv.URL+"/v1/runs/"+run+"/output", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer runs-ws-a")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.waitTransfers(t, 1)
-
-		h.age(func() {
-			h.gw.deviceRuns[run].expiresAt = time.Now()
-			h.gw.expireDeviceRuns()
-		})
-		if code, _ := h.workspaceReq(t, "ws-a", http.MethodGet, "runs/"+run+"/output"); code != http.StatusNotFound {
-			t.Errorf("a new read past retention code=%d want 404", code)
-		}
-		if revoke {
-			if code, _ := h.deviceReq(t, http.MethodDelete, "/api/devices/"+dev.id, aliceLogin, "", nil); code != http.StatusNoContent {
-				t.Fatalf("revoke code=%d want 204", code)
-			}
-			h.waitTransfers(t, 0)
-		}
-		read, err := io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		if revoke && (err == nil || read >= size) {
-			t.Errorf("a revoked device's result was delivered in full: %d bytes", read)
-		}
-		if !revoke && (err != nil || read != size) {
-			t.Errorf("a read past its retention got %d of %d bytes, err=%v", read, size, err)
-		}
-		h.waitTransfers(t, 0)
-		h.age(h.gw.expireDeviceRuns)
-		h.wantNoFiles(t, run)
+	run := h.mustSubmit(t, "ws-a", "blender", "scene")
+	h.mustClaim(t, dev, run, "blender")
+	if code, _ := h.deviceReq(t, http.MethodPut, "/api/runner/"+dev.id+"/runs/"+run+"/output", dev.owner, dev.token, &zeroReader{remaining: size}); code != http.StatusNoContent {
+		t.Fatalf("output code=%d want 204", code)
 	}
+	// Restored results must stay just as revocable.
+	h.start(t, "blender")
+
+	req, err := http.NewRequest(http.MethodGet, h.workspaceSrv.URL+"/v1/runs/"+run+"/output", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer runs-ws-a")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	h.waitTransfers(t, 1)
+	if code, _ := h.deviceReq(t, http.MethodDelete, "/api/devices/"+dev.id, aliceLogin, "", nil); code != http.StatusNoContent {
+		t.Fatalf("revoke code=%d want 204", code)
+	}
+	h.waitTransfers(t, 0)
+	if read, err := io.Copy(io.Discard, resp.Body); err == nil || read >= size {
+		t.Errorf("a revoked device's result was delivered in full: %d bytes", read)
+	}
+	h.wantNoFiles(t, run)
 }
 
 func TestRevokedDeviceStopsAnUploadingSubmission(t *testing.T) {

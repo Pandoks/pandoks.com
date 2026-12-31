@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -21,11 +23,16 @@ import (
 
 const (
 	runDataDir             = "/data"
+	recordFile             = "run.json"
 	maxFileBytes           = 256 << 20
+	maxStoredBytes         = 7 << 29 // of the 4Gi volume
+	maxStoredBytesPerOwner = 2 << 30
+	maxStoredRunsPerOwner  = 64
 	maxRunLifetime         = time.Hour
 	runResultTTLSeconds    = 300
 	transferTimeout        = 10 * time.Minute
 	gcInterval             = time.Minute
+	claimSettleTime        = 2 * time.Minute
 	maxConcurrentTransfers = 8
 )
 
@@ -50,6 +57,13 @@ type runStatusResponse struct {
 var (
 	errToolNotGranted      = httpError{http.StatusForbidden, "workspace is not authorized for tool"}
 	errInvalidDeviceRoutes = httpError{http.StatusForbidden, "workspace has invalid device assignments"}
+	errOwnerChanged        = httpError{http.StatusForbidden, "the workspace owner changed after the run started"}
+	errSuspended           = httpError{http.StatusForbidden, "the workspace was suspended after the run started"}
+	errRunNotFound         = httpError{http.StatusNotFound, "run not found"}
+	errUploadInProgress    = httpError{http.StatusConflict, "another upload of this file is in progress"}
+	errStorageFull         = httpError{http.StatusInsufficientStorage, "run storage is full; try again after finished runs are deleted"}
+	errOwnerStorageFull    = httpError{http.StatusInsufficientStorage, "your workspaces have too many active and finished runs; save finished outputs and delete them with sandbox-run delete"}
+	errUnknownSubmission   = httpError{http.StatusBadGateway, "the run may have started; check sandbox-run runs before retrying"}
 	errRouteChanged        = httpError{http.StatusForbidden, "the device assignment for this tool changed after the run started"}
 )
 
@@ -60,7 +74,7 @@ type runParent struct {
 	deviceByTool map[string]string
 }
 
-func (parent *runParent) isWorkspace() bool { return parent.ref.Kind == "Pod" }
+func (parent *runParent) isWorkspace() bool { return parent.ref.Kind == "Sandbox" }
 
 type runGateway struct {
 	kube     *kubeClient
@@ -69,16 +83,34 @@ type runGateway struct {
 	sem      chan struct{}
 	mu       sync.Mutex
 	inFlight map[string]string
+	writing  map[string]struct{}
 
 	devices    map[string]*device
 	deviceRuns map[string]*deviceRun
 }
 
+// runRecord is stored beside a workspace run's files; the run has succeeded once its output exists too.
+type runRecord struct {
+	Tool         string         `json:"tool"`
+	DeviceID     string         `json:"deviceID"`
+	Owner        string         `json:"owner"`
+	Parent       ownerReference `json:"parent"`
+	SuspensionID string         `json:"suspensionID"`
+}
+
 type ownedRun struct {
-	name, tool, deviceID string
-	claim                *sandboxClaim
-	deviceRun            *deviceRun
-	deviceStatus         runStatusResponse
+	runRecord
+	name         string
+	claim        *sandboxClaim
+	deviceRun    *deviceRun
+	deviceStatus runStatusResponse
+	resultCtx    context.Context
+}
+
+type runView struct {
+	Name  string `json:"name"`
+	Tool  string `json:"tool"`
+	Phase string `json:"phase"`
 }
 
 func newRunGateway(kube *kubeClient, dataDir string, tools map[string]struct{}) (*runGateway, error) {
@@ -96,11 +128,15 @@ func newRunGateway(kube *kubeClient, dataDir string, tools map[string]struct{}) 
 		tools:      tools,
 		sem:        make(chan struct{}, maxConcurrentTransfers),
 		inFlight:   make(map[string]string),
+		writing:    make(map[string]struct{}),
 		devices:    make(map[string]*device),
 		deviceRuns: make(map[string]*deviceRun),
 	}
 	if err := gw.loadDevices(); err != nil {
 		return nil, fmt.Errorf("load devices: %w", err)
+	}
+	if err := gw.loadDeviceResults(); err != nil {
+		return nil, fmt.Errorf("load device results: %w", err)
 	}
 	return gw, nil
 }
@@ -113,37 +149,44 @@ func handleErr(fn func(http.ResponseWriter, *http.Request) error) http.HandlerFu
 	}
 }
 
+type runHandler func(http.ResponseWriter, *http.Request, *runParent) error
+
+func handleCaller(authenticate func(*http.Request) (*runParent, error), handler runHandler) http.HandlerFunc {
+	return handleErr(func(w http.ResponseWriter, r *http.Request) error {
+		caller, err := authenticate(r)
+		if err != nil {
+			return err
+		}
+		if r.URL.RawQuery != "" {
+			return httpError{http.StatusBadRequest, "query parameters are not allowed"}
+		}
+		return handler(w, r, caller)
+	})
+}
+
 func (gw *runGateway) registerRunRoutes(mux *http.ServeMux, authenticate func(*http.Request) (*runParent, error)) {
-	for pattern, handler := range map[string]func(http.ResponseWriter, *http.Request, *runParent) error{
+	for pattern, handler := range map[string]runHandler{
 		"GET /v1/tools":              gw.handleListTools,
 		"POST /v1/runs/{tool}":       gw.handleSubmitRun,
 		"GET /v1/runs/{name}":        gw.handleGetRun,
 		"GET /v1/runs/{name}/output": gw.handleGetOutput,
 		"DELETE /v1/runs/{name}":     gw.handleDeleteRun,
 	} {
-		mux.HandleFunc(pattern, handleErr(func(w http.ResponseWriter, r *http.Request) error {
-			caller, err := authenticate(r)
-			if err != nil {
-				return err
-			}
-			if r.URL.RawQuery != "" {
-				return httpError{http.StatusBadRequest, "query parameters are not allowed"}
-			}
-			return handler(w, r, caller)
-		}))
+		mux.HandleFunc(pattern, handleCaller(authenticate, handler))
 	}
 }
 
 func (gw *runGateway) workspaceHandler() http.Handler {
 	mux := http.NewServeMux()
 	gw.registerRunRoutes(mux, gw.authenticateWorkspace)
+	mux.HandleFunc("GET /v1/runs", handleCaller(gw.authenticateWorkspace, gw.handleListRuns))
 	return mux
 }
 
 func (gw *runGateway) workerHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /input", handleErr(func(w http.ResponseWriter, r *http.Request) error {
-		runName, err := gw.authenticateWorker(r)
+		runName, _, err := gw.authenticateWorker(r)
 		if err != nil {
 			return err
 		}
@@ -168,7 +211,7 @@ func (gw *runGateway) startGC(ctx context.Context) {
 }
 
 func (gw *runGateway) gcOnce(ctx context.Context) {
-	entries, err := fs.ReadDir(gw.root.FS(), ".")
+	names, err := gw.listRunDirs()
 	if err != nil {
 		log.Printf("run gc: read data dir: %v", err)
 		return
@@ -181,18 +224,12 @@ func (gw *runGateway) gcOnce(ctx context.Context) {
 	gw.mu.Unlock()
 
 	for _, run := range deviceRuns {
-		if err := gw.checkDeviceRun(ctx, run); err != nil && !isDenied(err) {
+		if err := gw.verifyDeviceRun(ctx, run); err != nil && !isDenied(err) {
 			log.Printf("run gc: check workspace of device run=%q: %v", run.name, err)
 		}
 	}
 
-	var candidates []string
-	for _, entry := range entries {
-		if entry.IsDir() && runNameRe.MatchString(entry.Name()) && !slices.Contains(active, entry.Name()) {
-			candidates = append(candidates, entry.Name())
-		}
-	}
-
+	candidates := slices.DeleteFunc(names, func(name string) bool { return slices.Contains(active, name) })
 	claims, err := gw.kube.listClaims(ctx, labelParentUID)
 	if err != nil {
 		log.Printf("run gc: list worker claims: %v", err)
@@ -204,35 +241,127 @@ func (gw *runGateway) gcOnce(ctx context.Context) {
 		gw.cancelUnauthorizedWorkspaceRun(ctx, &claim)
 	}
 	for _, name := range candidates {
-		if _, ok := live[name]; !ok {
-			if err := gw.root.RemoveAll(name); err == nil {
-				log.Printf("run gc: removed orphaned run=%q", name)
-			}
+		if _, ok := live[name]; ok {
+			continue
+		}
+		keep, err := gw.mustKeepRun(ctx, name)
+		if err != nil {
+			log.Printf("run gc: check run=%q: %v", name, err)
+			continue
+		}
+		if keep {
+			continue
+		}
+		if err := gw.root.RemoveAll(name); err == nil {
+			log.Printf("run gc: removed orphaned run=%q", name)
 		}
 	}
 }
 
+// mustKeepRun reports whether a run without a claim holds a live workspace's output or may still get its claim.
+func (gw *runGateway) mustKeepRun(ctx context.Context, name string) (bool, error) {
+	record, err := gw.readRecord(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	// Device runs are kept through deviceRuns, so one missing there was already dropped.
+	if err != nil || record.DeviceID != "" {
+		return false, err
+	}
+	stored, err := gw.hasOutput(name)
+	if err != nil {
+		return false, err
+	}
+	if !stored {
+		return gw.isSettling(name)
+	}
+	_, err = gw.kube.getWorkspace(ctx, record.Parent.Name, record.Parent.UID)
+	if errors.Is(err, errWorkspaceGone) {
+		return false, nil
+	}
+	if isDenied(err) {
+		return true, nil
+	}
+	return true, err
+}
+
+// isSettling reports whether a run without a claim may still get one: its creation follows the input and can outlast a lost reply.
+func (gw *runGateway) isSettling(name string) (bool, error) {
+	input, err := gw.root.Stat(path.Join(name, "input"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && time.Since(input.ModTime()) < claimSettleTime, err
+}
+
 func (gw *runGateway) cancelUnauthorizedWorkspaceRun(ctx context.Context, claim *sandboxClaim) {
 	ref, tool, ok := claim.workerParent()
-	if !ok || ref.Kind != "Pod" || claim.Metadata.DeletionTimestamp != "" {
+	if !ok || ref.Kind != "Sandbox" || claim.Metadata.DeletionTimestamp != "" {
 		return
 	}
-	parent, err := gw.getWorkspaceParent(ctx, ref.Name, ref.UID)
-	if err == nil {
-		err = gw.checkRoute(parent, tool, "")
-	}
+	err := gw.checkClusterRun(ctx, claim.Metadata.Name)
 	if err == nil {
 		return
 	}
-	if !isDenied(err) {
+	if !isDenied(err) && !errors.Is(err, errRunNotFound) {
 		log.Printf("run gc: check workspace of run=%q: %v", claim.Metadata.Name, err)
 		return
 	}
-	if err := gw.kube.do(ctx, http.MethodDelete, sandboxClaimsPath+"/"+claim.Metadata.Name, nil, nil); err != nil && !errors.Is(err, errNotFound) {
+	if err := gw.cancelWorker(ctx, claim.Metadata.Name); err != nil {
 		log.Printf("run gc: cancel run=%q: %v", claim.Metadata.Name, err)
 		return
 	}
 	log.Printf("run gc: canceled unauthorized workspace run=%q tool=%q", claim.Metadata.Name, tool)
+}
+
+func (gw *runGateway) deleteClaim(ctx context.Context, name string) error {
+	err := gw.kube.do(ctx, http.MethodDelete, sandboxClaimsPath+"/"+name, nil, nil)
+	if errors.Is(err, errNotFound) {
+		return nil
+	}
+	return err
+}
+
+// cancelWorker also removes the input, so the run no longer counts as settling, but never an output stored meanwhile.
+func (gw *runGateway) cancelWorker(ctx context.Context, name string) error {
+	if err := gw.deleteClaim(ctx, name); err != nil {
+		return err
+	}
+	if err := gw.root.Remove(path.Join(name, "input")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// checkClusterRun reports whether the worker of a workspace run may continue.
+func (gw *runGateway) checkClusterRun(ctx context.Context, name string) error {
+	record, err := gw.readRecord(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return errRunNotFound
+	}
+	if err != nil {
+		return err
+	}
+	parent, err := gw.getWorkspaceParent(ctx, record.Parent.Name, record.Parent.UID)
+	if err != nil {
+		return err
+	}
+	return gw.checkActiveRun(parent, record)
+}
+
+// checkActiveRun also refuses work from before a suspension, which only its finished results outlive.
+func (gw *runGateway) checkActiveRun(parent *runParent, record runRecord) error {
+	if parent.annotations[annotationSuspensionID] != record.SuspensionID {
+		return errSuspended
+	}
+	return gw.checkRun(parent, record)
+}
+
+func (gw *runGateway) checkRun(parent *runParent, record runRecord) error {
+	if parent.annotations[annotationWorkspaceOwner] != record.Owner {
+		return errOwnerChanged
+	}
+	return gw.checkRoute(parent, record.Tool, record.DeviceID)
 }
 
 // checkRoute reports whether parent may still run tool on deviceID, or on the cluster when deviceID is empty.
@@ -258,13 +387,13 @@ func (gw *runGateway) checkRoute(parent *runParent, tool, deviceID string) error
 	return nil
 }
 
-func (gw *runGateway) getWorkspaceParent(ctx context.Context, podName, podUID string) (*runParent, error) {
-	workspace, err := gw.kube.resolveWorkspace(ctx, podName, podUID)
+func (gw *runGateway) getWorkspaceParent(ctx context.Context, name, uid string) (*runParent, error) {
+	workspace, err := gw.kube.getWorkspace(ctx, name, uid)
 	if err != nil {
 		return nil, err
 	}
 	parent := &runParent{
-		ref:         ownerReference{APIVersion: "v1", Kind: "Pod", Name: podName, UID: podUID},
+		ref:         ownerReference{APIVersion: sandboxAPIVersion, Kind: "Sandbox", Name: name, UID: uid},
 		annotations: workspace.Metadata.Annotations,
 	}
 	if routes, ok := parent.annotations[annotationDeviceByTool]; ok {
@@ -280,7 +409,11 @@ func (gw *runGateway) authenticateWorkspace(r *http.Request) (*runParent, error)
 	if err != nil {
 		return nil, err
 	}
-	return gw.getWorkspaceParent(r.Context(), podName, podUID)
+	ref, err := gw.kube.getController(r.Context(), podsPath, podName, podUID, "Sandbox", "agents.x-k8s.io/")
+	if err != nil {
+		return nil, err
+	}
+	return gw.getWorkspaceParent(r.Context(), ref.Name, ref.UID)
 }
 
 func (gw *runGateway) authenticateAgent(r *http.Request) (*runParent, error) {
@@ -301,39 +434,55 @@ func (gw *runGateway) authenticateAgent(r *http.Request) (*runParent, error) {
 	}, nil
 }
 
+// getWorkspaceRun returns fs.ErrNotExist unless name is a workspace run that was accepted and not dropped.
+func (gw *runGateway) getWorkspaceRun(name string) (*ownedRun, error) {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	gw.expireDeviceRuns()
+	if run, ok := gw.deviceRuns[name]; ok {
+		return &ownedRun{runRecord: run.runRecord, name: name, deviceRun: run, deviceStatus: run.status, resultCtx: run.resultCtx}, nil
+	}
+	record, err := gw.readRecord(name)
+	if err != nil {
+		return nil, err
+	}
+	if record.DeviceID != "" {
+		return nil, fs.ErrNotExist
+	}
+	return &ownedRun{runRecord: record, name: name}, nil
+}
+
 func (gw *runGateway) getOwnedRun(r *http.Request, caller *runParent) (*ownedRun, error) {
 	name := r.PathValue("name")
 	if !runNameRe.MatchString(name) {
 		return nil, httpError{http.StatusBadRequest, "invalid run name"}
 	}
 
-	run := &ownedRun{name: name}
-	var ref ownerReference
-	gw.mu.Lock()
-	gw.expireDeviceRuns()
-	deviceRun, ok := gw.deviceRuns[name]
-	if ok {
-		ref, run.tool, run.deviceID = deviceRun.parent, deviceRun.tool, deviceRun.deviceID
-		run.deviceRun, run.deviceStatus = deviceRun, deviceRun.status
-	}
-	gw.mu.Unlock()
-
-	if !ok {
+	run, err := gw.getWorkspaceRun(name)
+	if errors.Is(err, fs.ErrNotExist) {
 		claim, err := gw.kube.getClaim(r.Context(), name)
 		if err != nil {
 			if errors.Is(err, errNotFound) {
-				return nil, httpError{http.StatusNotFound, "run not found"}
+				return nil, errRunNotFound
 			}
 			return nil, err
 		}
-		run.claim = claim
-		ref, run.tool, ok = claim.workerParent()
+		ref, tool, _ := claim.workerParent()
+		if ref.Kind == "Sandbox" {
+			return nil, errRunNotFound
+		}
+		run = &ownedRun{runRecord: runRecord{Tool: tool, Parent: ref}, name: name, claim: claim}
+	} else if err != nil {
+		return nil, err
 	}
-	if !ok || ref.Kind != caller.ref.Kind || ref.UID != caller.ref.UID {
+	if run.Parent.Kind != caller.ref.Kind || run.Parent.UID != caller.ref.UID {
 		if caller.isWorkspace() {
 			return nil, httpError{http.StatusForbidden, "run is not owned by this workspace"}
 		}
 		return nil, httpError{http.StatusForbidden, "run is not owned by this sandbox claim"}
+	}
+	if caller.isWorkspace() && caller.annotations[annotationWorkspaceOwner] != run.Owner {
+		return nil, errOwnerChanged
 	}
 	return run, nil
 }
@@ -344,52 +493,45 @@ func (gw *runGateway) getReadableRun(r *http.Request, caller *runParent) (*owned
 		return nil, err
 	}
 	if caller.isWorkspace() {
-		if err := gw.checkRoute(caller, run.tool, run.deviceID); err != nil {
+		if err := gw.checkRun(caller, run.runRecord); err != nil {
 			return nil, err
 		}
 	}
 	return run, nil
 }
 
-func (gw *runGateway) authenticateWorker(r *http.Request) (string, error) {
+func (gw *runGateway) authenticateWorker(r *http.Request) (runName string, managed bool, err error) {
 	claim, err := gw.kube.authenticate(r.Context(), r)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if r.URL.RawQuery != "" {
-		return "", httpError{http.StatusBadRequest, "query parameters are not allowed"}
+		return "", false, httpError{http.StatusBadRequest, "query parameters are not allowed"}
 	}
 	parentRef, tool, ok := claim.workerParent()
 	if _, enabled := gw.tools[tool]; !ok || !enabled {
-		return "", httpError{http.StatusForbidden, "caller is not an authorized worker claim"}
+		return "", false, httpError{http.StatusForbidden, "caller is not an authorized worker claim"}
 	}
 
-	if parentRef.Kind == "Pod" {
-		workspace, err := gw.getWorkspaceParent(r.Context(), parentRef.Name, parentRef.UID)
-		if err != nil {
-			return "", err
-		}
-		if err := gw.checkRoute(workspace, tool, ""); err != nil {
-			return "", err
-		}
-		return claim.Metadata.Name, nil
+	if parentRef.Kind == "Sandbox" {
+		return claim.Metadata.Name, true, gw.checkClusterRun(r.Context(), claim.Metadata.Name)
 	}
 
 	parent, err := gw.kube.getClaim(r.Context(), parentRef.Name)
 	if err != nil {
 		if errors.Is(err, errNotFound) {
-			return "", httpError{http.StatusForbidden, "parent sandbox claim is not live"}
+			return "", false, httpError{http.StatusForbidden, "parent sandbox claim is not live"}
 		}
-		return "", err
+		return "", false, err
 	}
 	if parent.Metadata.UID != parentRef.UID || parent.Metadata.DeletionTimestamp != "" ||
 		!parent.isAgent() || !claimAllowsTool(parent.Metadata.Annotations, tool) {
-		return "", httpError{http.StatusForbidden, "parent sandbox claim is not live or authorized"}
+		return "", false, httpError{http.StatusForbidden, "parent sandbox claim is not live or authorized"}
 	}
 	if _, err := childShutdownTime(parent.Spec.Lifecycle.ShutdownTime); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return claim.Metadata.Name, nil
+	return claim.Metadata.Name, false, nil
 }
 
 func (gw *runGateway) handleListTools(w http.ResponseWriter, _ *http.Request, caller *runParent) error {
@@ -399,6 +541,41 @@ func (gw *runGateway) handleListTools(w http.ResponseWriter, _ *http.Request, ca
 		return gw.checkRoute(caller, tool, caller.deviceByTool[tool]) != nil
 	})
 	writeJSON(w, http.StatusOK, map[string][]string{"tools": granted})
+	return nil
+}
+
+func (gw *runGateway) handleListRuns(w http.ResponseWriter, r *http.Request, caller *runParent) error {
+	names, err := gw.listRunDirs()
+	if err != nil {
+		return err
+	}
+	gw.mu.Lock()
+	names = slices.AppendSeq(names, maps.Keys(gw.deviceRuns)) // failed device runs keep no files
+	gw.mu.Unlock()
+	slices.Sort(names)
+
+	views := []runView{}
+	for _, name := range slices.Compact(names) {
+		run, err := gw.getWorkspaceRun(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if run.Parent.UID != caller.ref.UID || run.deviceStatus.Phase == phaseUploading || gw.checkRun(caller, run.runRecord) != nil {
+			continue
+		}
+		status, err := gw.runStatus(r.Context(), run)
+		if errors.Is(err, errRunNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		views = append(views, runView{Name: name, Tool: run.Tool, Phase: status.Phase})
+	}
+	writeJSON(w, http.StatusOK, map[string][]runView{"runs": views})
 	return nil
 }
 
@@ -429,25 +606,40 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 	}
 
 	slot, pool := caller.ref.UID, "sandbox-"+tool
-	errBusy := httpError{http.StatusConflict, "sandbox claim already has an active or retained run"}
 	if caller.isWorkspace() {
 		slot += "/" + tool
-		errBusy.msg = "workspace already has an active or retained run for this tool"
+	}
+	errBusy := func(name string) error {
+		if caller.isWorkspace() {
+			return httpError{http.StatusConflict, fmt.Sprintf("workspace already has an active or retained run for this tool: wait for %[1]s to finish or delete it with sandbox-run delete %[1]s", name)}
+		}
+		return httpError{http.StatusConflict, "sandbox claim already has an active or retained run"}
 	}
 
 	runName := "run-" + strings.ToLower(rand.Text()[:16])
+	record := runRecord{
+		Tool: tool, DeviceID: deviceID, Parent: caller.ref,
+		Owner: caller.annotations[annotationWorkspaceOwner], SuspensionID: caller.annotations[annotationSuspensionID],
+	}
 	gw.mu.Lock()
 	gw.expireDeviceRuns()
-	_, busy := gw.inFlight[slot]
-	for _, run := range gw.deviceRuns {
-		busy = busy || (run.parent.UID == caller.ref.UID && run.tool == tool)
+	blocking, busy := gw.inFlight[slot]
+	for name, run := range gw.deviceRuns {
+		if run.Parent.UID != caller.ref.UID || run.Tool != tool || run.status.Phase == phaseSucceeded {
+			continue
+		}
+		if run.SuspensionID != record.SuspensionID {
+			gw.dropDeviceRun(name)
+			continue
+		}
+		blocking, busy = name, true
 	}
 	if !busy {
 		gw.inFlight[slot] = runName
 	}
 	gw.mu.Unlock()
 	if busy {
-		return errBusy
+		return errBusy(blocking)
 	}
 	cleanup := true
 	defer func() {
@@ -464,24 +656,47 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(existing, func(claim sandboxClaim) bool {
-		return !caller.isWorkspace() || claim.Spec.WarmPoolRef.Name == pool
-	}) {
-		return errBusy
+	for _, claim := range existing {
+		name := claim.Metadata.Name
+		if !caller.isWorkspace() {
+			return errBusy(name)
+		}
+		if claim.Spec.WarmPoolRef.Name != pool {
+			continue
+		}
+		replaceable, err := gw.isWorkerReplaceable(&claim, record.SuspensionID)
+		if err != nil {
+			return err
+		}
+		if !replaceable {
+			return errBusy(name)
+		}
+		if err := gw.cancelWorker(r.Context(), name); err != nil {
+			return err
+		}
+	}
+	if caller.isWorkspace() {
+		settling, err := gw.findSettlingRun(record)
+		if err != nil {
+			return err
+		}
+		if settling != "" {
+			return errBusy(settling)
+		}
 	}
 
 	uploadCtx := r.Context()
 	var run *deviceRun
 	if pinned {
-		if run, err = gw.reserveDeviceRun(runName, tool, deviceID, caller.ref); err != nil {
+		if run, err = gw.reserveDeviceRun(runName, record); err != nil {
 			return err
 		}
 		uploadCtx = run.ctx
 	}
-	if err := gw.root.Mkdir(runName, 0o700); err != nil {
+	if err := gw.createRunDir(runName, record); err != nil {
 		return err
 	}
-	written, err := gw.writeFileAtomic(w, r.WithContext(uploadCtx), runName, "input")
+	written, err := gw.writeFileAtomic(w, r.WithContext(uploadCtx), runName, "input", nil)
 	if err != nil {
 		if pinned && run.ctx.Err() != nil {
 			return errDeviceUnavailable
@@ -494,7 +709,7 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 		if err != nil {
 			return err
 		}
-		if err := gw.checkRoute(current, tool, deviceID); err != nil {
+		if err := gw.checkActiveRun(current, record); err != nil {
 			return err
 		}
 	}
@@ -531,6 +746,11 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 	}
 	if err := gw.kube.do(r.Context(), http.MethodPost, sandboxClaimsPath, claim, nil); err != nil {
 		log.Printf("run create failed name=%q tool=%q: %v", runName, tool, err) // #nosec G706 -- tool is validated DNS label and quoted
+		var status statusError
+		if caller.isWorkspace() && (!errors.As(err, &status) || status >= http.StatusInternalServerError) {
+			cleanup = false
+			return errUnknownSubmission
+		}
 		return err
 	}
 
@@ -566,12 +786,7 @@ func (gw *runGateway) handleGetOutput(w http.ResponseWriter, r *http.Request, ca
 		return httpError{http.StatusConflict, "run output is only available after success"}
 	}
 	if run.deviceRun != nil {
-		release, err := gw.holdDeviceResult(run.deviceRun)
-		if err != nil {
-			return err
-		}
-		defer release()
-		r = r.WithContext(run.deviceRun.resultCtx)
+		r = r.WithContext(run.resultCtx)
 	}
 	return gw.serveRunFile(w, r, run.name, "output")
 }
@@ -581,33 +796,36 @@ func (gw *runGateway) handleDeleteRun(w http.ResponseWriter, r *http.Request, ca
 	if err != nil {
 		return err
 	}
-	if run.claim == nil {
+	if run.deviceRun != nil {
 		gw.removeDeviceRun(run.name)
-	} else if err := gw.kube.do(r.Context(), http.MethodDelete, sandboxClaimsPath+"/"+run.name, nil, nil); err != nil && !errors.Is(err, errNotFound) {
+	} else if err := gw.deleteClaim(r.Context(), run.name); err != nil {
 		return err
 	}
-	_ = gw.root.RemoveAll(run.name)
+	if err := gw.root.RemoveAll(run.name); err != nil {
+		return err
+	}
 	log.Printf("run deleted name=%q owner=%q", run.name, caller.ref.Name) // #nosec G706 -- name is validated DNS label and quoted
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
 func (gw *runGateway) handleWorkerOutput(w http.ResponseWriter, r *http.Request) error {
-	runName, err := gw.authenticateWorker(r)
+	runName, managed, err := gw.authenticateWorker(r)
 	if err != nil {
 		return err
 	}
-	if _, err := gw.root.Stat(path.Join(runName, "output")); err == nil {
-		return httpError{http.StatusConflict, "output already uploaded"}
-	}
-
-	written, err := gw.writeFileAtomic(w, r, runName, "output")
+	written, err := gw.writeFileAtomic(w, r, runName, "output", func() (string, error) {
+		if !managed {
+			return "output", nil
+		}
+		return "output", gw.checkClusterRun(r.Context(), runName)
+	})
 	if err != nil {
 		switch {
 		case errors.Is(err, os.ErrExist):
 			return httpError{http.StatusConflict, "output already uploaded"}
 		case errors.Is(err, os.ErrNotExist):
-			return httpError{http.StatusNotFound, "run not found"}
+			return errRunNotFound
 		default:
 			return err
 		}
@@ -619,9 +837,29 @@ func (gw *runGateway) handleWorkerOutput(w http.ResponseWriter, r *http.Request)
 }
 
 func (gw *runGateway) runStatus(ctx context.Context, run *ownedRun) (runStatusResponse, error) {
+	if run.deviceRun != nil {
+		return run.deviceStatus, nil
+	}
 	claim := run.claim
 	if claim == nil {
-		return run.deviceStatus, nil
+		stored, err := gw.hasOutput(run.name)
+		if err != nil {
+			return runStatusResponse{}, err
+		}
+		if stored {
+			return runStatusResponse{Phase: phaseSucceeded, ExitCode: new(int), Reason: "Completed"}, nil
+		}
+		claim, err = gw.kube.getClaim(ctx, run.name)
+		if errors.Is(err, errNotFound) {
+			settling, err := gw.isSettling(run.name)
+			if err == nil && !settling {
+				err = errRunNotFound
+			}
+			return runStatusResponse{Phase: phasePending}, err
+		}
+		if err != nil {
+			return runStatusResponse{}, err
+		}
 	}
 	claimReason := ""
 	for _, cond := range claim.Status.Conditions {
@@ -742,15 +980,40 @@ func (gw *runGateway) startTransfer(w http.ResponseWriter, r *http.Request) (rel
 	}, nil
 }
 
-func (gw *runGateway) writeFileAtomic(w http.ResponseWriter, r *http.Request, runName, fileName string) (int64, error) {
+// writeFileAtomic publishes a complete upload under the name publishAs allows, or accepts a repeat of the published bytes.
+func (gw *runGateway) writeFileAtomic(w http.ResponseWriter, r *http.Request, runName, fileName string, publishAs func() (string, error)) (int64, error) {
 	if r.ContentLength > maxFileBytes {
 		return 0, httpError{http.StatusRequestEntityTooLarge, "payload exceeds maximum size"}
 	}
+	fileRel := path.Join(runName, fileName)
+	gw.mu.Lock()
+	_, err := gw.root.Stat(fileRel)
+	published := err == nil
+	_, busy := gw.writing[fileRel]
+	if errors.Is(err, fs.ErrNotExist) && !busy {
+		gw.writing[fileRel] = struct{}{}
+		defer func() {
+			gw.mu.Lock()
+			defer gw.mu.Unlock()
+			delete(gw.writing, fileRel)
+		}()
+	}
+	gw.mu.Unlock()
+	if !published && !errors.Is(err, fs.ErrNotExist) {
+		return 0, err
+	}
+	if !published && busy {
+		return 0, errUploadInProgress
+	}
+
 	release, err := gw.startTransfer(w, r)
 	if err != nil {
 		return 0, err
 	}
 	defer release()
+	if published {
+		return gw.receiveRepeat(w, r, runName, fileRel)
+	}
 
 	tmpRel := path.Join(runName, ".tmp-"+rand.Text()[:12])
 	file, err := gw.root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -759,25 +1022,217 @@ func (gw *runGateway) writeFileAtomic(w http.ResponseWriter, r *http.Request, ru
 	}
 	defer func() { _ = gw.root.Remove(tmpRel) }()
 
-	written, err := io.Copy(file, http.MaxBytesReader(w, r.Body, maxFileBytes))
-	if err == nil && r.ContentLength >= 0 && written != r.ContentLength {
-		err = io.ErrUnexpectedEOF
-	}
+	written, err := receiveBody(w, r, file)
 	if err == nil {
 		err = file.Sync()
 	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		var pathErr *os.PathError
-		if errors.As(err, &maxBytesErr) || errors.As(err, &pathErr) {
-			return 0, err
-		}
-		return 0, httpError{http.StatusBadRequest, "incomplete request body"}
+	if err == nil && publishAs != nil {
+		fileName, err = publishAs()
 	}
-	return written, gw.root.Link(tmpRel, path.Join(runName, fileName))
+	if err != nil {
+		return 0, err
+	}
+	if err := gw.root.Link(tmpRel, path.Join(runName, fileName)); err != nil {
+		return 0, err
+	}
+	return written, gw.syncDir(runName)
+}
+
+func receiveBody(w http.ResponseWriter, r *http.Request, target io.Writer) (int64, error) {
+	written, err := io.Copy(target, http.MaxBytesReader(w, r.Body, maxFileBytes))
+	if err == nil && r.ContentLength >= 0 && written != r.ContentLength {
+		err = io.ErrUnexpectedEOF
+	}
+	var maxBytesErr *http.MaxBytesError
+	var pathErr *os.PathError
+	if err == nil || errors.As(err, &maxBytesErr) || errors.As(err, &pathErr) {
+		return written, err
+	}
+	return 0, httpError{http.StatusBadRequest, "incomplete request body"}
+}
+
+// receiveRepeat returns fs.ErrExist unless the body matches the published file, as after a lost acknowledgment.
+func (gw *runGateway) receiveRepeat(w http.ResponseWriter, r *http.Request, runName, fileRel string) (int64, error) {
+	received, published := sha256.New(), sha256.New()
+	written, err := receiveBody(w, r, received)
+	if err != nil {
+		return 0, err
+	}
+	file, err := gw.root.Open(fileRel)
+	if err != nil {
+		return 0, err
+	}
+	_, err = io.Copy(published, file)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return 0, err
+	}
+	if !bytes.Equal(received.Sum(nil), published.Sum(nil)) {
+		return 0, fs.ErrExist
+	}
+	return written, gw.syncDir(runName)
+}
+
+func (gw *runGateway) syncDir(name string) error {
+	dir, err := gw.root.Open(name)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
+func (gw *runGateway) saveJSON(name string, value any) error {
+	data, err := json.Marshal(value, json.Deterministic(true))
+	if err != nil {
+		return err
+	}
+	pending := name + ".tmp"
+	file, err := gw.root.OpenFile(pending, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	if err := gw.root.Rename(pending, name); err != nil {
+		return err
+	}
+	return gw.syncDir(path.Dir(name))
+}
+
+func (gw *runGateway) listRunDirs() ([]string, error) {
+	entries, err := fs.ReadDir(gw.root.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() && runNameRe.MatchString(entry.Name()) {
+			names = append(names, entry.Name())
+		}
+	}
+	return names, nil
+}
+
+func (gw *runGateway) readRecord(name string) (runRecord, error) {
+	var record runRecord
+	data, err := gw.root.ReadFile(path.Join(name, recordFile))
+	if err != nil {
+		return record, err
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return record, fmt.Errorf("parse record of %s: %w", name, err)
+	}
+	return record, nil
+}
+
+func (gw *runGateway) hasOutput(name string) (bool, error) {
+	_, err := gw.root.Stat(path.Join(name, "output"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// isWorkerReplaceable reports whether a worker has stored its output, lost its run or started before the last suspension.
+func (gw *runGateway) isWorkerReplaceable(claim *sandboxClaim, suspensionID string) (bool, error) {
+	name := claim.Metadata.Name
+	if stored, err := gw.hasOutput(name); err != nil || stored {
+		return stored, err
+	}
+	record, err := gw.readRecord(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return claim.Metadata.DeletionTimestamp == "", nil
+	}
+	return err == nil && record.SuspensionID != suspensionID, err
+}
+
+// findSettlingRun returns a cluster run of the same workspace, tool and suspension that may still get its claim.
+func (gw *runGateway) findSettlingRun(record runRecord) (string, error) {
+	names, err := gw.listRunDirs()
+	if err != nil {
+		return "", err
+	}
+	for _, name := range names {
+		other, err := gw.readRecord(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if other.Parent.UID != record.Parent.UID || other.Tool != record.Tool || other.SuspensionID != record.SuspensionID || other.DeviceID != "" {
+			continue
+		}
+		stored, err := gw.hasOutput(name)
+		if err != nil {
+			return "", err
+		}
+		if stored {
+			continue
+		}
+		if settling, err := gw.isSettling(name); err != nil || settling {
+			return name, err
+		}
+	}
+	return "", nil
+}
+
+// createRunDir admits a run only if its largest input and output fit beside what all runs, and its owner's, store or may still store.
+func (gw *runGateway) createRunDir(name string, record runRecord) error {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	names, err := gw.listRunDirs()
+	if err != nil {
+		return err
+	}
+	var stored, owned int64 = 2 * maxFileBytes, 2 * maxFileBytes
+	ownedRuns := 1
+	for _, other := range names {
+		size := gw.getReservedBytes(other)
+		stored += size
+		otherRecord, err := gw.readRecord(other)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err == nil && otherRecord.Owner == record.Owner {
+			owned += size
+			ownedRuns++
+		}
+	}
+	isManaged := record.Owner != ""
+	if isManaged && (ownedRuns > maxStoredRunsPerOwner || owned > maxStoredBytesPerOwner) {
+		return errOwnerStorageFull
+	}
+	if stored > maxStoredBytes {
+		return errStorageFull
+	}
+
+	if err := gw.root.Mkdir(name, 0o700); err != nil {
+		return err
+	}
+	if isManaged {
+		if err := gw.saveJSON(path.Join(name, recordFile), record); err != nil {
+			return err
+		}
+	}
+	return gw.syncDir(".")
+}
+
+func (gw *runGateway) getReservedBytes(name string) int64 {
+	if output, err := gw.root.Stat(path.Join(name, "output")); err == nil {
+		return output.Size()
+	}
+	if input, err := gw.root.Stat(path.Join(name, "input")); err == nil {
+		return input.Size() + maxFileBytes
+	}
+	return 2 * maxFileBytes
 }
 
 func (gw *runGateway) serveRunFile(w http.ResponseWriter, r *http.Request, runName, fileName string) error {
