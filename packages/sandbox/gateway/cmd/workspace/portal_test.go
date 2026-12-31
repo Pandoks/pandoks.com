@@ -97,6 +97,8 @@ func TestChangesForAnotherUserAreRefused(t *testing.T) {
 		{"DELETE", path, ""},
 		{"PUT", "/api/devices/" + aliceCPU, `{"pooled":true,"costPerHour":0}`},
 		{"DELETE", "/api/devices/" + aliceCPU, ""},
+		{"PUT", "/api/devices/" + aliceCPU + "/rental-preview", `{"maxSlots":0,"pricePerHour":100}`},
+		{"DELETE", "/api/devices/" + aliceCPU + "/rental-preview", ""},
 	} {
 		for _, expected := range []string{bob, ""} {
 			headers := map[string]string{"Content-Type": "application/json", ownerHeader: expected}

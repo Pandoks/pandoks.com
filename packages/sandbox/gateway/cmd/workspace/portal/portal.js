@@ -4,9 +4,10 @@
 /**
  * @typedef {{
  *   id: string, name: string, tools: string[], online: boolean, pooled: boolean, costPerHour: number,
- *   slots: number, busy: number
+ *   slots: number, busy: number, rentalPreview?: RentalPreview
  * }} Device
  */
+/** @typedef {{ maxSlots: number, pricePerHour: number, spareSlots: number }} RentalPreview */
 /** @typedef {'cluster' | 'devices-or-cluster' | 'devices' | 'custom'} Placement */
 /** @typedef {{ placements: HTMLElement, choices: HTMLElement, note: HTMLElement }} ToolForm */
 /** @typedef {'starting' | 'running' | 'suspending' | 'suspended' | 'deleting'} State */
@@ -26,6 +27,8 @@ const WORKSPACES_PATH = '/api/workspaces';
 const DEVICES_PATH = '/api/devices';
 const OWNER_HEADER = 'Workspace-Owner';
 const LOCAL_ORIGIN = 'http://localhost:18080';
+const RENTAL_FEE_PERCENT = 15;
+const DOLLARS = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const DEVICE_TOOLS = ['js-check', 'blender', 'blender-gpu', 'video-frame'];
 
 /** @type {Record<string, string>} */
@@ -609,6 +612,7 @@ function renderDevices() {
       if (device) openDeviceDialog(device);
     });
     handleDeviceSettings(find(item, 'form', HTMLFormElement), id);
+    handleRental(find(item, '.rental', HTMLDetailsElement), id);
     return item;
   });
 
@@ -640,6 +644,7 @@ function renderDevices() {
     setText(find(form, '.choice-text', HTMLElement), getPooledText(device));
     if (find(form, 'button', HTMLButtonElement).hidden) cost.value = String(device.costPerHour);
     find(item, 'button', HTMLButtonElement).ariaLabel = `Remove ${device.name}`;
+    renderRental(find(item, '.rental', HTMLDetailsElement), device);
   }
 }
 
@@ -694,6 +699,130 @@ function handleDeviceSettings(form, id) {
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     saveSettings({ costPerHour: cost.valueAsNumber });
+  });
+}
+
+/**
+ * @param {HTMLDetailsElement} rental
+ * @param {Device} device
+ */
+function renderRental(rental, device) {
+  const { rentalPreview: preview, name } = device;
+  const form = find(rental, 'form', HTMLFormElement);
+  const price = find(form, '[name="price"]', HTMLInputElement);
+  const limit = find(form, '[name="limit"]', HTMLSelectElement);
+  const save = find(form, 'button', HTMLButtonElement);
+  const clear = find(form, '[name="clear"]', HTMLButtonElement);
+  form.ariaLabel = `${name} rental estimate`;
+
+  if (preview) {
+    const isPriceSaved = toCents(price) === preview.pricePerHour;
+    const isLimitSaved = Number(limit.value) === preview.maxSlots;
+    if (isPriceSaved && isLimitSaved) delete form.dataset.edited;
+    else if (!form.dataset.edited) {
+      price.value = (preview.pricePerHour / 100).toFixed(2);
+      limit.value = String(preview.maxSlots);
+    }
+  }
+
+  const summary = find(rental, 'summary', HTMLElement);
+  const isSaved = Boolean(preview) && !form.dataset.edited;
+  save.hidden = isSaved;
+  setText(save, preview ? 'Save changes' : 'Show estimate');
+  clear.hidden = !preview;
+
+  find(rental, '.rental-quote', HTMLElement).hidden = !preview;
+  if (!preview) {
+    setText(find(summary, 'span', HTMLElement), 'Off');
+    return;
+  }
+
+  const gross = preview.spareSlots * preview.pricePerHour;
+  const fee = Math.round((gross * RENTAL_FEE_PERCENT) / 100);
+  const net = DOLLARS.format((gross - fee) / 100);
+  const quote = {
+    spare: String(preview.spareSlots),
+    rate: `Full hour at ${DOLLARS.format(preview.pricePerHour / 100)} per slot`,
+    gross: DOLLARS.format(gross / 100),
+    fee: DOLLARS.format(fee / 100),
+    net,
+    reason: getSpareText(device, preview)
+  };
+  setText(find(summary, 'span', HTMLElement), `${net} an hour, not listed`);
+  for (const [key, text] of Object.entries(quote)) {
+    setText(find(rental, `[data-quote="${key}"]`, HTMLElement), text);
+  }
+}
+
+/**
+ * @param {Device} device
+ * @param {RentalPreview} preview
+ */
+function getSpareText({ online, slots, busy }, { maxSlots, spareSlots }) {
+  if (!online) return 'This device is offline, so no slots are spare.';
+  if (slots === 1) {
+    return 'This estimate leaves out one slot for your own jobs, and this device has only one.';
+  }
+  if (spareSlots === 0) {
+    return 'Your own jobs are using or waiting for this device. This estimate also leaves out up to one unused slot for your next job.';
+  }
+  const limit = spareSlots === maxSlots ? ` Your limit is ${maxSlots}.` : '';
+  return `${busy} of ${slots} slots in use. This estimate leaves out one more for your next job.${limit}`;
+}
+
+/** @param {HTMLInputElement} price */
+function toCents(price) {
+  return Math.round(price.valueAsNumber * 100);
+}
+
+/**
+ * @param {HTMLDetailsElement} rental
+ * @param {string} id
+ */
+function handleRental(rental, id) {
+  const form = find(rental, 'form', HTMLFormElement);
+  const price = find(form, '[name="price"]', HTMLInputElement);
+  const limit = find(form, '[name="limit"]', HTMLSelectElement);
+  const error = find(form, '.error', HTMLElement);
+  const path = `${DEVICES_PATH}/${id}/rental-preview`;
+  for (const input of [price, limit]) {
+    input.id = `${id}-${input.name}`;
+    find(/** @type {HTMLElement} */ (input.parentElement), 'label', HTMLLabelElement).htmlFor =
+      input.id;
+  }
+  const slots = devices?.find((device) => device.id === id)?.slots ?? 0;
+  for (let count = 1; count <= slots; count++) {
+    limit.add(new Option(`Up to ${count} ${count === 1 ? 'slot' : 'slots'}`, String(count)));
+  }
+
+  form.addEventListener('input', () => {
+    form.dataset.edited = 'true';
+    find(form, 'button', HTMLButtonElement).hidden = false;
+  });
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const settings = { maxSlots: Number(limit.value), pricePerHour: toCents(price) };
+    void submit(
+      path,
+      (problem) => {
+        error.textContent = problem && `Can't save this estimate: ${problem}`;
+      },
+      async () => {
+        await request('PUT', path, settings);
+      }
+    );
+  });
+  find(form, '[name="clear"]', HTMLButtonElement).addEventListener('click', () => {
+    void submit(
+      path,
+      (problem) => {
+        error.textContent = problem && `Can't clear this estimate: ${problem}`;
+      },
+      async () => {
+        await request('DELETE', path);
+        delete form.dataset.edited;
+      }
+    );
   });
 }
 
@@ -784,6 +913,17 @@ function renderPending() {
   keysSubmit.disabled = pendingPaths.has(`${targetPath}/keys`);
   deviceSubmit.disabled = pendingPaths.has(`${DEVICES_PATH}/${deviceTarget?.id}`);
   deleteSubmit.disabled = pendingPaths.has(targetPath) || deleteName.value !== dialogTarget?.name;
+
+  for (const form of devicesPage.list.querySelectorAll('.rental form')) {
+    const id = form.closest('li')?.dataset.key;
+    const isPending = pendingPaths.has(`${DEVICES_PATH}/${id}/rental-preview`);
+    for (const button of form.querySelectorAll('button')) {
+      if (isPending && button === document.activeElement) {
+        find(devicesPage.list, `[data-key="${id}"] .rental summary`, HTMLElement).focus();
+      }
+      button.disabled = isPending;
+    }
+  }
 
   const latest = workspaces?.find(({ id }) => id === dialogTarget?.id);
   const isStale = latest && latest.resourceVersion !== dialogTarget?.resourceVersion;
