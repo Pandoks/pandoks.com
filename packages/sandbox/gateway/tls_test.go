@@ -82,7 +82,6 @@ func loadTLS(t *testing.T, dir string) *tls.Config {
 	return config
 }
 
-// serveDevices listens the way main does on :8083 and returns the URL.
 func serveDevices(t *testing.T, dir string, handler http.Handler) string {
 	t.Helper()
 	listener, err := tls.Listen("tcp4", "127.0.0.1:0", requireWorkspaceAccess(loadTLS(t, dir)))

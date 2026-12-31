@@ -476,6 +476,10 @@ compute() {
 compute list
 ```
 
+If macOS can’t verify `compute` on first launch, follow
+[Apple’s guidance](https://support.apple.com/en-us/102445) and approve it only if you trust the
+download from your own portal.
+
 For local k3d, use only the [API port forward](#ssh-access) on loopback. Replace the server flags
 with `--server http://localhost:18080 --local-login alice@example.com`. Keep that port private.
 

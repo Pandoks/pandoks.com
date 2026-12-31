@@ -267,7 +267,6 @@ func (gw *runGateway) reserveJob(name string, record runRecord) (*job, error) {
 	return job, nil
 }
 
-// confirmJob answers a repeated submission with the job it already started, but only for the same input.
 func (gw *runGateway) confirmJob(w http.ResponseWriter, r *http.Request, job *job) error {
 	release, err := gw.startTransfer(w, r)
 	if err != nil {
@@ -283,6 +282,9 @@ func (gw *runGateway) confirmJob(w http.ResponseWriter, r *http.Request, job *jo
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
 	gw.expireJobs()
+	if gw.jobs[job.name] != job {
+		return errJobNotFound
+	}
 	if job.Job.InputSHA256 != hex.EncodeToString(digest.Sum(nil)) {
 		return errKeyReused
 	}
@@ -476,7 +478,6 @@ func (gw *runGateway) saveJobLogs(job *job, logs []byte, exitCode int) error {
 	})
 }
 
-// receiveJobOutput stores the output of a job's worker or device.
 func (gw *runGateway) receiveJobOutput(w http.ResponseWriter, r *http.Request, job *job) error {
 	uploadCtx := job.ctx
 	gw.mu.Lock()
