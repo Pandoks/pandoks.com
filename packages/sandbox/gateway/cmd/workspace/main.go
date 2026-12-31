@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -45,8 +46,8 @@ func main() {
 		return nil
 	})
 	flag.Func("tool", "tool that owners may grant to workspaces (repeatable)", func(tool string) error {
-		if tool == "run" || tool == gpuTool || !toolRe.MatchString(tool) {
-			return fmt.Errorf("must be a lowercase DNS label other than run, and %s needs --gpu instead", gpuTool)
+		if tool == "run" || slices.Contains(gpuTools, tool) || !toolRe.MatchString(tool) {
+			return fmt.Errorf("must be a lowercase DNS label other than run, and %v need --gpu instead", gpuTools)
 		}
 		srv.tools = append(srv.tools, tool)
 		return nil

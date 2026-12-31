@@ -214,9 +214,15 @@ jobs:
             sandbox-ardia:
               - 'packages/sandbox/Dockerfile'
               - 'packages/sandbox/worker.sh'
+            sandbox-ml-gpu:
+              - 'packages/sandbox/ml-gpu/**'
+              - 'packages/sandbox/worker.sh'
             workspace-coding: &workspace-image
               - *sandbox-image
               - 'packages/sandbox/workspace-display.sh'
+              - 'packages/sandbox/gateway/cmd/compute/**'
+              - 'packages/sandbox/gateway/go.mod'
+              - 'packages/sandbox/gateway/go.sum'
             workspace-blender:
               - *workspace-image
             workspace-video:
@@ -303,6 +309,7 @@ jobs:
             {"name":"sandbox-gateway","package":"sandbox","path":"./packages/sandbox/gateway/Dockerfile"},
             {"name":"sandbox-blender","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"sandbox-blender"},
             {"name":"sandbox-ardia","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"sandbox-ardia"},
+            {"name":"sandbox-ml-gpu","package":"sandbox","path":"./packages/sandbox/ml-gpu/Dockerfile"},
             {"name":"workspace-coding","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-coding"},
             {"name":"workspace-blender","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-blender"},
             {"name":"workspace-video","package":"sandbox","path":"./packages/sandbox/Dockerfile","target":"workspace-video"},

@@ -63,7 +63,7 @@ type createRequest struct {
 	Storage      string            `json:"storage"`
 	Hardware     string            `json:"hardware"`
 	Image        string            `json:"image"`
-	Tools        []string          `json:"tools"`
+	Tools        *[]string         `json:"tools"`
 	DeviceByTool map[string]string `json:"deviceByTool"`
 }
 
@@ -112,7 +112,7 @@ func (srv *server) hardware() []string {
 func (srv *server) availableTools() []string {
 	tools := slices.Clone(srv.tools)
 	if srv.gpu {
-		tools = append(tools, gpuTool)
+		tools = append(tools, gpuTools...)
 	}
 	return tools
 }
@@ -361,7 +361,7 @@ func (srv *server) handleList(r *http.Request, owner string) (int, any, error) {
 }
 
 func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error) {
-	request := createRequest{DeviceByTool: map[string]string{}}
+	request := createRequest{Tools: new([]string), DeviceByTool: map[string]string{}}
 	if err := readJSON(r, &request); err != nil {
 		return 0, nil, err
 	}
@@ -375,11 +375,18 @@ func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error)
 	if err != nil {
 		return 0, nil, err
 	}
-	tools, err := srv.parseTools(request.Tools, request.DeviceByTool)
+	if request.Tools == nil {
+		return 0, nil, httpError{http.StatusBadRequest, "tools must be a list; omit it for the default tools or send [] for none"}
+	}
+	names := *request.Tools
+	if names == nil && request.Image == "" {
+		names = srv.availableTools()
+	}
+	tools, err := srv.parseTools(names, request.DeviceByTool)
 	if err != nil {
 		return 0, nil, err
 	}
-	devices, err := srv.encodeDevices(r.Context(), owner, request.Tools, request.DeviceByTool)
+	devices, err := srv.encodeDevices(r.Context(), owner, names, request.DeviceByTool)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -435,8 +442,10 @@ func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error)
 			OwnerReferences: []ownerReference{{APIVersion: sandboxAPI, Kind: "Sandbox", Name: id, UID: created.Metadata.UID}},
 		},
 		"stringData": map[string]string{
-			"host_key":    privateHostKey,
-			"sshd_config": workspaceSSHDConfig,
+			"host_key":      privateHostKey,
+			"sshd_config":   workspaceSSHDConfig,
+			"codex.toml":    "[mcp_servers.compute]\ncommand = \"/usr/local/bin/compute-mcp\"\n",
+			"opencode.json": `{"mcp":{"servers":{"compute":{"type":"local","command":["/usr/local/bin/compute-mcp"]}}}}`,
 		},
 	}
 	if err := srv.kube.do(r.Context(), http.MethodPost, secretsPath, secret, nil); err != nil {

@@ -13,6 +13,7 @@ resources:
   - ardia
   - blender
   - blender-gpu
+  - ml-gpu
   - video-frame
   - workspace-coding
   - workspace-blender

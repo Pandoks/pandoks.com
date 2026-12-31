@@ -36,7 +36,6 @@ const (
 	ardiaContainer = "ardia"
 	webProfile     = "web"
 	gpuResource    = "nvidia.com/gpu"
-	gpuTool        = "blender-gpu"
 	archLabel      = "kubernetes.io/arch"
 	configVolume   = "workspace-config"
 	configDir      = "/etc/workspace"
@@ -47,6 +46,8 @@ const (
 var (
 	//go:embed workspace_start.sh
 	workspaceStart string
+
+	gpuTools = []string{"blender-gpu", "ml-gpu"}
 
 	cpuUnits  = map[string]int{"m": 1, "": 1000}
 	byteUnits = map[string]int{"Mi": 1, "Gi": 1024}

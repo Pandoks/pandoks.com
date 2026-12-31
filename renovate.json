@@ -247,6 +247,15 @@
       ]
     },
     {
+      "description": "CI has no GPU to run this image on.",
+      "matchPackageNames": ["pytorch/pytorch"],
+      "groupName": "pytorch",
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "Run `ml-gpu` on a GPU node, and check that its driver supports the image's CUDA version."
+      ]
+    },
+    {
       "description": "Renovate can't bump Ardia's pinned SHA-256 checksums.",
       "matchPackageNames": ["ardia-browser/ardia"],
       "groupName": "ardia",

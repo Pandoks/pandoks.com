@@ -121,6 +121,7 @@ spec:
             - --tool=ardia
             - --tool=blender
             - --tool=blender-gpu
+            - --tool=ml-gpu
             - --tool=video-frame
           ports:
             - name: egress

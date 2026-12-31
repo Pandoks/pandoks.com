@@ -669,6 +669,7 @@ textarea {
 }
 
 .choice-name {
+  grid-column: 2;
   font-weight: 600;
 }
 
@@ -681,6 +682,10 @@ textarea {
   display: grid;
   align-content: start;
   gap: 0.75rem;
+}
+
+#launch-tools + .hint {
+  margin-top: 0.75rem;
 }
 
 .resources {

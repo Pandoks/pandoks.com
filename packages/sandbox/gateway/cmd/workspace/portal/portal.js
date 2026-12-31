@@ -54,6 +54,11 @@ const TOOLS = {
     deviceText: "Renders a packed .blend file on your device's NVIDIA GPU.",
     command: 'sandbox-run blender-gpu scene.blend render.png'
   },
+  'ml-gpu': {
+    label: 'ML GPU',
+    text: 'Runs a Python script on a shared NVIDIA GPU. Save the result to RUN_OUTPUT.',
+    command: 'sandbox-run ml-gpu train.py model.pt'
+  },
   'video-frame': {
     label: 'Video frame',
     text: 'Saves the first frame of a video as a PNG.',
@@ -146,6 +151,9 @@ const launch = {
   fields: find(document, '#launch-fields', HTMLElement),
   profiles: find(document, '#profile-choices', HTMLElement),
   tools: find(document, '#launch-tools', HTMLElement),
+  automaticTools: find(document, '#launch-tools-automatic', HTMLInputElement),
+  defaultTools: find(document, '#launch-tools-default', HTMLElement),
+  customTools: find(document, '#launch-tools-custom', HTMLFieldSetElement),
   name: find(document, '#launch-name', HTMLInputElement),
   keys: find(document, '#launch-keys', HTMLTextAreaElement),
   cpu: find(document, '#launch-cpu', HTMLInputElement),
@@ -777,6 +785,24 @@ function readToolSettings(container) {
   return { tools, deviceByTool };
 }
 
+function renderToolMode() {
+  const labels = options?.tools.map((tool) => getTool(tool).label).join(', ');
+  launch.customTools.hidden = launch.customTools.disabled = launch.automaticTools.checked;
+  if (launch.image.value.trim()) {
+    launch.defaultTools.textContent = 'No tools, because you entered a custom image.';
+  } else {
+    launch.defaultTools.textContent = labels
+      ? `Every tool on the shared cluster: ${labels}.`
+      : 'No tools are on the shared cluster now.';
+  }
+}
+
+function resetLaunchTools() {
+  launch.automaticTools.checked = true;
+  renderToolChoices(launch.tools, options?.tools ?? [], {});
+  renderToolMode();
+}
+
 /** @param {Options} loaded */
 function renderOptions(loaded) {
   page.user.textContent = `Signed in as ${loaded.user}`;
@@ -801,7 +827,7 @@ function renderOptions(loaded) {
     })
   );
   applyProfile(loaded.profiles[0].name);
-  renderToolChoices(launch.tools, [], {});
+  resetLaunchTools();
 
   launch.optionsStatus.hidden = true;
   launch.fields.hidden = false;
@@ -851,7 +877,7 @@ async function launchWorkspace() {
       name: launch.name.value,
       profile: find(launch.profiles, ':checked', HTMLInputElement).value,
       publicKeys: readPublicKeys(launch.keys),
-      ...readToolSettings(launch.tools),
+      ...(launch.automaticTools.checked ? {} : readToolSettings(launch.tools)),
       cpu: cpu && `${Math.round(cpu * 1000)}m`,
       memory: memory && `${Math.round(memory * 1024)}Mi`,
       storage: storage && `${storage}Gi`,
@@ -862,7 +888,7 @@ async function launchWorkspace() {
 
   launch.name.value = '';
   launch.image.value = '';
-  renderToolChoices(launch.tools, [], {});
+  resetLaunchTools();
   workspaces = [...(workspaces ?? []), created];
   if (location.hash === submittedHash) location.hash = created.id;
 }
@@ -1015,6 +1041,10 @@ launch.profiles.addEventListener('change', () => {
   applyProfile(find(launch.profiles, ':checked', HTMLInputElement).value);
 });
 launch.hardware.addEventListener('change', renderHardwareHint);
+for (const input of document.querySelectorAll('[name="tool-mode"]')) {
+  input.addEventListener('change', renderToolMode);
+}
+launch.image.addEventListener('input', renderToolMode);
 launch.root.addEventListener('submit', (event) => {
   event.preventDefault();
   readPublicKeys(launch.keys);

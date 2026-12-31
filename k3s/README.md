@@ -83,9 +83,9 @@ kubectl --context <tailscale-context> get pods
 
 For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Under
 `ghcr.io/pandoks/`, make `sandbox`, `sandbox-gateway`, `sandbox-blender`, `sandbox-ardia`,
-`workspace-coding`, `workspace-blender`, `workspace-video`, `workspace-web`, `workspace-access`, and
-`workspace-ardia` public in GitHub Packages settings right after each package’s first publish on
-`main`. Maintenance checks and dev deployments pull images anonymously.
+`sandbox-ml-gpu`, `workspace-coding`, `workspace-blender`, `workspace-video`, `workspace-web`,
+`workspace-access`, and `workspace-ardia` public in GitHub Packages settings right after each
+package’s first publish on `main`. Maintenance checks and dev deployments pull images anonymously.
 
 `sandbox-gateway` runs as a single `Recreate` replica with a `4Gi` `ReadWriteOnce` `local-path` PVC
 (`sandbox-gateway-data`) for tool runs and paired device records. Losing that disk loses both.
@@ -100,13 +100,14 @@ architecture, install `ardia.json` under the kubelet's `seccomp/` directory, the
 clusters. If yours lacks Ardia support, prepare the node as above or save your data outside the
 cluster before recreating it.
 
-`sandbox-blender-gpu` requests `nvidia.com/gpu=1` under the `gvisor` `RuntimeClass` (`role=sandbox`)
-on `kubernetes.io/arch=amd64` nodes, tolerating `nvidia.com/gpu:NoSchedule`, with no CPU fallback
-and no provisioned GPU node pool or autoscaler. Without matching hardware, runs stay `Pending`
-(`Unschedulable`) until deleted or expired. Scheduling GPU renders requires an `amd64` node labeled
-`role=sandbox` with a CUDA-capable NVIDIA GPU, a host NVIDIA driver supported by `runsc` `nvproxy`,
-containerd configured with `runsc` `--nvproxy` and NVIDIA Container Toolkit (CDI or runtime hooks),
-and the NVIDIA Kubernetes device plugin advertising `nvidia.com/gpu` (see the
+`sandbox-blender-gpu` and `sandbox-ml-gpu` each request `nvidia.com/gpu=1` under the `gvisor`
+`RuntimeClass` and tolerate `nvidia.com/gpu:NoSchedule`. Neither provisions cloud VMs or falls back
+to CPU. Without matching hardware, runs stay `Pending` (`Unschedulable`) until deleted or expired.
+
+GPU workers require a `kubernetes.io/arch=amd64` node labeled `role=sandbox` with a CUDA-capable
+NVIDIA GPU, a host NVIDIA driver supported by `runsc` `nvproxy`, containerd configured with `runsc`
+`--nvproxy` and NVIDIA Container Toolkit (CDI or runtime hooks), and the NVIDIA Kubernetes device
+plugin advertising `nvidia.com/gpu` (see the
 [gVisor GPU guide](https://gvisor.dev/docs/user_guide/gpu/) and
 [Kubernetes GPU scheduling](https://kubernetes.io/docs/tasks/manage-gpus/scheduling-gpus/)).
 
@@ -146,12 +147,15 @@ use storage that enforces per-volume limits. A workspace can fill the node's `lo
 
 The `workspace-access` Deployment offers
 [workspace tools](../packages/sandbox/README.md#workspace-tools) with one `--tool` flag each for
-`ardia`, `blender`, and `video-frame`. Keep these names enabled on `sandbox-gateway` too. Owners
-select tools at launch or change them with **Edit tools** or `PUT /api/workspaces/{id}/tools`.
-Cluster workers share the namespace quota with workspaces and warm pods. Their claims belong to the
-workspace Sandbox, so replacing its pod leaves jobs running. Suspending through the API cancels
-unfinished work. [Saved results](../packages/sandbox/README.md#workspace-tools) survive worker
-cleanup and count toward the owner's storage quota until deleted.
+`ardia`, `blender`, and `video-frame`. Enable these on `sandbox-gateway` too. **Automatic** grants
+all offered cluster tools to new built-in workspaces. Custom images and personal devices require
+explicit grants. Existing workspaces keep their grants.
+
+The `sandbox-tool` PriorityClass gives workers a [separate quota](overlays/sandbox/quota.yaml) for
+pods, CPU and memory. All pods in `sandbox` share the ephemeral storage quota. Worker claims belong
+to the workspace Sandbox, so replacing its pod leaves jobs running. Suspending through the API
+cancels unfinished work. [Saved results](../packages/sandbox/README.md#workspace-tools) survive
+worker cleanup and count toward the owner's storage quota until deleted.
 
 [Personal devices](../packages/sandbox/README.md#personal-devices) poll the portal over HTTPS from
 an untagged device under the owner's invited login. Only `workspace-access` may reach the gateway's
@@ -159,9 +163,10 @@ device API on `:8083`. A gateway restart restores successful results from disk. 
 device jobs and device failure reports. Device GPU access is independent of the cluster flag below.
 
 After preparing the NVIDIA nodes described above, add `--gpu` to the `workspace-access` Deployment
-in the target overlay to offer both `hardware: gpu` and the separate `blender-gpu` worker. A
-standard workspace can use that worker. A `web` workspace with `hardware: gpu` needs both
-`ardia.json` and the `sandbox.pandoks.com/ardia=true` label on the same `amd64` GPU node.
+in the target overlay to offer `hardware: gpu` and the `blender-gpu` and
+[`ml-gpu`](../packages/sandbox/README.md#pytorch-gpu) workers. Standard workspaces can use both
+workers. A `web` workspace with `hardware: gpu` needs both `ardia.json` and the
+`sandbox.pandoks.com/ardia=true` label on the same `amd64` GPU node.
 
 ### ArgoCD (prod)
 
