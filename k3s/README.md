@@ -139,6 +139,11 @@ login per line in `overlays/workspace-access/dev/users.txt` (at least one). User
 clears identity headers for tagged devices. Only the Tailscale Ingress proxy may supply
 `Tailscale-User-Login`. Keep Funnel off. Local uses port forwarding instead.
 
+New managed workspaces check SSH readiness every second. K3s loads the
+[CoreDNS server block](overlays/sandbox/dns.yaml) in local and dev. It disables DNS caching for
+`sandbox.svc.cluster.local` so the SSH relay can find a replacement pod as soon as its headless
+Service publishes the new address. Other namespaces keep their usual DNS cache.
+
 Deploying a changed list restarts the API and relay, **disconnecting everyone**. New SSH logins fail
 while the lists differ. Removed users' workloads keep running. An admin must check the
 `sandbox.pandoks.com/workspace-owner` annotation on each managed `Sandbox` in `sandbox` and suspend

@@ -360,7 +360,7 @@ func (srv *server) buildSandbox(id string, request *createRequest, base *bluepri
 		envVar{"NO_PROXY", "localhost,127.0.0.1,::1"},
 	)
 	box.Ports = []any{map[string]any{"name": "ssh", "containerPort": sshPort}}
-	box.ReadinessProbe = map[string]any{"tcpSocket": map[string]any{"port": sshPort}, "periodSeconds": 5}
+	box.ReadinessProbe = map[string]any{"tcpSocket": map[string]any{"port": sshPort}, "periodSeconds": 1}
 	box.TerminationMessagePolicy = "FallbackToLogsOnError"
 	box.VolumeMounts = append(box.VolumeMounts, volumeMount{Name: configVolume, MountPath: configDir, ReadOnly: true})
 	pod.Volumes = append(pod.Volumes, volume{
