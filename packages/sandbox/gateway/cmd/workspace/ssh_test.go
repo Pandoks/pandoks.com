@@ -118,7 +118,7 @@ func startSSHD(t *testing.T, port string, cmd *exec.Cmd) (stop func()) {
 	stop = func() {
 		connections, _ := exec.Command("pgrep", "-P", strconv.Itoa(cmd.Process.Pid)).Output()
 		for _, group := range strings.Fields(string(connections)) {
-			_ = exec.Command("kill", "-KILL", "-"+group).Run()
+			_ = exec.Command("kill", "-KILL", "--", "-"+group).Run()
 		}
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
