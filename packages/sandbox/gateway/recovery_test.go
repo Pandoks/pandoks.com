@@ -745,3 +745,410 @@ func TestFullStorageRefusesRunsAndKeepsResults(t *testing.T) {
 		t.Fatalf("full storage lost a result: code=%d", code)
 	}
 }
+
+func TestCanceledRunsReserveNoStorage(t *testing.T) {
+	h := newRunTestHarness(t, "blender")
+	h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
+	h.addOwnedWorkspace("ws-b", bobLogin, "blender")
+	var canceled []string
+	for i := range maxStoredBytes / (2 * maxFileBytes) {
+		h.annotate("ws-a", annotationSuspensionID, fmt.Sprintf("suspension-%d", i))
+		canceled = append(canceled, h.mustSubmit(t, "ws-a", "blender", "x"))
+	}
+	h.annotate("ws-a", annotationSuspensionID, "last")
+	h.gw.gcOnce(context.Background())
+	for _, run := range canceled {
+		if h.hasClaim(run) {
+			t.Fatalf("stale run %s kept its worker", run)
+		}
+	}
+	h.mustSubmit(t, "ws-a", "blender", "x")
+	h.mustSubmit(t, "ws-b", "blender", "x")
+}
+
+func TestLostClaimReplyKeepsATemporarySandboxRun(t *testing.T) {
+	h := newRunTestHarness(t, "blender")
+	h.addParent("agent", "sandbox", "blender", time.Hour)
+	h.claimFault = "reply lost"
+	submit := func() (int, string) {
+		code, body := doReq(t, http.MethodPost, h.agentSrv.URL+"/v1/runs/blender", "tok-agent", strings.NewReader("scene"), nil)
+		return code, string(body)
+	}
+	code, reply := submit()
+	h.mu.Lock()
+	h.claimFault = ""
+	run := ""
+	for name := range h.created {
+		run = name
+	}
+	lateClaim := h.claims[run]
+	h.mu.Unlock()
+	if code != http.StatusBadGateway || !strings.Contains(reply, "sandbox-run status "+run) {
+		t.Fatalf("submit with a lost reply code=%d body=%s want %s named", code, reply, run)
+	}
+
+	h.expireClaim(run)
+	h.gw.gcOnce(context.Background())
+	h.mu.Lock()
+	h.claims[run] = lateClaim
+	h.mu.Unlock()
+	if code, conflict := submit(); code != http.StatusConflict || !strings.Contains(conflict, "sandbox-run delete "+run) {
+		t.Errorf("submit beside the recovered run code=%d body=%s", code, conflict)
+	}
+	if code, body := doReq(t, http.MethodGet, h.workSrv.URL+"/input", "tok-"+run, nil, nil); code != http.StatusOK || string(body) != "scene" {
+		t.Errorf("input code=%d body=%q", code, body)
+	}
+
+	h.expireClaim(run)
+	h.settle(t)
+	h.gw.gcOnce(context.Background())
+	h.wantNoFiles(t, run)
+}
+
+func TestStoredOutputOutranksAFailedTemporaryWorker(t *testing.T) {
+	h := newRunTestHarness(t, "blender")
+	h.addParent("agent", "sandbox", "blender", time.Hour)
+	_, run := submitRun(t, h.agentSrv.URL+"/v1/runs/blender", "tok-agent", strings.NewReader("scene"))
+	get := func(path string) (int, string) {
+		code, body := doReq(t, http.MethodGet, h.agentSrv.URL+"/v1/runs/"+run+path, "tok-agent", nil, nil)
+		return code, strings.TrimSpace(string(body))
+	}
+
+	if code := h.putOutput(t, run, "png"); code != http.StatusNoContent {
+		t.Fatalf("output code=%d want 204", code)
+	}
+	h.mu.Lock()
+	h.podsJSON[run] = `{"status":{"phase":"Failed","containerStatuses":[{"state":{"terminated":{"exitCode":52,"reason":"Error"}}}]}}`
+	h.mu.Unlock()
+	if code, body := get(""); code != http.StatusOK || body != clusterSucceeded {
+		t.Errorf("status code=%d body=%s want %s", code, body, clusterSucceeded)
+	}
+	if code, body := get("/output"); code != http.StatusOK || body != "png" {
+		t.Errorf("output code=%d body=%q", code, body)
+	}
+}
+
+func TestDeleteCannotOvertakeASubmission(t *testing.T) {
+	h := newRunTestHarness(t, "blender")
+	h.addWorkspace("ws-a", "blender")
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	type result struct {
+		code int
+		run  string
+	}
+	submitted := make(chan result, 1)
+	go func() {
+		code, run := submitRun(t, h.workspaceSrv.URL+"/v1/runs/blender", "runs-ws-a", reader)
+		submitted <- result{code, run}
+	}()
+	_, _ = writer.Write([]byte("scene"))
+	h.waitTransfers(t, 1)
+	dirs, _ := filepath.Glob(filepath.Join(h.dataDir, "run-*"))
+	if len(dirs) != 1 {
+		t.Fatalf("run directories=%v want 1", dirs)
+	}
+	run := filepath.Base(dirs[0])
+	if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+run); code != http.StatusConflict {
+		t.Errorf("delete during the submission code=%d want 409", code)
+	}
+	_ = writer.Close()
+	if got := <-submitted; got != (result{http.StatusAccepted, run}) {
+		t.Fatalf("submission=%v want 202 for %s", got, run)
+	}
+	h.wantRuns(t, "ws-a", runView{run, "blender", "Pending"})
+	if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+run); code != http.StatusNoContent {
+		t.Errorf("delete after the submission code=%d want 204", code)
+	}
+}
+
+func TestSuspensionHidesAnUnsettledRun(t *testing.T) {
+	h := newRunTestHarness(t, "blender")
+	h.addWorkspace("ws-a", "blender")
+	h.claimFault = "request lost"
+	if code, _ := h.submit(t, "ws-a", "blender", "x"); code != http.StatusBadGateway {
+		t.Fatalf("submit code=%d want 502", code)
+	}
+	h.mu.Lock()
+	h.claimFault = ""
+	h.mu.Unlock()
+	h.annotate("ws-a", annotationSuspensionID, "later")
+	h.wantRuns(t, "ws-a")
+	next := h.mustSubmit(t, "ws-a", "blender", "x")
+	h.wantRuns(t, "ws-a", runView{next, "blender", "Pending"})
+}
+
+func TestConflictExplainsWhatHoldsTheTool(t *testing.T) {
+	h := newRunTestHarness(t, "blender")
+	dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
+	h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
+	wantConflict := func(want string) {
+		t.Helper()
+		code, body := doReq(t, http.MethodPost, h.workspaceSrv.URL+"/v1/runs/blender", "runs-ws-a", strings.NewReader("x"), nil)
+		if code != http.StatusConflict || !strings.Contains(string(body), want) {
+			t.Errorf("submit code=%d body=%s want 409 with %q", code, body, want)
+		}
+	}
+	remove := func(run string) {
+		t.Helper()
+		if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+run); code != http.StatusNoContent {
+			t.Fatalf("delete code=%d want 204", code)
+		}
+	}
+
+	clusterRun := h.mustSubmit(t, "ws-a", "blender", "x")
+	h.assign("ws-a", "blender", dev.id)
+	h.wantRuns(t, "ws-a")
+	wantConflict(clusterRun + " started under the tool's previous assignment")
+	remove(clusterRun)
+
+	deviceRun := h.mustSubmit(t, "ws-a", "blender", "x")
+	h.annotate("ws-a", annotationDeviceByTool, "{}")
+	wantConflict(deviceRun + " started under the tool's previous assignment")
+	remove(deviceRun)
+
+	stopping := h.mustSubmit(t, "ws-a", "blender", "x")
+	h.mu.Lock()
+	claim := h.claims[stopping]
+	claim.Metadata.DeletionTimestamp = "2026-01-01T00:00:00Z"
+	h.mu.Unlock()
+	remove(stopping)
+	h.mu.Lock()
+	h.claims[stopping] = claim
+	h.mu.Unlock()
+	wantConflict(stopping + " is still stopping")
+}
+
+func TestUnsettledTemporaryRunBlocksARetryAndExpires(t *testing.T) {
+	h := newRunTestHarness(t, "ardia", "blender")
+	h.addParent("agent", "sandbox", "ardia,blender", time.Hour)
+	h.addParent("other", "sandbox", "blender", time.Hour)
+	h.claimFault = "reply lost"
+	if code, _ := submitRun(t, h.agentSrv.URL+"/v1/runs/blender", "tok-agent", strings.NewReader("scene")); code != http.StatusBadGateway {
+		t.Fatalf("submit with a lost reply code=%d want 502", code)
+	}
+	dirs, _ := filepath.Glob(filepath.Join(h.dataDir, "run-*"))
+	if len(dirs) != 1 {
+		t.Fatalf("run directories=%v want 1", dirs)
+	}
+	run := filepath.Base(dirs[0])
+	h.mu.Lock()
+	h.claimFault = ""
+	lateClaim := h.claims[run]
+	h.mu.Unlock()
+	h.expireClaim(run)
+	wantStatus := func(token string, wantCode int, wantBody string) {
+		t.Helper()
+		code, body := doReq(t, http.MethodGet, h.agentSrv.URL+"/v1/runs/"+run, token, nil, nil)
+		if code != wantCode || !strings.Contains(string(body), wantBody) {
+			t.Errorf("status for %s code=%d body=%s want %d %s", token, code, body, wantCode, wantBody)
+		}
+	}
+
+	for range 2 {
+		h.gw.gcOnce(context.Background())
+		wantStatus("tok-agent", http.StatusOK, `"phase":"Pending"`)
+		wantStatus("tok-other", http.StatusForbidden, "not owned by this sandbox claim")
+		for _, tool := range []string{"ardia", "blender"} {
+			code, body := doReq(t, http.MethodPost, h.agentSrv.URL+"/v1/runs/"+tool, "tok-agent", strings.NewReader("again"), nil)
+			if code != http.StatusConflict || !strings.Contains(string(body), run) {
+				t.Fatalf("%s retry code=%d body=%s want 409 naming %s", tool, code, body, run)
+			}
+		}
+		h.start(t, "ardia", "blender")
+	}
+
+	h.mu.Lock()
+	h.claims[run] = lateClaim
+	parent := h.claims["agent"]
+	delete(h.claims, "agent")
+	h.mu.Unlock()
+	wantStatus("tok-agent", http.StatusForbidden, "")
+	if code, _ := doReq(t, http.MethodGet, h.workSrv.URL+"/input", "tok-"+run, nil, nil); code != http.StatusForbidden {
+		t.Errorf("worker input without its parent code=%d want 403", code)
+	}
+	h.mu.Lock()
+	h.claims["agent"] = parent
+	h.mu.Unlock()
+
+	h.finishClusterRun(t, run, "png")
+	wantStatus("tok-agent", http.StatusNotFound, "")
+	h.gw.gcOnce(context.Background())
+	h.wantNoFiles(t, run)
+	if code, _ := submitRun(t, h.agentSrv.URL+"/v1/runs/blender", "tok-agent", strings.NewReader("next")); code != http.StatusAccepted {
+		t.Errorf("submit after the run expired code=%d want 202", code)
+	}
+}
+
+func TestRunLimitCountsEmptyResultsButNotCanceledRuns(t *testing.T) {
+	for name, want := range map[string]int{"canceled": http.StatusAccepted, "empty result": http.StatusInsufficientStorage} {
+		t.Run(name, func(t *testing.T) {
+			h := newRunTestHarness(t, "blender")
+			h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
+			run := h.mustSubmit(t, "ws-a", "blender", "x")
+			if name == "canceled" {
+				h.annotate("ws-a", annotationSuspensionID, "later")
+				h.gw.gcOnce(context.Background())
+			} else {
+				h.finishClusterRun(t, run, "")
+			}
+			for i := range maxStoredRunsPerOwner - 1 {
+				if err := os.CopyFS(filepath.Join(h.dataDir, fmt.Sprintf("run-copy%d", i)), os.DirFS(filepath.Join(h.dataDir, run))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if code, _ := h.submit(t, "ws-a", "blender", "x"); code != want {
+				t.Errorf("submit code=%d want %d", code, want)
+			}
+		})
+	}
+}
+
+func TestEndedRunReservesAnOutputStillUploading(t *testing.T) {
+	for name, want := range map[string]int{"suspended": http.StatusForbidden, "revoked, then granted again": http.StatusNotFound, "deleted": http.StatusNotFound} {
+		t.Run(name, func(t *testing.T) {
+			h := newRunTestHarness(t, "blender")
+			h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
+			h.addOwnedWorkspace("ws-sibling", aliceLogin, "blender")
+			finished := h.mustSubmit(t, "ws-a", "blender", "x")
+			h.finishClusterRun(t, finished, "png")
+			ended := h.mustSubmit(t, "ws-a", "blender", "x")
+			h.start(t, "blender")
+			reader, writer := io.Pipe()
+			defer func() { _ = writer.Close() }()
+			uploaded := make(chan int, 1)
+			go func() {
+				code, _ := doReq(t, http.MethodPut, h.workSrv.URL+"/output", "tok-"+ended, reader, nil)
+				uploaded <- code
+			}()
+			_, _ = writer.Write([]byte("pn"))
+			h.waitTransfers(t, 1)
+			switch name {
+			case "suspended":
+				h.annotate("ws-a", annotationSuspensionID, "during-upload")
+			case "deleted":
+				if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+ended); code != http.StatusNoContent {
+					t.Fatalf("delete code=%d want 204", code)
+				}
+			default:
+				h.setTools("ws-a", "")
+			}
+			h.gw.gcOnce(context.Background())
+			h.setTools("ws-a", "blender")
+			h.gw.gcOnce(context.Background())
+
+			// The sparse result leaves room for a new run, but not beside a full upload.
+			if err := os.Truncate(filepath.Join(h.dataDir, finished, "output"), maxStoredBytesPerOwner-3*maxFileBytes+1); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if code, _ := h.submit(t, "ws-sibling", "blender", "x"); code != http.StatusInsufficientStorage {
+					t.Errorf("submit beside the ended run's upload code=%d want 507", code)
+				}
+			}
+			_ = writer.Close()
+			if code := <-uploaded; code != want {
+				t.Errorf("ended run's upload code=%d want %d", code, want)
+			}
+			h.mustSubmit(t, "ws-sibling", "blender", "x")
+			h.gw.gcOnce(context.Background())
+			h.wantNoFiles(t, ended)
+		})
+	}
+}
+
+func TestDeleteWaitsForAnUnconfirmedClaim(t *testing.T) {
+	for _, managed := range []bool{true, false} {
+		for _, appears := range []bool{true, false} {
+			t.Run(fmt.Sprintf("managed=%t,appears=%t", managed, appears), func(t *testing.T) {
+				h := newRunTestHarness(t, "blender")
+				h.addWorkspace("ws-a", "blender")
+				h.addParent("agent", "sandbox", "blender", time.Hour)
+				request := func(method, path string) int {
+					url, token := h.agentSrv.URL, "tok-agent"
+					if managed {
+						url, token = h.workspaceSrv.URL, "runs-ws-a"
+					}
+					code, _ := doReq(t, method, url+"/v1/runs/"+path, token, strings.NewReader("scene"), nil)
+					return code
+				}
+				h.claimFault = "reply lost"
+				if code := request(http.MethodPost, "blender"); code != http.StatusBadGateway {
+					t.Fatalf("submit with a lost reply code=%d want 502", code)
+				}
+				h.mu.Lock()
+				h.claimFault = ""
+				var run string
+				for name := range h.created {
+					run = name
+				}
+				lateClaim := h.claims[run]
+				h.mu.Unlock()
+				h.expireClaim(run)
+				h.start(t, "blender")
+
+				if code := request(http.MethodDelete, run); code != http.StatusConflict {
+					t.Errorf("delete before the claim appears code=%d want 409", code)
+				}
+				if appears {
+					h.mu.Lock()
+					h.claims[run] = lateClaim
+					h.mu.Unlock()
+				} else {
+					h.settle(t)
+				}
+				if code := request(http.MethodDelete, run); code != http.StatusNoContent {
+					t.Errorf("later delete code=%d want 204", code)
+				}
+				h.wantNoFiles(t, run)
+				if h.hasClaim(run) {
+					t.Error("the deleted run kept its worker")
+				}
+				if code := request(http.MethodPost, "blender"); code != http.StatusAccepted {
+					t.Errorf("submit after the delete code=%d want 202", code)
+				}
+			})
+		}
+	}
+}
+
+func TestSettlingStartsWhenTheClaimIsRequested(t *testing.T) {
+	h := newRunTestHarness(t, "blender")
+	h.addWorkspace("ws-a", "blender")
+	h.claimFault = "request lost"
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	submitted := make(chan int, 1)
+	go func() {
+		code, _ := submitRun(t, h.workspaceSrv.URL+"/v1/runs/blender", "runs-ws-a", reader)
+		submitted <- code
+	}()
+	_, _ = writer.Write([]byte("scene"))
+
+	var upload string
+	for deadline := time.Now().Add(5 * time.Second); upload == ""; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the uploaded bytes")
+		}
+		uploads, _ := filepath.Glob(filepath.Join(h.dataDir, "run-*", ".tmp-*"))
+		if len(uploads) == 1 {
+			if info, err := os.Stat(uploads[0]); err == nil && info.Size() == int64(len("scene")) {
+				upload = uploads[0]
+			}
+		}
+	}
+	if err := os.Chtimes(upload, time.Time{}, time.Now().Add(-2*claimSettleTime)); err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	if code := <-submitted; code != http.StatusBadGateway {
+		t.Fatalf("submit code=%d want 502", code)
+	}
+
+	run := filepath.Base(filepath.Dir(upload))
+	h.gw.gcOnce(context.Background())
+	h.wantRuns(t, "ws-a", runView{run, "blender", "Pending"})
+	if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+run); code != http.StatusConflict {
+		t.Errorf("delete of an unsettled run code=%d want 409", code)
+	}
+}

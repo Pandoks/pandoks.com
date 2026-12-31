@@ -78,9 +78,8 @@ func newLLMProxy(upstreamRaw, dialAddr, apiKey string) (*llmProxy, error) {
 		Rewrite: func(preq *httputil.ProxyRequest) {
 			routeKind := allowedLLMRoutes[preq.In.URL.Path]
 
-			preq.SetURL(upstream)
-			preq.Out.URL.Path = preq.In.URL.Path
 			preq.Out.URL.RawPath = ""
+			preq.SetURL(upstream)
 			preq.Out.URL.RawQuery = ""
 
 			headers := make(http.Header)

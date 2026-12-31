@@ -17,10 +17,11 @@ const IDLE_REFRESH_MS = 30_000;
 const COPIED_MS = 2000;
 const WORKSPACES_PATH = '/api/workspaces';
 const DEVICES_PATH = '/api/devices';
+const OWNER_HEADER = 'Workspace-Owner';
 const LOCAL_ORIGIN = 'http://localhost:18080';
 
 /** @type {Record<string, number>} */
-const UNITS = { m: 0.001, '': 1, Mi: 1 / 1024, Gi: 1 };
+const UNITS_PER_WHOLE = { m: 1000, '': 1, Mi: 1024, Gi: 1 };
 
 const PUBLIC_KEY_PATTERN = /^(ssh-|ecdsa-|sk-)\S+\s+AAAA\S+/;
 
@@ -115,6 +116,8 @@ const page = {
   deviceItem: find(document, '#device-item', HTMLTemplateElement)
 };
 
+const missing = find(document, '#missing', HTMLElement);
+
 const detail = {
   root: find(document, '#detail', HTMLElement),
   name: find(document, '#detail-name', HTMLElement),
@@ -175,6 +178,7 @@ const devicesPage = {
   link: find(document, '#devices-link', HTMLAnchorElement),
   heading: find(document, '#devices-heading', HTMLElement),
   status: find(document, '#devices-status', HTMLElement),
+  error: find(document, '#devices-error', HTMLElement),
   list: find(document, '#device-list', HTMLElement)
 };
 
@@ -219,6 +223,8 @@ const deviceSubmit = find(deviceDialog, 'button:not([type])', HTMLButtonElement)
 let options;
 /** @type {Workspace[] | undefined} */
 let workspaces;
+/** @type {string | undefined} */
+let selectedId;
 /** @type {Workspace | undefined} */
 let selected;
 /** @type {Workspace | undefined} */
@@ -232,15 +238,32 @@ let workspaceTimer;
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let deviceTimer;
 let revision = 0;
+/** @type {string | undefined} */
+let owner;
+let hasEnded = false;
 
 /** @type {Set<string>} */
 const pendingPaths = new Set();
-/** @type {Map<string, HTMLElement>} */
-const listItems = new Map();
+/** @type {Map<string, string>} */
+const problemById = new Map();
 
 /** @param {unknown} error */
 function getErrorMessage(error) {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Removes everything the last user left on the page.
+ * @param {string} message
+ */
+function endSession(message) {
+  hasEnded = true;
+  workspaces = undefined;
+  history.replaceState(null, '', '#');
+  document.title = 'Workspaces';
+  page.refreshError.textContent = message;
+  page.refreshError.hidden = false;
+  document.body.replaceChildren(page.refreshError);
 }
 
 /**
@@ -249,12 +272,31 @@ function getErrorMessage(error) {
  * @param {object} [body]
  * @returns {Promise<unknown>}
  */
-async function request(method, path, body) {
+async function send(method, path, body) {
   const response = await fetch(path, {
     method,
-    headers: body && { 'Content-Type': 'application/json' },
+    headers: {
+      ...(body && { 'Content-Type': 'application/json' }),
+      ...(owner && { [OWNER_HEADER]: owner })
+    },
     body: body && JSON.stringify(body)
   });
+  if (hasEnded) return undefined;
+
+  if (response.status === 401 || response.status === 403) {
+    endSession(
+      'This account was refused. Sign in to Tailscale with an invited account and reload.'
+    );
+    return undefined;
+  }
+  const user = response.headers.get(OWNER_HEADER);
+  if (user && owner && user !== owner) {
+    endSession('Another account signed in. Reloading.');
+    location.reload();
+    return undefined;
+  }
+  owner ??= user ?? undefined;
+
   if (response.status === 204) return undefined;
   if (response.headers.get('Content-Type') !== 'application/json') {
     throw new Error(`unexpected response with status ${response.status}`);
@@ -265,10 +307,29 @@ async function request(method, path, body) {
   return result;
 }
 
+/**
+ * @param {string} method
+ * @param {string} path
+ * @param {object} [body]
+ */
+async function request(method, path, body) {
+  try {
+    return hasEnded ? undefined : await send(method, path, body);
+  } finally {
+    // NOTE: a caller that never resumes can't render, poll or submit for the last user.
+    if (hasEnded) await new Promise(() => {});
+  }
+}
+
 /** @param {string} quantity */
 function parseQuantity(quantity) {
   const [, number, unit] = /^(\d+)([A-Za-z]*)$/.exec(quantity) ?? [];
-  return Number((Number(number) * UNITS[unit]).toFixed(2));
+  return Number(number) / UNITS_PER_WHOLE[unit];
+}
+
+/** @param {string} quantity */
+function formatQuantity(quantity) {
+  return String(Number(parseQuantity(quantity).toFixed(2)));
 }
 
 /**
@@ -327,23 +388,40 @@ function getDestination(id) {
     : { label: `${device.name} (offline)`, text: 'Runs fail until this device is back online.' };
 }
 
+/**
+ * Keeps the elements of remaining keys in place, so an update never swallows a click or moves focus.
+ * @param {HTMLElement} container
+ * @param {string[]} keys
+ * @param {(key: string) => HTMLElement} create
+ */
+function syncItems(container, keys, create) {
+  const existing = [...container.querySelectorAll(':scope > [data-key]')].filter(
+    (item) => item instanceof HTMLElement
+  );
+  const items = keys.map((key) => existing.find((item) => item.dataset.key === key) ?? create(key));
+  for (const item of existing) {
+    if (!items.includes(item)) item.remove();
+  }
+  for (const [index, item] of items.entries()) {
+    item.dataset.key = keys[index];
+    if (container.children[index] !== item) {
+      container.insertBefore(item, container.children[index] ?? null);
+    }
+  }
+  return items;
+}
+
 /** @param {Workspace[]} current */
 function renderList(current) {
-  const ids = new Set(current.map((workspace) => workspace.id));
-  for (const [id, item] of listItems) {
-    if (ids.has(id)) continue;
-    item.remove();
-    listItems.delete(id);
-  }
+  const ids = current.map(({ id }) => id);
+  const items = syncItems(page.list, ids, (id) => {
+    const item = find(cloneTemplate(page.workspaceItem), 'li', HTMLElement);
+    find(item, 'a', HTMLAnchorElement).href = `#${id}`;
+    return item;
+  });
 
   for (const [index, workspace] of current.entries()) {
-    let item = listItems.get(workspace.id);
-    if (!item) {
-      item = find(cloneTemplate(page.workspaceItem), 'li', HTMLElement);
-      find(item, 'a', HTMLAnchorElement).href = `#${workspace.id}`;
-      listItems.set(workspace.id, item);
-    }
-
+    const item = items[index];
     const state = STATES[workspace.state];
     item.dataset.state = workspace.state;
     find(item, 'use', SVGUseElement).setAttribute('href', `#icon-${state.icon}`);
@@ -355,10 +433,6 @@ function renderList(current) {
 
     const isCurrent = !detail.root.hidden && workspace === selected;
     find(item, 'a', HTMLAnchorElement).ariaCurrent = isCurrent ? 'page' : null;
-
-    if (page.list.children[index] !== item) {
-      page.list.insertBefore(item, page.list.children[index] ?? null);
-    }
   }
 }
 
@@ -406,6 +480,7 @@ function renderDetail(workspace) {
   setText(detail.stateText, state.text);
   setText(detail.message, workspace.message);
   detail.message.hidden = !workspace.message;
+  setText(detail.error, problemById.get(workspace.id) ?? '');
   detail.suspend.hidden = isSuspended || isDeleting;
   detail.resume.hidden = !isSuspended;
   detail.delete.hidden = isDeleting;
@@ -418,9 +493,9 @@ function renderDetail(workspace) {
   setAllText('[data-ssh-host]', workspace.ssh.host);
 
   setText(detail.profile, getProfileLabel(workspace.profile));
-  setText(detail.cpu, `${parseQuantity(workspace.cpu)} CPU`);
-  setText(detail.memory, `${parseQuantity(workspace.memory)} GiB`);
-  setText(detail.storage, `${parseQuantity(workspace.storage)} GiB`);
+  setText(detail.cpu, `${formatQuantity(workspace.cpu)} CPU`);
+  setText(detail.memory, `${formatQuantity(workspace.memory)} GiB`);
+  setText(detail.storage, `${formatQuantity(workspace.storage)} GiB`);
   setText(detail.hardware, getHardwareLabel(workspace.hardware));
   setText(
     detail.created,
@@ -451,31 +526,50 @@ function renderDevices() {
     setText(devicesPage.status, devices.length > 0 ? '' : 'No devices are paired yet.');
   }
 
-  const rendered = JSON.stringify(devices ?? null);
-  if (devicesPage.list.dataset.rendered === rendered) return;
-  devicesPage.list.dataset.rendered = rendered;
-  devicesPage.list.replaceChildren(
-    ...(devices ?? []).map((device) => {
-      const item = cloneTemplate(page.deviceItem);
-      const button = find(item, 'button', HTMLButtonElement);
-      const state = device.online ? 'Online' : 'Offline';
-      find(item, 'li', HTMLElement).dataset.state = state.toLowerCase();
-      find(item, 'use', SVGUseElement).setAttribute(
-        'href',
-        device.online ? '#icon-running' : '#icon-offline'
-      );
-      find(item, 'strong', HTMLElement).textContent = device.name;
-      find(item, '.hint', HTMLElement).textContent =
-        `${state}. ${device.tools.map((tool) => getTool(tool).label).join(', ')}`;
-      find(item, 'code', HTMLElement).textContent = device.id;
-      button.ariaLabel = `Remove ${device.name}`;
-      button.addEventListener('click', () => openDeviceDialog(device));
+  const current = devices ?? [];
+  const ids = current.map(({ id }) => id);
+  const items = syncItems(devicesPage.list, ids, (id) => {
+    const item = find(cloneTemplate(page.deviceItem), 'li', HTMLElement);
+    find(item, 'button', HTMLButtonElement).addEventListener('click', () => {
+      const device = devices?.find((candidate) => candidate.id === id);
+      if (device) openDeviceDialog(device);
+    });
+    return item;
+  });
+
+  for (const [index, device] of current.entries()) {
+    const item = items[index];
+    const state = device.online ? 'Online' : 'Offline';
+    item.dataset.state = state.toLowerCase();
+    find(item, 'use', SVGUseElement).setAttribute(
+      'href',
+      device.online ? '#icon-running' : '#icon-offline'
+    );
+    setText(find(item, 'strong', HTMLElement), device.name);
+    setText(
+      find(item, '.hint', HTMLElement),
+      `${state}. ${device.tools.map((tool) => getTool(tool).label).join(', ')}`
+    );
+    setText(find(item, 'code', HTMLElement), device.id);
+    find(item, 'button', HTMLButtonElement).ariaLabel = `Remove ${device.name}`;
+  }
+}
+
+function renderDeviceUses() {
+  const uses = (workspaces ?? []).flatMap(({ name, tools, deviceByTool = {} }) => {
+    const affected = tools.filter((tool) => deviceByTool[tool] === deviceTarget?.id);
+    return affected.length > 0
+      ? [`${affected.map((tool) => getTool(tool).label).join(', ')} in ${name}`]
+      : [];
+  });
+  deviceUses.hidden = uses.length === 0;
+  find(deviceUses, 'ul', HTMLElement).replaceChildren(
+    ...uses.map((use) => {
+      const item = document.createElement('li');
+      item.textContent = use;
       return item;
     })
   );
-
-  if (options) refreshToolChoices(launch.tools);
-  if (toolsDialog.open) refreshToolChoices(toolChoices);
 }
 
 function renderSetup() {
@@ -541,34 +635,37 @@ function renderPending() {
   keysSubmit.disabled = pendingPaths.has(`${targetPath}/keys`);
   deviceSubmit.disabled = pendingPaths.has(`${DEVICES_PATH}/${deviceTarget?.id}`);
   deleteSubmit.disabled = pendingPaths.has(targetPath) || deleteName.value !== dialogTarget?.name;
+
+  const latest = workspaces?.find(({ id }) => id === dialogTarget?.id);
+  const isStale = latest && latest.resourceVersion !== dialogTarget?.resourceVersion;
+  for (const dialog of [suspendDialog, toolsDialog, keysDialog]) {
+    const hasProblem = Boolean(find(dialog, '.error', HTMLElement).textContent);
+    find(dialog, '.stale', HTMLElement).hidden = !isStale || !hasProblem;
+  }
 }
 
 function render() {
-  let route = location.hash.slice(1);
+  const route = location.hash.slice(1);
   const isDevices = route === 'devices';
-  const isWorkspace = Boolean(route) && route !== 'new' && !isDevices;
-  if (workspaces && isWorkspace && !workspaces.some(({ id }) => id === route)) {
-    history.replaceState(null, '', '#');
-    route = '';
-  }
-  const selectedId = route && isWorkspace ? route : selected?.id;
-  const previousId = selected?.id;
-  selected = workspaces?.find(({ id }) => id === selectedId) ?? workspaces?.[0];
-  if (selected?.id !== previousId) detail.error.textContent = '';
+  if (route && route !== 'new' && !isDevices) selectedId = route;
+  else selectedId ??= workspaces?.[0]?.id;
+  selected = workspaces?.find(({ id }) => id === selectedId);
 
   const isLaunching = route === 'new' || (workspaces?.length === 0 && !isDevices);
   document.body.dataset.page = route ? 'content' : 'list';
   launch.root.hidden = !isLaunching;
   detail.root.hidden = isLaunching || isDevices || !selected;
+  missing.hidden = isLaunching || isDevices || !workspaces || Boolean(selected);
   devicesPage.root.hidden = !isDevices;
   devicesPage.link.ariaCurrent = isDevices ? 'page' : null;
   page.listStatus.hidden = Boolean(workspaces?.length);
-  if (workspaces) {
-    setText(page.listStatus, 'No workspaces yet');
-    renderList(workspaces);
-  }
+  if (workspaces) setText(page.listStatus, 'No workspaces yet');
+  renderList(workspaces ?? []);
   if (selected) renderDetail(selected);
   renderDevices();
+  if (options) renderToolMode();
+  if (toolsDialog.open) refreshToolChoices(toolChoices);
+  if (deviceDialog.open) renderDeviceUses();
   renderPending();
   if (isDevices) document.title = 'My devices - Workspaces';
   else {
@@ -599,6 +696,10 @@ async function refreshDevices(current) {
       location.hash === '#devices' ? TRANSITION_REFRESH_MS : IDLE_REFRESH_MS
     );
   }
+}
+
+function closeDialogs() {
+  for (const dialog of document.querySelectorAll('dialog')) dialog.close();
 }
 
 /** @param {number} current */
@@ -637,15 +738,14 @@ async function refresh() {
 
 /**
  * @param {string} path
- * @param {HTMLElement} errorElement
+ * @param {(problem: string) => void} report
  * @param {() => Promise<void>} action
- * @param {() => boolean} [isCurrent]
  */
-async function submit(path, errorElement, action, isCurrent = () => true) {
+async function submit(path, report, action) {
   if (pendingPaths.has(path)) return;
   pendingPaths.add(path);
   renderPending();
-  errorElement.textContent = '';
+  report('');
   revision++;
   let problem = '';
   try {
@@ -655,7 +755,7 @@ async function submit(path, errorElement, action, isCurrent = () => true) {
   }
   pendingPaths.delete(path);
   renderPending();
-  if (isCurrent()) errorElement.textContent = problem;
+  if (problem) report(problem);
   await refresh();
 }
 
@@ -689,73 +789,103 @@ function renderHardwareHint() {
 }
 
 /**
+ * @param {string} name
+ * @param {boolean} isEnabled
+ * @param {string} assigned
+ * @param {string} prefix
+ */
+function createToolChoice(name, isEnabled, assigned, prefix) {
+  const choice = find(cloneTemplate(page.toolChoice), '.tool-choice', HTMLElement);
+  const input = find(choice, 'input', HTMLInputElement);
+  const field = find(choice, '.field', HTMLElement);
+  const fieldLabel = find(field, 'label', HTMLLabelElement);
+  const select = find(field, 'select', HTMLSelectElement);
+  const hint = find(field, '.hint', HTMLElement);
+  const { label } = getTool(name);
+
+  input.id = `${prefix}-${name}-enabled`;
+  input.value = name;
+  input.defaultChecked = isEnabled;
+  find(choice, '.choice-name', HTMLElement).textContent = label;
+  select.id = `${prefix}-${name}`;
+  hint.id = `${select.id}-hint`;
+  select.setAttribute('aria-describedby', hint.id);
+  select.add(new Option('', assigned, true, true));
+  fieldLabel.htmlFor = select.id;
+  fieldLabel.textContent = `Run ${label} on`;
+
+  input.addEventListener('change', () => updateToolChoice(choice));
+  select.addEventListener('change', () => {
+    // NOTE: browsers apply defaultChecked only to untouched boxes, so this keeps the tool on when a custom image clears the defaults.
+    input.checked = true;
+    updateToolChoice(choice);
+  });
+  return choice;
+}
+
+/** @param {HTMLElement} choice */
+function updateToolChoice(choice) {
+  const input = find(choice, 'input', HTMLInputElement);
+  const description = find(choice, '.choice-text', HTMLElement);
+  const field = find(choice, '.field', HTMLElement);
+  const select = find(field, 'select', HTMLSelectElement);
+  const name = input.value;
+  const { text, deviceText } = getTool(name);
+  const isShared = Boolean(options?.tools.includes(name));
+  const assigned = select.value;
+  const ids = new Set(
+    devices?.filter((device) => device.tools.includes(name)).map((device) => device.id)
+  );
+  if (assigned) ids.add(assigned);
+
+  const places = [
+    { id: '', label: isShared ? 'Shared cluster' : 'Choose a device' },
+    ...[...ids].map((id) => ({ id, label: getDestination(id).label }))
+  ];
+  const rendered = JSON.stringify(places);
+  if (select.dataset.rendered !== rendered) {
+    select.dataset.rendered = rendered;
+    select.replaceChildren(
+      ...places.map(({ id, label }) => new Option(label, id, id === assigned, id === assigned))
+    );
+  }
+
+  const isUnavailable = !isShared && ids.size === 0;
+  const isRemoved = devices && assigned && !devices.some(({ id }) => id === assigned);
+  field.hidden = select.disabled = !input.checked || ids.size === 0;
+  select.required = !isShared;
+  select.setCustomValidity(
+    isRemoved ? 'This device was removed. Choose where to run this tool.' : ''
+  );
+  input.setCustomValidity(
+    input.checked && isUnavailable ? 'This tool is no longer available. Turn it off.' : ''
+  );
+  setText(find(field, '.hint', HTMLElement), assigned && getDestination(assigned).text);
+  if (isUnavailable) setText(description, 'No longer available.');
+  else setText(description, isShared && !assigned ? text : (deviceText ?? text));
+}
+
+/**
  * @param {HTMLElement} container
  * @param {string[]} enabled
  * @param {Record<string, string>} deviceByTool
  */
-function renderToolChoices(container, enabled, deviceByTool) {
+function syncToolChoices(container, enabled, deviceByTool) {
   const shared = options?.tools ?? [];
   const offered = devices?.flatMap((device) => device.tools) ?? [];
   const names = new Set([...shared, ...offered, ...enabled, ...Object.keys(deviceByTool)]);
-  container.replaceChildren(
-    ...[...names].map((name) => {
-      const { label, text, deviceText } = getTool(name);
-      const isShared = shared.includes(name);
-      const assigned = deviceByTool[name];
-      const ids = new Set(
-        devices?.filter((device) => device.tools.includes(name)).map((device) => device.id)
-      );
-      if (assigned) ids.add(assigned);
-
-      const choice = cloneTemplate(page.toolChoice);
-      const input = find(choice, 'input', HTMLInputElement);
-      const description = find(choice, '.choice-text', HTMLElement);
-      const field = find(choice, '.field', HTMLElement);
-      const fieldLabel = find(field, 'label', HTMLLabelElement);
-      const select = find(field, 'select', HTMLSelectElement);
-      const hint = find(field, '.hint', HTMLElement);
-
-      input.id = `${container.id}-${name}-enabled`;
-      input.value = name;
-      input.defaultChecked = enabled.includes(name);
-      find(choice, '.choice-name', HTMLElement).textContent = label;
-      select.id = `${container.id}-${name}`;
-      hint.id = `${select.id}-hint`;
-      select.setAttribute('aria-describedby', hint.id);
-      select.required = !isShared;
-      fieldLabel.htmlFor = select.id;
-      fieldLabel.textContent = `Run ${label} on`;
-      select.replaceChildren(
-        new Option(isShared ? 'Shared cluster' : 'Choose a device', ''),
-        ...[...ids].map((id) => {
-          const isAssigned = id === assigned;
-          return new Option(getDestination(id).label, id, isAssigned, isAssigned);
-        })
-      );
-
-      const update = () => {
-        field.hidden = select.disabled = !input.checked || ids.size === 0;
-        hint.textContent = select.value && getDestination(select.value).text;
-        const isRemoved = devices && select.value && !devices.some(({ id }) => id === select.value);
-        select.setCustomValidity(
-          isRemoved ? 'This device was removed. Choose where to run this tool.' : ''
-        );
-        if (!isShared && ids.size === 0) description.textContent = 'No longer available.';
-        else description.textContent = isShared && !select.value ? text : (deviceText ?? text);
-      };
-      input.addEventListener('change', update);
-      select.addEventListener('change', update);
-      update();
-      return choice;
-    })
+  const choices = syncItems(container, [...names], (name) =>
+    createToolChoice(name, enabled.includes(name), deviceByTool[name] ?? '', container.id)
   );
+  for (const choice of choices) updateToolChoice(choice);
 }
 
-/** @param {HTMLElement} container */
-function refreshToolChoices(container) {
-  const focusedId = container.contains(document.activeElement) && document.activeElement?.id;
-  renderToolChoices(container, readTools(container), readDevices(container));
-  if (focusedId) document.getElementById(focusedId)?.focus();
+/**
+ * @param {HTMLElement} container
+ * @param {string[]} [defaults]
+ */
+function refreshToolChoices(container, defaults = []) {
+  syncToolChoices(container, [...defaults, ...readTools(container)], readDevices(container));
 }
 
 /** @param {HTMLElement} container */
@@ -786,21 +916,26 @@ function readToolSettings(container) {
 }
 
 function renderToolMode() {
-  const labels = options?.tools.map((tool) => getTool(tool).label).join(', ');
+  const isCustomImage = Boolean(launch.image.value.trim());
+  const shared = options?.tools ?? [];
+  const labels = shared.map((tool) => getTool(tool).label).join(', ');
+  const defaults = isCustomImage ? [] : shared;
   launch.customTools.hidden = launch.customTools.disabled = launch.automaticTools.checked;
-  if (launch.image.value.trim()) {
-    launch.defaultTools.textContent = 'No tools, because you entered a custom image.';
-  } else {
-    launch.defaultTools.textContent = labels
-      ? `Every tool on the shared cluster: ${labels}.`
-      : 'No tools are on the shared cluster now.';
+  for (const input of launch.tools.querySelectorAll('input')) {
+    input.defaultChecked = defaults.includes(input.value);
   }
-}
+  refreshToolChoices(launch.tools, defaults);
 
-function resetLaunchTools() {
-  launch.automaticTools.checked = true;
-  renderToolChoices(launch.tools, options?.tools ?? [], {});
-  renderToolMode();
+  if (isCustomImage) {
+    setText(launch.defaultTools, 'No tools, because you entered a custom image.');
+  } else {
+    setText(
+      launch.defaultTools,
+      labels
+        ? `Every tool on the shared cluster: ${labels}.`
+        : 'No tools are on the shared cluster now.'
+    );
+  }
 }
 
 /** @param {Options} loaded */
@@ -827,7 +962,7 @@ function renderOptions(loaded) {
     })
   );
   applyProfile(loaded.profiles[0].name);
-  resetLaunchTools();
+  renderToolMode();
 
   launch.optionsStatus.hidden = true;
   launch.fields.hidden = false;
@@ -853,6 +988,8 @@ function readPublicKeys(textarea) {
   let problem = '';
   if (textarea.value.includes('PRIVATE KEY')) {
     problem = 'This is a private key. It was not sent. Paste the .pub file instead.';
+  } else if (lines.length === 0) {
+    problem = 'Paste at least one public key.';
   } else if (!lines.every((line) => PUBLIC_KEY_PATTERN.test(line))) {
     problem = 'Each line must be one public key, such as ssh-ed25519 AAAA...';
   } else if (lines.length > 10) {
@@ -880,7 +1017,7 @@ async function launchWorkspace() {
       ...(launch.automaticTools.checked ? {} : readToolSettings(launch.tools)),
       cpu: cpu && `${Math.round(cpu * 1000)}m`,
       memory: memory && `${Math.round(memory * 1024)}Mi`,
-      storage: storage && `${storage}Gi`,
+      storage: storage && `${Math.round(storage * 1024)}Mi`,
       hardware: launch.hardware.value,
       image: launch.image.value.trim() || undefined
     })
@@ -888,9 +1025,19 @@ async function launchWorkspace() {
 
   launch.name.value = '';
   launch.image.value = '';
-  resetLaunchTools();
+  launch.automaticTools.checked = true;
+  launch.tools.replaceChildren();
   workspaces = [...(workspaces ?? []), created];
   if (location.hash === submittedHash) location.hash = created.id;
+}
+
+/**
+ * @param {string} id
+ * @param {string} problem
+ */
+function setProblem(id, problem) {
+  problemById.set(id, problem);
+  if (selected?.id === id) setText(detail.error, problem);
 }
 
 /** @param {HTMLDialogElement} dialog */
@@ -910,10 +1057,12 @@ function openDialog(dialog) {
  * @param {HTMLDialogElement} dialog
  * @param {string} method
  * @param {string} action
+ * @param {string} verb
  * @param {(target: Workspace) => object | undefined} readBody
  */
-function handleDialogSubmit(dialog, method, action, readBody) {
+function handleDialogSubmit(dialog, method, action, verb, readBody) {
   const form = find(dialog, 'form', HTMLFormElement);
+  const errorElement = find(dialog, '.error', HTMLElement);
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const target = dialogTarget;
@@ -922,19 +1071,21 @@ function handleDialogSubmit(dialog, method, action, readBody) {
     if (!form.reportValidity()) return;
 
     const path = `${WORKSPACES_PATH}/${target.id}${action}`;
-    const isCurrent = () => dialogTarget === target;
     void submit(
       path,
-      find(dialog, '.error', HTMLElement),
+      (problem) => {
+        const isShown = dialog.open && dialogTarget?.id === target.id;
+        if (isShown) errorElement.textContent = problem;
+        if (!isShown || !problem) setProblem(target.id, problem && `Can't ${verb}: ${problem}`);
+      },
       async () => {
         const updated = /** @type {Workspace | undefined} */ (await request(method, path, body));
         if (updated) {
           workspaces = workspaces?.map((item) => (item.id === updated.id ? updated : item));
           render();
         }
-        if (isCurrent()) dialog.close();
-      },
-      isCurrent
+        if (dialogTarget === target) dialog.close();
+      }
     );
   });
 }
@@ -944,16 +1095,7 @@ function openDeviceDialog(device) {
   deviceTarget = { ...device };
   deviceTargetName.textContent = device.name;
   find(deviceDialog, '.error', HTMLElement).textContent = '';
-
-  const uses = (workspaces ?? []).flatMap(({ name, tools, deviceByTool = {} }) => {
-    const affected = tools.filter((tool) => deviceByTool[tool] === device.id);
-    if (affected.length === 0) return [];
-    const item = document.createElement('li');
-    item.textContent = `${affected.map((tool) => getTool(tool).label).join(', ')} in ${name}`;
-    return [item];
-  });
-  deviceUses.hidden = uses.length === 0;
-  find(deviceUses, 'ul', HTMLElement).replaceChildren(...uses);
+  renderDeviceUses();
   renderPending();
   deviceDialog.showModal();
 }
@@ -982,32 +1124,37 @@ async function copyText(button) {
 detail.suspend.addEventListener('click', () => openDialog(suspendDialog));
 detail.editTools.addEventListener('click', () => {
   if (!selected || !options) return;
-  renderToolChoices(toolChoices, selected.tools, selected.deviceByTool ?? {});
+  toolChoices.replaceChildren();
+  syncToolChoices(toolChoices, selected.tools, selected.deviceByTool ?? {});
   openDialog(toolsDialog);
 });
 detail.replaceKeys.addEventListener('click', () => openDialog(keysDialog));
 detail.delete.addEventListener('click', () => openDialog(deleteDialog));
 detail.resume.addEventListener('click', () => {
   if (!selected) return;
-  const { id } = selected;
+  const { id, resourceVersion } = selected;
   const path = `${WORKSPACES_PATH}/${id}/resume`;
   void submit(
     path,
-    detail.error,
+    (problem) => setProblem(id, problem),
     async () => {
-      await request('POST', path);
-    },
-    () => selected?.id === id
+      await request('POST', path, { resourceVersion });
+    }
   );
 });
 
-handleDialogSubmit(suspendDialog, 'POST', '/suspend', () => undefined);
-handleDialogSubmit(toolsDialog, 'PUT', '/tools', ({ resourceVersion }) => ({
+handleDialogSubmit(suspendDialog, 'POST', '/suspend', 'suspend', ({ resourceVersion }) => ({
+  resourceVersion
+}));
+handleDialogSubmit(toolsDialog, 'PUT', '/tools', 'save tools', ({ resourceVersion }) => ({
   ...readToolSettings(toolChoices),
   resourceVersion
 }));
-handleDialogSubmit(keysDialog, 'PUT', '/keys', () => ({ publicKeys: readPublicKeys(newKeys) }));
-handleDialogSubmit(deleteDialog, 'DELETE', '', ({ name }) => {
+handleDialogSubmit(keysDialog, 'PUT', '/keys', 'replace keys', ({ resourceVersion }) => ({
+  publicKeys: readPublicKeys(newKeys),
+  resourceVersion
+}));
+handleDialogSubmit(deleteDialog, 'DELETE', '', 'delete', ({ name }) => {
   deleteName.setCustomValidity(deleteName.value === name ? '' : `Type ${name} to confirm.`);
   return undefined;
 });
@@ -1018,22 +1165,29 @@ deviceDialog.addEventListener('submit', (event) => {
   if (!target) return;
 
   const path = `${DEVICES_PATH}/${target.id}`;
-  const isCurrent = () => deviceTarget === target;
   void submit(
     path,
-    find(deviceDialog, '.error', HTMLElement),
+    (problem) => {
+      const isShown = deviceDialog.open && deviceTarget?.id === target.id;
+      if (isShown) find(deviceDialog, '.error', HTMLElement).textContent = problem;
+      if (!isShown || !problem) {
+        devicesPage.error.textContent = problem && `Can't remove ${target.name}: ${problem}`;
+      }
+    },
     async () => {
       await request('DELETE', path);
       devices = devices?.filter(({ id }) => id !== target.id);
       render();
-      if (!isCurrent()) return;
+      if (deviceTarget !== target) return;
       deviceDialog.close();
       devicesPage.heading.focus();
-    },
-    isCurrent
+    }
   );
 });
 
+for (const textarea of [launch.keys, newKeys]) {
+  textarea.addEventListener('input', () => textarea.setCustomValidity(''));
+}
 deleteName.addEventListener('input', renderPending);
 setup.root.addEventListener('input', renderSetup);
 
@@ -1048,7 +1202,14 @@ launch.image.addEventListener('input', renderToolMode);
 launch.root.addEventListener('submit', (event) => {
   event.preventDefault();
   readPublicKeys(launch.keys);
-  if (launch.root.reportValidity()) void submit(WORKSPACES_PATH, launch.error, launchWorkspace);
+  if (!launch.root.reportValidity()) return;
+  void submit(
+    WORKSPACES_PATH,
+    (problem) => {
+      launch.error.textContent = problem;
+    },
+    launchWorkspace
+  );
 });
 
 for (const button of document.querySelectorAll('button[data-copy]')) {
@@ -1057,8 +1218,12 @@ for (const button of document.querySelectorAll('button[data-copy]')) {
   }
 }
 
-globalThis.addEventListener('hashchange', (event) => {
-  (event.oldURL.endsWith('#new') ? launch.error : detail.error).textContent = '';
+globalThis.addEventListener('hashchange', () => {
+  closeDialogs();
+  if (!launch.root.hidden) launch.error.textContent = '';
+  else if (!devicesPage.root.hidden) devicesPage.error.textContent = '';
+  else if (selected) problemById.delete(selected.id);
+  else selectedId = undefined;
   render();
   scrollTo(0, 0);
   if (!devicesPage.root.hidden) {

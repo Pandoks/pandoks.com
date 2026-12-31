@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	_ "embed"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -67,8 +68,13 @@ type createRequest struct {
 	DeviceByTool map[string]string `json:"deviceByTool"`
 }
 
+type modeRequest struct {
+	ResourceVersion string `json:"resourceVersion"`
+}
+
 type keysRequest struct {
-	PublicKeys []string `json:"publicKeys"`
+	PublicKeys      []string `json:"publicKeys"`
+	ResourceVersion string   `json:"resourceVersion"`
 }
 
 type toolsRequest struct {
@@ -225,41 +231,49 @@ func (srv *server) describe(ctx context.Context, items ...sandbox) ([]workspace,
 
 	result := make([]workspace, 0, len(items))
 	for _, item := range items {
-		annotations, limits := item.Metadata.Annotations, item.container().Resources.Limits
-		view := workspace{
-			ID:              item.Metadata.Name,
-			ResourceVersion: item.Metadata.ResourceVersion,
-			Name:            annotations[annotationName],
-			Profile:         item.Metadata.Labels[labelProfile],
-			Image:           item.container().Image,
-			CPU:             limits["cpu"],
-			Memory:          limits["memory"],
-			Storage:         item.storage(),
-			Hardware:        "standard",
-			Tools:           strings.FieldsFunc(annotations[annotationTools], func(char rune) bool { return char == ',' }),
-			CreatedAt:       item.Metadata.CreationTimestamp,
-			State:           item.state(),
-			Keys:            item.publicKeys(),
-			SSH:             srv.describeSSH(&item),
-		}
-		if routes := annotations[annotationDevices]; routes != "" {
-			if err := json.Unmarshal([]byte(routes), &view.DeviceByTool); err != nil {
-				return nil, fmt.Errorf("workspace %s: %s: %w", view.ID, annotationDevices, err)
-			}
-		}
-		if limits[gpuResource] != "" {
-			view.Hardware = "gpu"
-		}
-		if view.State == "starting" {
-			unscheduled := item.condition("PodScheduled")
-			if unscheduled.Status != "False" {
-				unscheduled.Message = ""
-			}
-			view.Message = strings.TrimSpace(cmp.Or(messages[view.ID], unscheduled.Message, item.condition("Ready").Message))
+		view, err := srv.describeSandbox(&item, messages[item.Metadata.Name])
+		if err != nil {
+			return nil, err
 		}
 		result = append(result, view)
 	}
 	return result, nil
+}
+
+func (srv *server) describeSandbox(item *sandbox, podMessage string) (workspace, error) {
+	annotations, limits := item.Metadata.Annotations, item.container().Resources.Limits
+	view := workspace{
+		ID:              item.Metadata.Name,
+		ResourceVersion: item.Metadata.ResourceVersion,
+		Name:            annotations[annotationName],
+		Profile:         item.Metadata.Labels[labelProfile],
+		Image:           item.container().Image,
+		CPU:             limits["cpu"],
+		Memory:          limits["memory"],
+		Storage:         item.storage(),
+		Hardware:        "standard",
+		Tools:           strings.FieldsFunc(annotations[annotationTools], func(char rune) bool { return char == ',' }),
+		CreatedAt:       item.Metadata.CreationTimestamp,
+		State:           item.state(),
+		Keys:            item.publicKeys(),
+		SSH:             srv.describeSSH(item),
+	}
+	if routes := annotations[annotationDevices]; routes != "" {
+		if err := json.Unmarshal([]byte(routes), &view.DeviceByTool); err != nil {
+			return workspace{}, fmt.Errorf("workspace %s: %s: %w", view.ID, annotationDevices, err)
+		}
+	}
+	if limits[gpuResource] != "" {
+		view.Hardware = "gpu"
+	}
+	if view.State == "starting" {
+		unscheduled := item.condition("PodScheduled")
+		if unscheduled.Status != "False" {
+			unscheduled.Message = ""
+		}
+		view.Message = strings.TrimSpace(cmp.Or(podMessage, unscheduled.Message, item.condition("Ready").Message))
+	}
+	return view, nil
 }
 
 func (srv *server) describeSSH(item *sandbox) sshAccess {
@@ -289,12 +303,30 @@ Host %s
 	}
 }
 
-func (srv *server) describeOne(ctx context.Context, item *sandbox) (any, error) {
-	views, err := srv.describe(ctx, *item)
-	if err != nil {
-		return nil, err
+// NOTE: patches must carry a resourceVersion, or one could land on a workspace whose deletion began after this check.
+// The response needs no further reads, so a write that succeeded is never reported as failed.
+func (srv *server) patchSandbox(ctx context.Context, item *sandbox, patch map[string]any) (int, any, error) {
+	if !item.Metadata.DeletionTimestamp.IsZero() {
+		return 0, nil, httpError{http.StatusConflict, "this workspace is being deleted, so nothing was saved"}
 	}
-	return views[0], nil
+	var updated sandbox
+	err := srv.kube.do(ctx, http.MethodPatch, sandboxesPath+"/"+item.Metadata.Name, patch, &updated)
+	switch {
+	case isNotFound(err):
+		return 0, nil, errNoWorkspace
+	case isConflict(err):
+		return 0, nil, httpError{http.StatusConflict, "this workspace changed since you opened it, so nothing was saved; check its current state and try again"}
+	case err != nil:
+		return 0, nil, err
+	}
+	view, err := srv.describeSandbox(&updated, "")
+	return http.StatusOK, view, err
+}
+
+func (srv *server) cleanUpCreate(ctx context.Context, id string) {
+	if err := srv.kube.do(ctx, http.MethodDelete, sandboxesPath+"/"+id, nil, nil); err != nil && !isNotFound(err) {
+		log.Printf("workspace-access: delete %s after a failed create: %v", id, err)
+	}
 }
 
 func parseKeys(lines []string) (string, []publicKey, error) {
@@ -432,8 +464,15 @@ func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error)
 	}
 	item.Spec.PodTemplate.Metadata.Annotations = map[string]string{annotationKeys: authorizedKeys}
 
+	// NOTE: a client that disconnects must not leave a Sandbox without its Secret.
+	ctx := context.WithoutCancel(r.Context())
 	var created sandbox
-	if err := srv.kube.do(r.Context(), http.MethodPost, sandboxesPath, item, &created); err != nil {
+	if err := srv.kube.do(ctx, http.MethodPost, sandboxesPath, item, &created); err != nil {
+		// NOTE: a 4xx stored nothing, and a 409 means the name belongs to another Sandbox. Any other failure may have lost the reply.
+		var status statusError
+		if !errors.As(err, &status) || status.code >= http.StatusInternalServerError {
+			srv.cleanUpCreate(ctx, id)
+		}
 		return 0, nil, err
 	}
 	secret := map[string]any{
@@ -448,13 +487,11 @@ func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error)
 			"opencode.json": `{"mcp":{"servers":{"compute":{"type":"local","command":["/usr/local/bin/compute-mcp"]}}}}`,
 		},
 	}
-	if err := srv.kube.do(r.Context(), http.MethodPost, secretsPath, secret, nil); err != nil {
-		if cleanupErr := srv.kube.do(context.WithoutCancel(r.Context()), http.MethodDelete, sandboxesPath+"/"+id, nil, nil); cleanupErr != nil {
-			log.Printf("workspace-access: delete %s after a failed create: %v", id, cleanupErr)
-		}
+	if err := srv.kube.do(ctx, http.MethodPost, secretsPath, secret, nil); err != nil {
+		srv.cleanUpCreate(ctx, id)
 		return 0, nil, err
 	}
-	view, err := srv.describeOne(r.Context(), &created)
+	view, err := srv.describeSandbox(&created, "")
 	return http.StatusCreated, view, err
 }
 
@@ -463,27 +500,31 @@ func (srv *server) handleGet(r *http.Request, owner string) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	view, err := srv.describeOne(r.Context(), item)
-	return http.StatusOK, view, err
+	views, err := srv.describe(r.Context(), *item)
+	if err != nil {
+		return 0, nil, err
+	}
+	return http.StatusOK, views[0], nil
 }
 
 func (srv *server) handleMode(mode string) apiHandler {
 	return func(r *http.Request, owner string) (int, any, error) {
+		var request modeRequest
+		if r.ContentLength != 0 {
+			if err := readJSON(r, &request); err != nil {
+				return 0, nil, err
+			}
+		}
 		item, err := srv.findSandbox(r, owner)
 		if err != nil {
 			return 0, nil, err
 		}
-		patch := map[string]any{"spec": map[string]any{"operatingMode": mode}}
+		metadata := objectMeta{ResourceVersion: cmp.Or(request.ResourceVersion, item.Metadata.ResourceVersion)}
 		if mode == "Suspended" {
 			// A worker can miss the entire pause between authorization checks.
-			patch["metadata"] = map[string]any{"annotations": map[string]string{"sandbox.pandoks.com/suspension-id": rand.Text()}}
+			metadata.Annotations = map[string]string{"sandbox.pandoks.com/suspension-id": rand.Text()}
 		}
-		var updated sandbox
-		if err := srv.kube.do(r.Context(), http.MethodPatch, sandboxesPath+"/"+item.Metadata.Name, patch, &updated); err != nil {
-			return 0, nil, err
-		}
-		view, err := srv.describeOne(r.Context(), &updated)
-		return http.StatusOK, view, err
+		return srv.patchSandbox(r.Context(), item, map[string]any{"metadata": metadata, "spec": map[string]any{"operatingMode": mode}})
 	}
 }
 
@@ -512,15 +553,12 @@ func (srv *server) handleKeys(r *http.Request, owner string) (int, any, error) {
 	}
 
 	// NOTE: the relay reads this field and the pod mounts it, so one write moves both to the new keys.
-	var updated sandbox
-	patch := map[string]any{"spec": map[string]any{"podTemplate": map[string]any{"metadata": map[string]any{
-		"annotations": map[string]string{annotationKeys: authorizedKeys},
-	}}}}
-	if err := srv.kube.do(r.Context(), http.MethodPatch, sandboxesPath+"/"+item.Metadata.Name, patch, &updated); err != nil {
-		return 0, nil, err
-	}
-	view, err := srv.describeOne(r.Context(), &updated)
-	return http.StatusOK, view, err
+	return srv.patchSandbox(r.Context(), item, map[string]any{
+		"metadata": objectMeta{ResourceVersion: cmp.Or(request.ResourceVersion, item.Metadata.ResourceVersion)},
+		"spec": map[string]any{"podTemplate": map[string]any{"metadata": map[string]any{
+			"annotations": map[string]string{annotationKeys: authorizedKeys},
+		}}},
+	})
 }
 
 func (srv *server) handleTools(r *http.Request, owner string) (int, any, error) {
@@ -536,29 +574,19 @@ func (srv *server) handleTools(r *http.Request, owner string) (int, any, error) 
 		return 0, nil, err
 	}
 
-	item, err := srv.findSandbox(r, owner)
-	if err != nil {
-		return 0, nil, err
-	}
 	devices, err := srv.encodeDevices(r.Context(), owner, request.Tools, request.DeviceByTool)
 	if err != nil {
 		return 0, nil, err
 	}
-	var updated sandbox
-	// NOTE: one write moves both, so a tool pinned to a device never reaches the cluster in between.
-	patch := map[string]any{"metadata": objectMeta{
-		ResourceVersion: request.ResourceVersion,
-		Annotations:     map[string]string{annotationTools: tools, annotationDevices: devices},
-	}}
-	err = srv.kube.do(r.Context(), http.MethodPatch, sandboxesPath+"/"+item.Metadata.Name, patch, &updated)
-	if isConflict(err) {
-		return 0, nil, httpError{http.StatusConflict, "this workspace changed since you opened it, so nothing was saved; reopen Edit tools and try again"}
-	}
+	item, err := srv.findSandbox(r, owner)
 	if err != nil {
 		return 0, nil, err
 	}
-	view, err := srv.describeOne(r.Context(), &updated)
-	return http.StatusOK, view, err
+	// NOTE: one write moves both, so a tool pinned to a device never reaches the cluster in between.
+	return srv.patchSandbox(r.Context(), item, map[string]any{"metadata": objectMeta{
+		ResourceVersion: cmp.Or(request.ResourceVersion, item.Metadata.ResourceVersion),
+		Annotations:     map[string]string{annotationTools: tools, annotationDevices: devices},
+	}})
 }
 
 func (srv *server) handleDelete(r *http.Request, owner string) (int, any, error) {
@@ -567,5 +595,8 @@ func (srv *server) handleDelete(r *http.Request, owner string) (int, any, error)
 		return 0, nil, err
 	}
 	err = srv.kube.do(r.Context(), http.MethodDelete, sandboxesPath+"/"+item.Metadata.Name, nil, nil)
+	if isNotFound(err) {
+		return 0, nil, errNoWorkspace
+	}
 	return http.StatusNoContent, nil, err
 }

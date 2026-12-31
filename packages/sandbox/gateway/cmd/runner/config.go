@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -71,7 +73,10 @@ func createConfig(path string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- the device owner chooses the path
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		return nil, cmp.Or(err, fs.ErrExist)
+	}
+	return os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
 }
 
 func loadConfig(path string) (*config, error) {
@@ -106,11 +111,12 @@ func loadConfig(path string) (*config, error) {
 	return cfg, nil
 }
 
-func (cfg *config) save(file *os.File) error {
-	if err := json.MarshalWrite(file, cfg); err != nil {
+// save links the finished file into place, which fails if path already holds a pairing.
+func (cfg *config) save(file *os.File, path string) error {
+	if err := errors.Join(json.MarshalWrite(file, cfg), file.Sync(), file.Close()); err != nil {
 		return err
 	}
-	return file.Sync()
+	return os.Link(file.Name(), path)
 }
 
 func (cfg *config) validate() error {

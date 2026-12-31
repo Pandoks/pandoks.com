@@ -106,8 +106,8 @@ volumes.** Manage [SSH workspaces](../../packages/sandbox/README.md#ssh-access) 
 | --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `--detach`      | `run`           | Submit `<command>` to the cold `sandbox-run` pool without waiting.                                                                   |
 | `--follow`/`-f` | `logs`          | Stream logs until the container exits.                                                                                               |
-| `--ttl`         | `create`, `run` | Absolute lifetime from claim creation (`<N><s\|m\|h>`, default `1h`). Expiry deletes the sandbox.                                    |
-| `--repo`        | `create`, `run` | GitHub repository name without the owner. Repeat for each repository.                                                                |
+| `--ttl`         | `create`, `run` | Lifetime from claim creation (`<N><s\|m\|h>`, default `1h`). Expiry deletes the sandbox. Dates after 9999 are invalid.               |
+| `--repo`        | `create`, `run` | GitHub repository name without the owner (`[A-Za-z0-9._-]+` except `.` and `..`). Repeat for each repository.                        |
 | `--tool`        | `create`, `run` | Async worker tool name (lowercase DNS label, not `run`). Repeat for each tool; sets `sandbox.pandoks.com/tools` (absent by default). |
 
 On dev, `--repo` grants every process in the sandbox read access to the named repositories in the
@@ -143,9 +143,9 @@ directly without shell evaluation). **Do not pass secrets in argv**, since claim
 readable in Kubernetes. Pods cap runtime at 55m. Logs and status stay available for 5m after exit or
 until the claim expires, whichever comes first.
 
-An interrupt within about 1 ms of a step finishing can leave a waiting `kubectl` or a sandbox that
-is deleted when its `--ttl` expires. A signal to `exec` stops the local `kubectl`; the command
-inside the sandbox keeps running until the sandbox is deleted.
+If the CLI warns that a sandbox may exist, check `status` with the name printed on stderr. A
+leftover sandbox expires at its `--ttl`. A signal to `exec` stops the local `kubectl`. The command
+inside the sandbox can keep running until the sandbox is deleted.
 
 ## workspace
 
@@ -168,7 +168,7 @@ alias, and the workspace never receives the snapshot password.
 
 Use macOS, Linux, or Windows through WSL, with OpenSSH and
 [restic](https://restic.readthedocs.io/en/stable/020_installation.html) 0.19 or newer. Custom
-workspace images also need `find` and GNU `tar`.
+workspace images also need GNU `find` and GNU `tar`.
 
 Run `init` once and copy `~/.pandoks/workspace-recovery/password` to your password manager. Then
 leave `watch` running in a terminal for each workspace.
@@ -178,8 +178,10 @@ leave `watch` running in a terminal for each workspace.
 ./scripts/cluster/main.sh workspace watch workspace-app
 ```
 
-For another schedule, run `save` from cron, launchd, or a systemd timer. It never prompts, so
-`restic` must be on the job's `PATH` and the SSH key must work without a passphrase prompt.
+`save`, `watch`, and `restore` use SSH without prompts. Add the host keys to `~/.ssh/known_hosts`
+and load passphrase-protected keys into `ssh-agent`. For cron, launchd, or a systemd timer, put
+`restic` on the job's `PATH` and check that SSH works without prompts in the job's environment.
+Scheduled jobs may lack access to your `ssh-agent`.
 
 To recover, create a new workspace, add its SSH entries, and restore an ID from `list`. Don't open
 the new workspace in an editor or agent first, since that can create files in its home.
@@ -194,8 +196,9 @@ partway, create another new workspace and try again.
 
 - **You can lose changes made since the last successful save.** Nothing is saved while your computer
   is asleep or offline, or while the workspace is suspended. Check `list` for the latest time.
-- A failed, interrupted, or empty save adds no snapshot and leaves earlier ones unchanged. A file
-  the workspace user can't read fails the save.
+- `watch` exits if it can't open the repository at startup. After that it reports failed saves and
+  keeps running. Saves fail on unreadable files or if only directories and sockets are present.
+  Failed or interrupted saves add no snapshot and leave earlier ones unchanged.
 - Files can change during a save. Stop databases and other writers first if their files must match
   each other. Running processes and `/tmp` aren't saved.
 - **Snapshots include credentials saved in the home directory**, such as agent logins. The password
@@ -205,7 +208,8 @@ partway, create another new workspace and try again.
   automatically. To thin old snapshots, use
   [`restic forget --prune`](https://restic.readthedocs.io/en/stable/060_forget.html) with
   `--repo ~/.pandoks/workspace-recovery/repository` and
-  `--password-file ~/.pandoks/workspace-recovery/password`.
+  `--password-file ~/.pandoks/workspace-recovery/password`. If an interrupted command leaves a stale
+  lock, run `restic unlock` with the same two options.
 
 ## Examples
 

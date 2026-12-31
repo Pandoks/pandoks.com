@@ -880,7 +880,7 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			waitForClaimReady(claimName)
 
 			Expect(command.Process.Signal(syscall.SIGTERM)).To(Succeed())
-			Expect(command.Wait()).To(HaveOccurred())
+			Expect(command.Wait()).To(MatchError("exit status 143"))
 			Expect(claimNames()).NotTo(ContainElement(claimName))
 		})
 
@@ -918,7 +918,7 @@ Promise.all(targets.map(t => new Promise(resolve => {
 				Expect(claimsBefore).To(ContainElement(name), "sandbox run leaked a claim")
 			}
 
-			createStdout, err := runCLI("", "local", "create", "--repo", "one", "--ttl", "5m", "--repo", "two")
+			createStdout, err := runCLI("", "local", "create", "--repo", "one", "--ttl", "5m", "--repo", "two", "--repo", "one")
 			Expect(err).NotTo(HaveOccurred())
 			claimName := strings.TrimSpace(createStdout)
 			DeferCleanup(func() {
@@ -968,6 +968,10 @@ Promise.all(targets.map(t => new Promise(resolve => {
 
 			_, err := runCLI("", "local", "run", "--detach")
 			Expect(err).To(MatchError(ContainSubstring("requires a command")))
+			_, err = runCLI("", "local", "run", "--detach", "--ttl", "9223372036854775807m", "--", "true")
+			Expect(err).To(MatchError(ContainSubstring("Invalid --ttl")))
+			_, err = runCLI("", "local", "run", "--detach", "--repo", "..", "--", "true")
+			Expect(err).To(MatchError(ContainSubstring("Invalid --repo")))
 			_, err = runCLI("", "local", "logs", "", "nonexistent-claim")
 			Expect(err).To(MatchError(ContainSubstring("Missing sandbox name")))
 
@@ -1128,7 +1132,7 @@ assert result.returncode == 1 and b"only accepts .blend" in result.stderr, resul
 		It("allows a direct retry with workspace files after a blocking worker fails", func() {
 			parent := createToolParent("blender")
 			_, err := runCLI(blenderCyclesRenderScript, "local", "exec", parent, "--", "sh", "-c",
-				"cat > scene.py && ln -s /etc/hosts outside")
+				`cat > "$1" && echo 'raise RuntimeError()' > scene.py && ln -s "$1" scene && ln -s /etc/hosts outside`, "sh", "scene.py\n")
 			Expect(err).NotTo(HaveOccurred())
 			render := func(input, output string) error {
 				_, err := runCLI("", "local", "exec", parent, "--", "sandbox-run", "blender", input, output)
@@ -1139,9 +1143,22 @@ assert result.returncode == 1 and b"only accepts .blend" in result.stderr, resul
 
 			_, err = runCLI("raise RuntimeError()\n", "local", "exec", parent, "--", "sandbox-run", "blender")
 			Expect(err).To(MatchError(ContainSubstring("phase=Failed")))
-			Expect(render("scene.py", "frame.png")).To(Succeed())
-			Expect(render("scene.py", "frame.png")).To(MatchError(ContainSubstring("already exists")))
-			frame, err := runCLI("", "local", "exec", parent, "--", "cat", "frame.png")
+			Expect(render("scene", "frame.png\n")).To(Succeed())
+			Expect(render("scene", "frame.png\n")).To(MatchError(ContainSubstring("already exists")))
+			frame, err := runCLI("", "local", "exec", parent, "--", "cat", "frame.png\n")
+			Expect(err).NotTo(HaveOccurred())
+			expectPNG32(frame)
+		})
+
+		It("keeps a finished blocking run whose output was not delivered", func() {
+			parent := createToolParent("blender")
+			_, err := runCLI(blenderCyclesRenderScript, "local", "exec", parent, "--", "sh", "-c", "sandbox-run blender >/dev/full")
+			Expect(err).To(HaveOccurred())
+			match := recoveryRe.FindStringSubmatch(err.Error())
+			Expect(match).NotTo(BeNil(), err.Error())
+			deferClaimCleanup(match[1])
+
+			frame, err := runCLI("", "local", "exec", parent, "--", "sandbox-run", "output", match[1])
 			Expect(err).NotTo(HaveOccurred())
 			expectPNG32(frame)
 		})
@@ -1261,6 +1278,8 @@ print("WORKER_CHECKS_OK", flush=True)
 			waitForWorkerRemoval(childRun)
 			_, err = runCLI("", "local", "exec", parentA, "--", "sandbox-run", "status", childRun)
 			Expect(err).To(MatchError(ContainSubstring("run not found")))
+			_, err = runCLI("", "local", "exec", parentA, "--", "sandbox-run", "delete", childRun)
+			Expect(err).NotTo(HaveOccurred())
 
 			_, err = runCLI("", "local", "delete", parentA)
 			Expect(err).NotTo(HaveOccurred())
@@ -1286,6 +1305,8 @@ print("WORKER_CHECKS_OK", flush=True)
 			failedOut, err := runCLI("", "local", "exec", parent, "--", "sandbox-run", "output", childRun)
 			Expect(err).To(MatchError(ContainSubstring("409")))
 			Expect(failedOut).To(BeEmpty())
+			_, err = runCLI("", "local", "exec", parent, "--", "sandbox-run", "output", childRun, "failed.png")
+			Expect(err).To(MatchError(ContainSubstring("run output is only available after success")))
 
 			logs, err := runCLI("", "local", "logs", childRun)
 			Expect(err).NotTo(HaveOccurred())

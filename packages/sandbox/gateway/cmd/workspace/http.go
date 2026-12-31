@@ -17,6 +17,7 @@ import (
 const (
 	identityHeader  = "Tailscale-User-Login"
 	funnelHeader    = "Tailscale-Funnel-Request"
+	ownerHeader     = "Workspace-Owner"
 	maxRequestBytes = 64 << 10
 )
 
@@ -121,6 +122,12 @@ func (srv *server) publicHandler() http.Handler {
 		case path.Clean(r.URL.Path) != r.URL.Path:
 			writeError(w, httpError{http.StatusBadRequest, "invalid path"})
 		default:
+			w.Header().Set(ownerHeader, users[0])
+			// NOTE: the portal sends the user it shows, which can only refuse a request, never grant one.
+			if expected := r.Header.Values(ownerHeader); len(expected) > 0 && !slices.Equal(expected, users) {
+				writeError(w, httpError{http.StatusPreconditionFailed, "another user signed in, so nothing was changed; reload the page"})
+				return
+			}
 			protected.ServeHTTP(w, r)
 		}
 	})

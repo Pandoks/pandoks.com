@@ -53,8 +53,16 @@ case "${1:-}" in
   store | erase) exit 0 ;;
 esac
 
+# NOTE: persistent workspaces share this image without a gateway token, so let git try its other credentials.
+if [ ! -e /var/run/secrets/sandbox-gateway/token ]; then
+  [ "${1:-}" != get ] || exit 0
+  printf '%s\n' 'sandbox-github-token: only temporary sandboxes have GitHub access' >&2
+  exit 1
+fi
+
 token=$(
-  curl -sS --fail-with-body -X POST -H @- http://10.43.0.50:8080/github/token << EOF
+  curl -sS --noproxy '*' --connect-timeout 5 --max-time 20 --fail-with-body \
+    -X POST -H @- http://10.43.0.50:8080/github/token << EOF
 Authorization: Bearer $(cat /var/run/secrets/sandbox-gateway/token)
 EOF
 ) || {
@@ -154,9 +162,14 @@ case "${1:-} ${2:-}" in
   '-v '* | '--version '* | 'mcp add'*) ;;
   *)
     if [ -e /etc/workspace/run_token ] && [ ! -e "${marker}" ]; then
-      if /usr/local/lib/claude mcp add --scope user compute -- /usr/local/bin/compute-mcp < /dev/null > /dev/null; then
-        touch "${marker}" || printf '%s\n' 'Could not mark Claude compute setup complete.' >&2
-      fi
+      result=$(/usr/local/lib/claude mcp add --scope user compute -- /usr/local/bin/compute-mcp 2>&1 < /dev/null) || true
+      case "${result}" in
+        *'Added stdio MCP server compute '* | *'MCP server compute already exists '*)
+          mkdir -p "${marker%/*}" && touch "${marker}" \
+            || printf '%s\n' 'Could not mark Claude compute setup complete.' >&2
+          ;;
+        *) printf 'Could not add the Claude compute server: %s\n' "${result}" >&2 ;;
+      esac
     fi
     ;;
 esac
@@ -168,11 +181,29 @@ COPY --chmod=755 <<'SCRIPT' /usr/local/bin/opencode
 #!/bin/sh
 set -eu
 
-# NOTE: /etc/opencode and OPENCODE_CONFIG both outrank the user's global config, so step aside if that mentions compute.
-global="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/opencode}"
-if [ -e /etc/workspace/opencode.json ] && [ -z "${OPENCODE_CONFIG:-}" ] \
-  && ! grep -qs '"compute"' "${global}/opencode.json" "${global}/opencode.jsonc"; then
-  export OPENCODE_CONFIG=/etc/workspace/opencode.json
+# NOTE: OPENCODE_CONFIG outranks the user's global config and a running service keeps it, so link ours only while theirs has no compute.
+ours=/etc/workspace/opencode.json
+link="${XDG_STATE_HOME:-${HOME}/.local/state}/pandoks-workspace/opencode.json"
+if [ -e "${ours}" ] && [ "${OPENCODE_CONFIG:-${link}}" = "${link}" ] \
+  && mkdir -p "${link%/*}" && [ -w "${link%/*}" ] \
+  && { [ "$(readlink "${link}")" = "${ours}" ] || { [ ! -e "${link}" ] && [ ! -L "${link}" ]; }; }; then
+  global="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/opencode}"
+  if node - "${global}/opencode.json" "${global}/opencode.jsonc" 2> /dev/null << 'EOF'
+const { existsSync, readFileSync } = require('node:fs');
+for (const file of process.argv.slice(2).filter(existsSync)) {
+  const json = readFileSync(file, 'utf8')
+    .replace(/("(?:\\.|[^"\\])*")|\/\/.*|\/\*[^]*?\*\//g, '$1')
+    .replace(/("(?:\\.|[^"\\])*")|,(?=\s*[}\]])/g, '$1');
+  const { mcp } = JSON.parse(json);
+  if (mcp?.compute !== undefined || mcp?.servers?.compute !== undefined) process.exit(1);
+}
+EOF
+  then
+    [ -L "${link}" ] || ln -sT "${ours}" "${link}" || [ -L "${link}" ]
+  else
+    rm -f "${link}"
+  fi
+  export OPENCODE_CONFIG="${link}"
 fi
 
 exec /opt/agent-clis/node_modules/opencode/bin/opencode "$@"

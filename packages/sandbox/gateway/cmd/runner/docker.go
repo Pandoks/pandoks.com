@@ -127,6 +127,9 @@ func (cfg *config) createArgs(tool string) []string {
 
 func (d docker) checkContainers(ctx context.Context, cfg *config) error {
 	for _, tool := range cfg.tools() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		container, err := d.createContainer(ctx, cfg, tool)
 		if err != nil {
 			return fmt.Errorf("%s cannot run here: %w", tool, err)
@@ -179,7 +182,12 @@ func (d docker) runContainer(ctx context.Context, cfg *config, tool string, body
 	if err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, d.removeContainer(ctx, container)) }()
+	defer func() {
+		// NOTE: a successful start returns once --rm has removed the container, and removing it again can fail.
+		if err != nil {
+			err = errors.Join(err, d.removeContainer(ctx, container))
+		}
+	}()
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

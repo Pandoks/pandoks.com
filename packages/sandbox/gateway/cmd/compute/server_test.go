@@ -173,7 +173,6 @@ func TestFollowsTheOwnersToolGrants(t *testing.T) {
 
 func TestStartsAndFollowsARunWithoutDeletingIt(t *testing.T) {
 	client := startClient(t, `["ml-gpu"]`)
-	client.expectTools("ml-gpu")
 
 	for _, step := range []struct {
 		tool      string
@@ -185,6 +184,8 @@ func TestStartsAndFollowsARunWithoutDeletingIt(t *testing.T) {
 		{"list_runs", nil, `{"runs":[{"name":"run-abc123","phase":"Running","tool":"ml-gpu"}]}`, false},
 		{"run_status", map[string]any{"name": "run-abc123"}, `{"exitCode":null,"phase":"Running","reason":""}`, false},
 		{"save_output", map[string]any{"name": "run-abc123", "path": "/workspace/model.bin"}, `{"path":"/workspace/model.bin"}`, false},
+		{"ml-gpu", map[string]any{"input": "workspace/train.py"}, `path must be absolute: "workspace/train.py"`, true},
+		{"save_output", map[string]any{"name": "run-abc123", "path": "workspace/model.bin"}, `path must be absolute: "workspace/model.bin"`, true},
 		{"run_status", map[string]any{"name": "run-gone"}, "exit status 22: run not found", true},
 	} {
 		if text, isError := client.call(step.tool, step.arguments); text != step.want || isError != step.isError {

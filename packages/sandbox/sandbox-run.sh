@@ -19,8 +19,11 @@ KEEP_RUN="${MANAGED}"
 OUTPUT_FILE=''
 OUTPUT_TMP=''
 
+# NOTE: a closed stdout or stderr must fail the write instead of killing the shell before cleanup.
+trap '' PIPE
+
 die() {
-  printf 'sandbox-run: %s\n' "$1" >&2
+  printf 'sandbox-run: %s\n' "$1" >&2 || true
   exit "${2:-1}"
 }
 
@@ -48,9 +51,11 @@ check_name() {
 }
 
 workspace_path() {
-  workspace_path_target=$(realpath -- "$1") || exit 1
+  # NOTE: the trailing x keeps command substitution from stripping newlines that belong to the name.
+  workspace_path_target=$(realpath -- "$1" && printf x) || exit 1
+  workspace_path_target="${workspace_path_target%?x}"
   case "${workspace_path_target}" in
-    "${WORKSPACE_DIR}"/*) printf '%s\n' "${workspace_path_target}" ;;
+    "${WORKSPACE_DIR}"/*) ;;
     *) die "path must be under ${WORKSPACE_DIR}: $1" ;;
   esac
 }
@@ -62,10 +67,9 @@ output_path() {
   if [ -e "$1" ] || [ -L "$1" ]; then
     die "output path already exists: $1"
   fi
-  output_path_target=$(workspace_path "$1")
-  [ -d "${output_path_target%/*}" ] && [ -w "${output_path_target%/*}" ] \
-    || die "invalid output directory: $1"
-  printf '%s\n' "${output_path_target}"
+  workspace_path "$1"
+  OUTPUT_FILE="${workspace_path_target}"
+  [ -d "${OUTPUT_FILE%/*}" ] && [ -w "${OUTPUT_FILE%/*}" ] || die "invalid output directory: $1"
 }
 
 api() {
@@ -82,22 +86,28 @@ EOF
 }
 
 request() (
-  [ "$1" = POST ] || set -- "$@" --max-time 30
-  [ "$1" != GET ] \
-    || set -- "$@" --retry 5 --retry-connrefused --retry-max-time 30
+  request_method="$1"
+  request_path="$2"
+  shift 2
+  set -- --max-time 30 "$@"
+  [ "${request_method}" != GET ] \
+    || set -- --retry 5 --retry-connrefused --retry-max-time 30 "$@"
   request_tmp=$(mktemp)
   trap 'rm -f "${request_tmp}"' EXIT
-  if (api "$@" --fail-with-body -o "${request_tmp}"); then
+  if request_code=$(api "${request_method}" "${request_path}" "$@" \
+    --fail-with-body -o "${request_tmp}" -w '%{http_code}'); then
     cat "${request_tmp}"
   else
     request_status=$?
-    [ "${request_status}" -ne 22 ] || cat "${request_tmp}" >&2
-    exit "${request_status}"
+    [ "${request_status}" -ne 22 ] || cat "${request_tmp}" >&2 || true
+    # NOTE: a repeated DELETE finds no run once an earlier one succeeded without its reply arriving.
+    [ "${request_method}:${request_code}" = DELETE:404 ] || exit "${request_status}"
   fi
 )
 
 cleanup() {
   cleanup_status=$?
+  set +e
   trap '' HUP INT TERM
   if [ -n "${CHILD_PID}" ]; then
     kill "${CHILD_PID}" 2> /dev/null || true
@@ -110,7 +120,7 @@ cleanup() {
     printf '  sandbox-run status %s\n' "${BLOCKING_RUN}" >&2
     printf '  sandbox-run output %s OUTPUT\n' "${BLOCKING_RUN}" >&2
     printf '  sandbox-run delete %s\n' "${BLOCKING_RUN}" >&2
-  elif ! (api DELETE "/v1/runs/${BLOCKING_RUN}" --fail --max-time 5) > /dev/null; then
+  elif ! request DELETE "/v1/runs/${BLOCKING_RUN}" --max-time 5 > /dev/null; then
     printf 'sandbox-run: could not delete %s\n' "${BLOCKING_RUN}" >&2
     [ "${cleanup_status}" -ne 0 ] || exit 1
   fi
@@ -128,11 +138,15 @@ fetch_output() {
   set -- --fail
   if [ -n "${OUTPUT_FILE}" ]; then
     OUTPUT_TMP=$(mktemp "${OUTPUT_FILE%/*}/.sandbox-run.XXXXXX")
-    set -- "$@" -o "${OUTPUT_TMP}" --retry 5 --retry-connrefused --retry-max-time 30
+    set -- --fail-with-body -o "${OUTPUT_TMP}" --retry 5 --retry-connrefused --retry-max-time 30
   fi
   api GET "/v1/runs/${fetch_output_run}/output" "$@" &
   CHILD_PID=$!
-  wait "${CHILD_PID}" || die "output retrieval failed for ${fetch_output_run}" $?
+  wait "${CHILD_PID}" || {
+    fetch_output_status=$?
+    [ -z "${OUTPUT_TMP}" ] || [ "${fetch_output_status}" -ne 22 ] || cat "${OUTPUT_TMP}" >&2 || true
+    die "output retrieval failed for ${fetch_output_run}" "${fetch_output_status}"
+  }
   CHILD_PID=''
   if [ -n "${OUTPUT_FILE}" ]; then
     ln -T -- "${OUTPUT_TMP}" "${OUTPUT_FILE}"
@@ -144,7 +158,8 @@ case "${1:-}" in
   -h | --help) usage 0 ;;
   --list)
     [ $# -eq 1 ] || usage 1
-    request GET /v1/tools
+    # NOTE: MCP clients list tools at startup and time out if this waits for the gateway to return.
+    request GET /v1/tools --retry 0 --max-time 5
     exit
     ;;
   runs)
@@ -169,7 +184,7 @@ case "${1:-}" in
     if [ $# -eq 2 ]; then
       api GET "/v1/runs/$2/output" --fail
     fi
-    OUTPUT_FILE=$(output_path "$3")
+    output_path "$3"
     trap_cleanup
     fetch_output "$2"
     exit 0
@@ -186,33 +201,41 @@ case "${detach}:$#" in
 esac
 check_name tool "$1"
 if [ $# -ge 2 ]; then
-  input=$(workspace_path "$2")
+  workspace_path "$2"
+  input="${workspace_path_target}"
   [ -f "${input}" ] || die "expected regular input file: $2"
   if [ $# -eq 3 ]; then
-    OUTPUT_FILE=$(output_path "$3")
+    output_path "$3"
   fi
   exec < "${input}"
 fi
 
-body=$(request POST "/v1/runs/$1" -T - -H 'Content-Type: application/octet-stream') || {
+body=$(api POST "/v1/runs/$1" --fail-with-body -T - -H 'Content-Type: application/octet-stream') || {
   submit_status=$?
-  if [ "${MANAGED}" -eq 1 ] && [ "${submit_status}" -ne 22 ]; then
+  [ -z "${body}" ] || printf '%s\n' "${body}" >&2 || true
+  [ "${submit_status}" -ne 22 ] || exit 22
+  if [ "${MANAGED}" -eq 1 ]; then
     die 'no reply to the submission; check "sandbox-run runs" before retrying' "${submit_status}"
   fi
-  exit "${submit_status}"
+  die 'no reply to the submission; the run may have started' "${submit_status}"
 }
 run=$(printf '%s' "${body}" | jq -r '.name // empty')
 check_name run "${run}"
+BLOCKING_RUN="${run}"
+trap_cleanup
 if [ "${detach}" -eq 1 ]; then
+  KEEP_RUN=1
   printf '%s\n' "${run}"
+  BLOCKING_RUN=''
   exit 0
 fi
 
-BLOCKING_RUN="${run}"
-trap_cleanup
-
 while :; do
-  poll=$(request GET "/v1/runs/${run}") || die "status poll failed for ${run}" $?
+  poll=$(request GET "/v1/runs/${run}") || {
+    poll_status=$?
+    KEEP_RUN=1
+    die "status poll failed for ${run}" "${poll_status}"
+  }
   state=$(printf '%s' "${poll}" | jq -r '
     if .phase == "Pending" or .phase == "Running" then "wait"
     elif .phase == "Succeeded" and (.exitCode // 0) == 0 then "ok"
@@ -227,17 +250,23 @@ while :; do
       wait "${CHILD_PID}" || true
       CHILD_PID=''
       ;;
-    ok) break ;;
+    ok)
+      KEEP_RUN=1
+      break
+      ;;
     phase=*)
       KEEP_RUN=0
       die "run ${run} failed (${state})"
       ;;
-    *) die "unexpected status for ${run}: ${poll}" ;;
+    *)
+      KEEP_RUN=1
+      die "unexpected status for ${run}: ${poll}"
+      ;;
   esac
 done
 
 fetch_output "${run}"
-# NOTE: redirected stdout can point to an ephemeral file or a disconnected SSH client.
-if [ -n "${OUTPUT_FILE}" ]; then
+# NOTE: a workspace's redirected stdout can point to an ephemeral file or a disconnected SSH client.
+if [ "${MANAGED}" -eq 0 ] || [ -n "${OUTPUT_FILE}" ]; then
   KEEP_RUN=0
 fi
