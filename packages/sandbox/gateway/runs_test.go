@@ -848,7 +848,6 @@ func TestListenersKeepWorkspaceAndSandboxTokensApart(t *testing.T) {
 		{"workspace pod with an agent token", http.MethodPost, h.agentSrv.URL + "/v1/runs/blender", "tok-ws-a", 403},
 		{"agent pod with a workspace token", http.MethodPost, h.workspaceSrv.URL + "/v1/runs/blender", "runs-agent", 403},
 		{"worker pod with a workspace token", http.MethodPost, h.workspaceSrv.URL + "/v1/runs/blender", "runs-" + run, 403},
-		{"GitHub on workspace API", http.MethodPost, h.workspaceSrv.URL + "/github/token", "runs-ws-a", 404},
 		{"LLM on workspace API", http.MethodPost, h.workspaceSrv.URL + "/v1/messages", "runs-ws-a", 404},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

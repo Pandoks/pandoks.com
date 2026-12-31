@@ -51,11 +51,11 @@ the **bootstrap layer** at `k3s/bootstrap/<env>` instead (helm charts, CRDs, bas
 two are separate kustomize paths — to deploy a fresh cluster end-to-end, run
 `deploy <env> --bootstrap` first, then `deploy <env>` again without the flag.
 
-| Environment | Description                                                                                                                                                                                        |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `local`     | Local k3d cluster. ImageRegistry: `local-registry:5000`, ImageTag: `latest`. Reads the `dev` stack.                                                                                                |
-| `dev`       | Dev cloud cluster. ImageRegistry: `ghcr.io/pandoks`, ImageTag: sanitized branch name (non-`[a-zA-Z0-9._-]` runs -> `-` per `docker/metadata-action`, or `latest` on `main`/`master`). Reads `dev`. |
-| `prod`      | Production cloud cluster. ImageRegistry: `ghcr.io/pandoks`, ImageTag: `latest`. Reads `production`.                                                                                                |
+| Environment | Description                                                                                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `local`     | Local k3d cluster. ImageRegistry: `local-registry:5000`, ImageTag: `latest`.                                                                                                          |
+| `dev`       | Dev cloud cluster. ImageRegistry: `ghcr.io/pandoks`, ImageTag: sanitized branch name (non-`[a-zA-Z0-9._-]` runs -> `-` per `docker/metadata-action`, or `latest` on `main`/`master`). |
+| `prod`      | Production cloud cluster. ImageRegistry: `ghcr.io/pandoks`, ImageTag: `latest`.                                                                                                       |
 
 | Option         | Description                                                                  |
 | -------------- | ---------------------------------------------------------------------------- |
@@ -69,15 +69,15 @@ using `--dry-run`).
 
 ### Template Variables
 
-The `deploy` command renders templates with these substitutions before applying:
+The `deploy` command renders templates with these substitutions before applying; it reads no Pulumi
+stack or AWS, since External Secrets Operator syncs every secret
+([k3s/README.md](../../k3s/README.md#secrets)):
 
-| Variable                | Description                                    |
-| ----------------------- | ---------------------------------------------- |
-| `${ImageRegistry}`      | Container registry (local-registry or GHCR).   |
-| `${ImageTag}`           | Image tag (`latest` or sanitized branch name). |
-| `${IsLocal}`            | `'true'` or `'false'` for conditional logic.   |
-| `${<Output>}`           | Any Pulumi stack output by name.               |
-| `${<Secret> \| base64}` | Base64 encode a secret value.                  |
+| Variable           | Description                                  |
+| ------------------ | -------------------------------------------- |
+| `${ImageRegistry}` | Container registry (local-registry or GHCR). |
+| `${ImageTag}`      | Image tag (latest or sanitized branch name). |
+| `${IsLocal}`       | `'true'` or `'false'` for conditional logic. |
 
 ## sandbox
 
@@ -107,12 +107,7 @@ volumes.** Manage [SSH workspaces](../../packages/sandbox/README.md#ssh-access) 
 | `--detach`      | `run`           | Submit `<command>` to the cold `sandbox-run` pool without waiting.                                                                   |
 | `--follow`/`-f` | `logs`          | Stream logs until the container exits.                                                                                               |
 | `--ttl`         | `create`, `run` | Lifetime from claim creation (`<N><s\|m\|h>`, default `1h`). Expiry deletes the sandbox. Dates after 9999 are invalid.               |
-| `--repo`        | `create`, `run` | GitHub repository name without the owner (`[A-Za-z0-9._-]+` except `.` and `..`). Repeat for each repository.                        |
 | `--tool`        | `create`, `run` | Async worker tool name (lowercase DNS label, not `run`). Repeat for each tool; sets `sandbox.pandoks.com/tools` (absent by default). |
-
-On dev, `--repo` grants every process in the sandbox read access to the named repositories in the
-GitHub App installation. Git over HTTPS uses the [gateway](../../packages/sandbox/README.md#gateway)
-automatically. Local records the names but has no GitHub App.
 
 `--tool` sets `sandbox.pandoks.com/tools` on the `SandboxClaim`; the gateway controls which tool
 names are enabled (`ardia`, `blender`, `blender-gpu`, `ml-gpu`, and `video-frame`). `tool <name>`
@@ -218,7 +213,6 @@ partway, create another new workspace and try again.
 
 ```sh
 ./scripts/cluster/main.sh sandbox local run --ttl 15m -- sh -c 'uname -a && git clone --depth 1 https://github.com/octocat/Hello-World.git /workspace/hello && ls /workspace/hello'
-./scripts/cluster/main.sh sandbox dev run --repo example -- git clone https://github.com/OWNER/example.git
 
 claim=$(./scripts/cluster/main.sh sandbox local run --detach --ttl 10m -- sh -c 'echo hello && uname -a')
 ./scripts/cluster/main.sh sandbox local logs "${claim}" --follow
@@ -273,8 +267,6 @@ pnpm --silent cluster sandbox dev delete "${parent}"
 ```
 
 ### Local k3d Cluster
-
-`local` and `dev` read shared cluster outputs from the `dev` Pulumi stack.
 
 ```sh
 # Start dependencies and create the k3d cluster

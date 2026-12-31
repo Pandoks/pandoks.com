@@ -29,8 +29,6 @@ func main() {
 	workspaceHosts := make(map[string]struct{})
 	tools := make(map[string]struct{})
 	var llmUpstream, llmDialAddr, llmAPIKey string
-	var githubAppID, githubInstallationID int64
-	var githubPrivateKey string
 
 	flag.Func("allow-host", "allowed exact egress hostname (repeatable)", func(host string) error {
 		allowlist[strings.ToLower(host)] = struct{}{}
@@ -50,9 +48,6 @@ func main() {
 	flag.StringVar(&llmUpstream, "llm-upstream", "", "base URL of the LLM upstream (empty disables forwarding)")
 	flag.StringVar(&llmDialAddr, "llm-dial-addr", "", "host:port for dialing the LLM upstream")
 	flag.StringVar(&llmAPIKey, "llm-api-key", "", "API key injected into upstream LLM requests")
-	flag.Int64Var(&githubAppID, "github-app-id", 0, "GitHub App ID")
-	flag.Int64Var(&githubInstallationID, "github-installation-id", 0, "GitHub App installation ID")
-	flag.StringVar(&githubPrivateKey, "github-private-key", "", "GitHub App private key PEM under /var/run/secrets")
 	flag.Parse()
 
 	if len(allowlist) == 0 {
@@ -68,17 +63,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
-	tokens, err := newGitHubTokens(kube, secrets, githubAppID, githubInstallationID, githubPrivateKey)
-	if err != nil {
-		log.Fatalf("sandbox-gateway: %v", err)
-	}
 	runs, err := newRunGateway(kube, runDataDir, tools)
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
 
 	api := http.NewServeMux()
-	api.Handle("POST /github/token", tokens)
 	runs.registerRunRoutes(api, runs.authenticateAgent)
 	api.Handle("/", llmHandler)
 

@@ -7,7 +7,9 @@ named targets. `gateway/Dockerfile` builds `sandbox-gateway`. The API and SSH re
 `workspace-ardia` sidecar image from `ardia/Dockerfile`.
 
 `pnpm` is a Corepack shim that needs registry egress on first use to fetch the version named in the
-repository's `packageManager` field. Manage sandboxes with
+repository's `packageManager` field. `claude` works the same way: its first run in each home
+directory downloads the pinned release (about 300 MB) through the gateway and checks its SHA-256, so
+the public images do not contain the binary. Manage sandboxes with
 [`pnpm cluster sandbox`](../../scripts/cluster/README.md#sandbox).
 
 ```sh
@@ -392,7 +394,8 @@ owner's work.
 ### Offline claims
 
 Native claims deny ingress and egress, including DNS and the gateway. They receive no gateway token
-or model credentials. Provider sign-in and remote model calls are unavailable.
+or model credentials. Provider sign-in, remote model calls and the `claude` download are
+unavailable.
 
 Create a claim without `spec.lifecycle.shutdownTime` for no expiry. The CLI's `create` and `run`
 still create temporary sandboxes. For dev, replace `k3d-local-cluster` with
@@ -448,14 +451,6 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   `ANTHROPIC_DEFAULT_*_MODEL` aliases to `api/` models so default `claude` invocations pass that
   check. `k3s/overlays/dev/` adds the upstream flags and the Tailscale egress Service. On `local`,
   no upstream is configured and valid requests return `503`.
-- **GitHub tokens (`:8080`)**: `sandbox-github-token` sends the projected ServiceAccount token to
-  `POST /github/token`. The gateway verifies its `sandbox-gateway` audience and pod binding with
-  TokenReview, follows the pod's Sandbox and SandboxClaim owners, and requests a one-hour GitHub App
-  token with `contents: read` for the claim's `sandbox.pandoks.com/github-repositories` names.
-  Invalid identity returns `401`, missing or invalid repository names `403`, an unconfigured App
-  (local) `503`, and a failed Kubernetes or GitHub request `502`. Git uses the helper automatically
-  for `https://github.com`. For the GitHub CLI, run
-  `GH_TOKEN="$(sandbox-github-token)" gh repo view OWNER/REPO`.
 - **Personal devices (`:8083`)** receive work through `workspace-access`. The gateway checks the
   runner credential, owner, running workspace, tool grant and `sandbox.pandoks.com/device-by-tool`
   assignment. Removing the tool or changing its assignment cancels unfinished work on revalidation,
@@ -468,14 +463,17 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   `POST /v1/runs/{tool}`, `GET /v1/runs/{name}`, `GET /v1/runs/{name}/output` (only after
   `Succeeded` with `exitCode` 0 for cluster workers or `null` for devices), and
   `DELETE /v1/runs/{name}`. Managed workspaces can also list accessible runs with `GET /v1/runs`.
-  They use a projected pod token at `/etc/workspace/run_token` with audience `workspace-runs`. The
-  gateway checks `sandbox.pandoks.com/tools` on the managed Sandbox or the temporary job's
-  SandboxClaim. Workers authenticate on `:8081` for `GET /input` and `PUT /output`. The gateway
-  removes `input` after storing the output and accepts repeat uploads only for identical bytes. Each
-  worker request rechecks the live parent's grant. Temporary jobs allow one active or retained run
-  **total**. Managed workspaces allow one active or failed run per tool (`409` on conflict). Cluster
-  `run-*` claims target `sandbox-<tool>` (`envVarsInjectionPolicy: Disallowed`,
-  `failedPodPolicy: Retain`, `restartPolicy: Never`), carry a non-controller `ownerReference` and
+  They use a projected pod token at `/etc/workspace/run_token` with audience `workspace-runs`.
+  Temporary jobs use `/var/run/secrets/sandbox-gateway/token` with audience `sandbox-gateway`. The
+  gateway verifies the audience and pod binding with TokenReview, follows the pod's owners to the
+  managed Sandbox or SandboxClaim (`401` or `403` on failure), then checks
+  `sandbox.pandoks.com/tools` on the managed Sandbox or the temporary job's SandboxClaim. Workers
+  authenticate on `:8081` for `GET /input` and `PUT /output`. The gateway removes `input` after
+  storing the output and accepts repeat uploads only for identical bytes. Each worker request
+  rechecks the live parent's grant. Temporary jobs allow one active or retained run **total**.
+  Managed workspaces allow one active or failed run per tool (`409` on conflict). Cluster `run-*`
+  claims target `sandbox-<tool>` (`envVarsInjectionPolicy: Disallowed`, `failedPodPolicy: Retain`,
+  `restartPolicy: Never`), carry a non-controller `ownerReference` and
   `sandbox.pandoks.com/parent-uid` label for the workspace Sandbox or temporary claim, expire after
   an hour (or sooner at the temporary claim's shutdown time) with `ttlSecondsAfterFinished: 300`,
   and enforce `activeDeadlineSeconds` (`2700` / 45m for tool workers). Deleting or expiring the
@@ -484,16 +482,15 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   `logs <run>` inspect worker claims directly.
 
 **Network and RBAC:** `sandbox-worker` pods (`blender`, `blender-gpu`, `ml-gpu`, `video-frame`) can
-only connect to `sandbox-gateway:8081` (no `:3128` internet egress, no `:8080` LLM/GitHub/runs API,
-no DNS). `sandbox-ardia` pods also carry `app.kubernetes.io/component=ardia` and can reach
-allowlisted HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Gateway
-RBAC grants `create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
+only connect to `sandbox-gateway:8081` (no `:3128` internet egress, no `:8080` LLM/runs API, no
+DNS). `sandbox-ardia` pods also carry `app.kubernetes.io/component=ardia` and can reach allowlisted
+HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Gateway RBAC grants
+`create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
 `get,list,create,delete` on `sandboxclaims` in `sandbox`.
 
 Each egress proxy has 512 tunnel slots. Gateway clients share 8 LLM request slots and 8 concurrent
 run transfer slots, so if one sandbox holds all slots of a kind, others get `503` for those requests
-until that sandbox finishes, is deleted, or expires. `/github/token` has no request cap, so one
-sandbox can exhaust the App's GitHub rate limit for all. Very large requests from one sandbox can
+until that sandbox finishes, is deleted, or expires. Very large requests from one sandbox can
 exhaust gateway memory and force a restart, dropping every sandbox's connections for a few seconds.
 
 ## Tool Workers

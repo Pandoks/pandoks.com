@@ -1060,6 +1060,18 @@ EOF`), "\n")
 		expectViewerOnlyOverSSH(bobConfig, bob)
 	})
 
+	It("runs Claude Code in a project and offers it to T3", func() {
+		mustSSH(aliceConfig, alice.SSH.Host, `set -eu
+git init -q /workspace/claude
+cd /workspace/claude
+claude mcp add --scope project probe -- true
+jq -e .mcpServers.probe .mcp.json
+t3 serve --host 127.0.0.1 --port 3773 "${PWD}" >/tmp/t3.log 2>&1 &
+t3_pid=$!
+timeout 90 sh -c 'until jq -e .installed ~/.t3/caches/claudeAgent.json; do sleep 1; done' >/dev/null 2>&1
+kill "${t3_pid}"`)
+	})
+
 	It("replaces a key in the running pod without changing its host key", func() {
 		podUID, retiredConfig := readPodUID(alice.ID), aliceConfig
 		aliceConfig = writeSSHConfig(alice, aliceRotatedKey)
@@ -1209,5 +1221,16 @@ configMapGenerator:
 		Expect(err).To(MatchError(ContainSubstring("Permission denied (publickey)")))
 		Expect(mustSSH(bobConfig, bob.SSH.Host, "echo reached")).To(Equal("reached"))
 		expectDeleted(bobLogin, bob.ID, "home", "workspace", "ardia-profile")
+	})
+
+	It("runs Claude Code on the Blender image", func() {
+		key := newKey("blender")
+		private = create(aliceLogin, "e2e-blender", "blender", key, nil)
+		private = waitForState(aliceLogin, private.ID, "running")
+		config := writeSSHConfig(private, key)
+		Eventually(func() (string, error) {
+			return runSSH(config, private.SSH.Host, "echo reached")
+		}).Should(Equal("reached\n"))
+		mustSSH(config, private.SSH.Host, "claude --version")
 	})
 })

@@ -34,18 +34,19 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    included. If production needs a manual fix, even when I say ship now, propose the exact command,
    target, and effect, then wait.
 2. **Deploying a stack by accident.** Pass `--stack <stack>` to every `pulumi` command; mine is
-   `pandoks` (`pnpm cluster deploy` always uses `dev` for `local`/`dev` and `production` for
-   `prod`). `mise.toml` defaults `AWS_PROFILE=pandoks-dev` and `Pulumi.{production,dev}.yaml` pin
-   `aws:allowedAccountIds` to their AWS member accounts. For the site, run
-   `pnpm exec portless doctor` before `pnpm --filter web dev`, which can start a missing proxy with
-   `sudo`; if doctor prints a `warn` or `fail` line (it exits 0 on a stopped proxy), give me its fix
-   instead of starting the proxy or working around it with `PORTLESS=0`, `--force`, or `sudo`. If
-   portless says the host is already registered, use `pnpm exec portless get web` only if that
-   process runs from this checkout; otherwise tell me. `pulumi preview` changes nothing, but
-   `pulumi up` on `dev` with zero nodes deletes Tailscale devices tagged for `dev`. Run `pulumi up`,
-   `refresh`, `destroy`, or `stack init` only when I ask. If AWS credentials are missing or expired,
-   ask me to run `pnpm sso` (on device-login hosts: `./scripts/setup.sh --device [<device-name>]` to
-   renew the cert, or `pnpm sso --profile pandoks-production` for prod).
+   `pandoks`. `mise.toml` defaults `AWS_PROFILE=pandoks-dev` and `Pulumi.{production,dev}.yaml` pin
+   `aws:allowedAccountIds` to their AWS member accounts. `Pulumi.yaml` points at the non-production
+   state bucket; `mise -E production exec -- <cmd>` loads production's bucket and AWS profile from
+   `mise.toml`. For the site, run `pnpm exec portless doctor` before `pnpm --filter web dev`, which
+   can start a missing proxy with `sudo`; if doctor prints a `warn` or `fail` line (it exits 0 on a
+   stopped proxy), give me its fix instead of starting the proxy or working around it with
+   `PORTLESS=0`, `--force`, or `sudo`. If portless says the host is already registered, use
+   `pnpm exec portless get web` only if that process runs from this checkout; otherwise tell me.
+   `pulumi preview` changes nothing, but `pulumi up` on `dev` with zero nodes deletes Tailscale
+   devices tagged for `dev`. Run `pulumi up`, `refresh`, `destroy`, or `stack init` only when I ask.
+   If AWS credentials are missing or expired, ask me to run `pnpm sso` (on device-login hosts:
+   `./scripts/setup.sh --device [<device-name>]` to renew the cert, or
+   `pnpm sso --profile pandoks-production` for prod).
 3. **Editing my checkout from an experiment.** Use absolute paths in experiment copies;
    `mise exec -C <dir>` runs inside `<dir>`, so never point it at my checkout. Leave my staged and
    unstaged changes alone.
@@ -53,8 +54,8 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
    `pnpm cluster k3d up` does, so save `kubectl config current-context` first and switch back.
    Target k3d with `kubectl --context k3d-local-cluster` and
    `printf 'y\n' | mise exec -- pnpm cluster deploy local --kubeconfig "$(mise exec -- k3d kubeconfig write local-cluster)"`.
-5. **Leaking secrets.** `--show-secrets` output, `pulumi config get` of a secret, SSM `/pulumi/` and
-   `/device-login/` values, and `pnpm cluster deploy --dry-run` output are real credentials: never
+5. **Leaking secrets.** `--show-secrets` output, `pulumi config get` of a secret, SSM `/pulumi/`,
+   `/kubernetes/`, and `/device-login/` values, and cluster `Secret`s are real credentials: never
    print, commit, or paste them, and inspect manifests with `kustomize build`. New secrets go in
    `infra/secrets.ts`; a missing value fails every preview and deploy of its stack, so set yours
    with `pulumi config set --secret --raw --stack <stack> <Name> < <file>` and ask me for
@@ -72,14 +73,16 @@ import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it,
 - Merging to `main` runs `deploy-infra.yaml`: `pulumi up --refresh --run-program --stack production`
   for `Pulumi.yaml`, `Pulumi.production.yaml`, `.github/actions/setup-mise/`, `mise.toml`, root
   `package.json`/`pnpm-lock.yaml`/`pnpm-workspace.yaml`/`tsconfig.json`, `infra/`,
-  `packages/infra/`, `apps/` (except `example`), and `packages/svelte/`, plus an Argo hard refresh
-  and wait for Synced and Healthy when Pulumi deploys or `k3s/`, `apps/*/kube/`, or
-  `scripts/cluster/` change. Pages builds `apps/web` when a change matches `pathIncludes` in
-  `infra/website.ts`. Argo auto-syncs everything `k3s/overlays/prod` renders but never prunes:
-  deleted resources stay until pruned.
+  `packages/infra/`, `apps/` (except `example`), and `packages/svelte/`, which then writes the
+  External Secrets access key into prod, plus an Argo hard refresh and wait for Synced and Healthy
+  when `k3s/`, `apps/*/kube/`, or `scripts/cluster/` change. Pages builds `apps/web` when a change
+  matches `pathIncludes` in `infra/website.ts`. Argo auto-syncs everything `k3s/overlays/prod`
+  renders but never prunes: deleted resources stay until pruned.
 - `production` deploys to `pandoks-production`, `dev` and personal stacks deploy to `pandoks-dev`.
   `production` and `dev` are shared stages (cluster, runners, backups, GitHub env); personal stacks
   get `STAGE_NAME = <stack>` (`api.<stack>.pandoks.com`) and only provision per-stack app infra.
+- The mobile template's native builds skip when the same inputs already passed on the branch or
+  `main`; to force one, delete the cache entry its lookup step names and rerun the job.
 - Labeled PR previews are planned (#115), not built. Keep two cloud clusters, prod and dev: no
   staging tier, promotion step, or per-PR cluster.
 - PRs get no infra diff: `pulumi preview` decrypts every secret, so never run it with production
@@ -92,11 +95,12 @@ system-wide. Agent shells usually don't activate mise, so `pnpm` is missing and 
 are unpinned globals; run repo commands, `kubectl` included, as `mise exec -- <cmd>` from inside the
 checkout.
 
-- `./scripts/setup.sh` sets up tools/deps and AWS login (`.aws/config` via `mise`;
-  `--device [<name>]` enrolls/renews a dev host in `~/.pandoks/device-login/`, updates
-  `Pulumi.dev.yaml`, runs a targeted `pulumi up --stack dev`, and logs out of SSO);
-  `./scripts/bootstrap.sh` (mine to run) creates KMS keys, SSM R2 tokens, R2 bucket, prod CI role,
-  missing `production`/`dev` stacks, and the device-login CA.
+- `./scripts/setup.sh` sets up tools (including `aws_signing_helper` via mise), deps and AWS login.
+  `--device [<name>] [--days <1-3650>]` enrolls/renews a dev host in `~/.pandoks/device-login/`,
+  renewing on rerun when `<30` days remain or forcing reissue when `--days` is passed, updates
+  `Pulumi.dev.yaml` and runs a targeted `pulumi up --stack dev` when needed, and logs out of SSO if
+  used. `./scripts/bootstrap.sh` (mine to run) creates KMS keys, SSM R2 tokens, R2 buckets, prod CI
+  role, missing `production`/`dev` stacks, and the device-login CA.
 - `pnpm format <js|go|shell|all>` writes; `pnpm format check <...>` checks.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
@@ -115,8 +119,7 @@ checkout.
   cluster and again without. `pnpm local:destroy` tears it down. See `scripts/cluster/README.md` and
   `k3s/README.md`.
 - Sandboxes: `pnpm cluster sandbox <local|dev> <create|exec|run|tool|status|logs|list|delete>`.
-  Repeat `--repo <name>` (GitHub reads on dev) or `--tool <name>` (workers) on `create` or `run`
-  (see `scripts/cluster/README.md`).
+  Repeat `--tool <name>` (workers) on `create` or `run` (see `scripts/cluster/README.md`).
 - [Persistent workspaces](packages/sandbox/README.md#persistent-workspaces) use offline claims or
   API-managed Sandboxes with SSH on local and dev. Deleting either removes its home and project
   files. `pnpm cluster workspace <init|save|watch|list|restore>` keeps SSH workspace snapshots on
@@ -127,11 +130,11 @@ checkout.
 - Prove changes through their real entry point:
   - Cluster behavior (`k3s/`, `apps/*/kube`, charts, cluster images): render, deploy to local k3d,
     and exercise it, including the failure paths you touched. k3d has no ArgoCD and skips
-    `k3s/overlays/cluster` (Tailscale operator, upgrade controller); for those, render the `dev` and
-    `prod` overlays and build the image instead of forcing them onto k3d. Run a changed chart's e2e
-    suite if present. Run `packages/sandbox/e2e` for `packages/sandbox`, `k3s/overlays/sandbox`,
-    `k3s/overlays/workspace-access`, `k3s/overlays/local/sandbox-patch.yaml`,
-    `k3s/bootstrap/sandbox`, or the k3d sandbox hook.
+    `k3s/overlays/shared` (AWS secret store, Tailscale operator, upgrade controller); for those,
+    render the `dev` and `prod` overlays and build the image instead of forcing them onto k3d. Run a
+    changed chart's e2e suite if it has one, and `packages/sandbox/e2e` for `packages/sandbox`,
+    `k3s/overlays/sandbox`, `k3s/overlays/workspace-access`,
+    `k3s/overlays/local/sandbox-patch.yaml`, `k3s/bootstrap/sandbox`, or the k3d sandbox hook.
   - `scripts/`: run the real CLI for each result and failure path you touched, argument errors
     included.
   - `infra/`, `packages/infra/`, or `Pulumi.yaml`: full `pnpm check` plus scoped lint after the last
@@ -163,6 +166,21 @@ Before calling infra, cluster, or tooling work done, check:
   versions (`pnpm add -E`). Pin each copy of a shared version and let Renovate sync them; never read
   or symlink one from another. Gate risky bumps behind Dependency Dashboard approval instead of
   disabling or capping them.
+
+## Root README style
+
+- Center only the hero header and footer. Hero uses the project icon, name, concise description,
+  linked badges, and short `<samp>` navigation links in page order. Keep the body left-aligned.
+- Keep the root README self-contained for developer, device, and admin workflows (use same-page
+  links instead of sending readers across files). Keep everyday commands visible at top level; tuck
+  infrequent admin, optional, and recovery procedures into a small set of `<details>` dropdowns.
+- Keep both visible sections and open dropdowns light and scannable: one line of context, copyable
+  `sh`/`zsh`-safe command blocks (no inline comments or shell-redirection placeholders; separate
+  setup, teardown, and recovery), bullets for prerequisites, numbered steps for ordered actions,
+  two-column tables for choices/references, and GitHub alerts for consequences. No dense paragraphs,
+  emoji, diagrams, or decorative clutter.
+- Check the rendered page at phone and desktop widths (collapsed and expanded). Verify links and
+  shell blocks, and keep navigation and tables within the viewport.
 
 ## Code style
 
@@ -250,7 +268,8 @@ that can't happen, or for compatibility code for old data or deploy order during
 - An attacker-controlled `${{ }}` value, like a branch name or PR title, in `run:` instead of
   `env:`.
 - A real secret value in code, manifests, values, logs, or workflow output. References like
-  `infra/secrets.ts` names, `${...}` placeholders, and `${{ secrets.* }}` are fine.
+  `infra/secrets.ts` names, ExternalSecret keys, `${...}` placeholders, `${{ secrets.* }}`, and the
+  local fake store's placeholders are fine.
 - A swallowed failure in CI checks, scans, builds, or deploys, such as `|| true`, ignored exit
   codes, Trivy `exit-code: '0'`, or `continue-on-error`. Safe path: let the step fail. Intended
   exception: a known upstream bug with a `TODO:` linking the issue. Lint suppressions like
@@ -259,9 +278,12 @@ that can't happen, or for compatibility code for old data or deploy order during
   skipped path-filtered job still passes its required check:
   - a new `infra/` module outside `infra/index.ts`'s import graph;
   - a new app `kube/` directory missing from `k3s/base/apps`;
-  - a new `${...}` manifest placeholder with no matching stack output or computed variable in
-    `scripts/cluster/deploy.sh`, which `pnpm cluster deploy` and Argo apply as literal text (fine
-    for shell variables in embedded scripts);
+  - a new `${...}` manifest placeholder with no computed variable in `scripts/cluster/deploy.sh`,
+    which `pnpm cluster deploy` and Argo apply as literal text (fine for shell variables in embedded
+    scripts);
+  - a new ExternalSecret `remoteRef.key` with no `createClusterSecret` in `infra/`, or, if the
+    `local` overlay renders it, no entry in the local fake store
+    `k3s/overlays/local/cluster-secrets.yaml`, so it never syncs;
   - a new first-party image or chart missing from `changes.yaml`'s path filters or matrix, or from
     the `branch-cleanup.yaml` and `maintenance.yaml` matrices, or a new first-party image missing
     from the `security-audit.yaml` scan;

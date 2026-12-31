@@ -18,10 +18,10 @@ patches:
     patch: |-
       - op: add
         path: /spec/template/spec/containers/0/args/-
-        value: --host=${StageName}-workspaces.tailb2c81d.ts.net
+        value: --host=dev-workspaces.tailb2c81d.ts.net
       - op: add
         path: /spec/template/spec/containers/0/args/-
-        value: --relay-address=${StageName}-workspace-ssh.tailb2c81d.ts.net:22
+        value: --relay-address=dev-workspace-ssh.tailb2c81d.ts.net:22
   - target:
       version: v1
       kind: Service
@@ -31,8 +31,8 @@ patches:
         path: /metadata/annotations
         value:
           tailscale.com/expose: 'true'
-          tailscale.com/hostname: ${StageName}-workspace-ssh
-          tailscale.com/tags: tag:k8s,tag:${StageName}
+          tailscale.com/hostname: dev-workspace-ssh
+          tailscale.com/tags: tag:k8s,tag:dev
   - target:
       kind: NetworkPolicy
       name: workspace-access

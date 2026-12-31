@@ -50,3 +50,7 @@ spec:
       serviceMonitor:
         enabled: true
         interval: 30s
+        # NOTE: hides the empty server slots HAProxy Ingress keeps for scaling
+        params:
+          no-maint:
+            - empty

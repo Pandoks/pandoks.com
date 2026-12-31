@@ -118,7 +118,7 @@ func (api apiClient) request(ctx context.Context, method, path, bearer string, i
 		body = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, api.baseURL+path, body) // #nosec G704 -- baseURL is fixed to Kubernetes/GitHub API and path segments are validated DNS names
+	req, err := http.NewRequestWithContext(ctx, method, api.baseURL+path, body) // #nosec G704 -- baseURL is fixed to the Kubernetes API and path segments are validated DNS names
 	if err != nil {
 		return err
 	}
