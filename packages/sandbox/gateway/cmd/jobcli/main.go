@@ -47,7 +47,8 @@ Options:
   --local-login LOGIN   Tailscale login to act as on a localhost server
   --wait                Print the job name to stderr instead, then do the same as "wait NAME"
   --git REV             Send every file committed in REV, without .git or uncommitted changes
-  --file PATH           Also send this file, relative to the current directory; repeatable
+  --file PATH           Also send this file, relative to the current directory; repeatable.
+                        With --git, it keeps its path in the repository
   --target TARGET       cluster (default), devices, devices-or-cluster or a device ID (dev-...)
   --timeout DURATION    Time until the job is stopped, counted from submission, 1s to 45m (default 45m)
   --key KEY             32 lowercase hex digits; repeating an identical job with its key returns

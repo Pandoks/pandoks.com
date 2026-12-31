@@ -193,7 +193,7 @@ func (gw *runGateway) handleSubmitJob(w http.ResponseWriter, r *http.Request, ow
 
 	run, err := gw.placeJob(w, r, record, name)
 	if err != nil {
-		return err
+		return refuseJob(err)
 	}
 	uploadCtx := r.Context()
 	if run != nil {
@@ -212,7 +212,7 @@ func (gw *runGateway) handleSubmitJob(w http.ResponseWriter, r *http.Request, ow
 		return err
 	}
 	if err := gw.acceptJob(job, run, written, digest.Sum(nil)); err != nil {
-		return err
+		return refuseJob(err)
 	}
 	if run == nil {
 		if err := gw.startJobWorker(r.Context(), job); err != nil {
@@ -227,6 +227,14 @@ func (gw *runGateway) handleSubmitJob(w http.ResponseWriter, r *http.Request, ow
 	log.Printf("job submitted name=%q tool=%q target=%q bytes=%d", name, view.Tool, view.Target, written) // #nosec G706 -- tool and target are validated and quoted
 	writeJSON(w, http.StatusAccepted, view)
 	return nil
+}
+
+// refuseJob answers 409 without a usable device, because clients read a 5xx as a job that may have started.
+func refuseJob(err error) error {
+	if errors.Is(err, errPoolBusy) || errors.Is(err, errDeviceOffline) {
+		return httpError{http.StatusConflict, err.Error()}
+	}
+	return err
 }
 
 func hashBody(r *http.Request, digest io.Writer) {

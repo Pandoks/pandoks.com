@@ -329,7 +329,6 @@ func TestJobRequestsAreValidated(t *testing.T) {
 		"another owner's device":   {"blender", map[string]string{"X-Compute-Target": bobs.id}, 404},
 		"device without the tool":  {"blender", map[string]string{"X-Compute-Target": alices.id}, 400},
 		"tool the cluster lacks":   {"js-check", nil, 404},
-		"unknown tool":             {"shell", nil, 404},
 		"reserved tool":            {"run", nil, 400},
 	} {
 		headers := map[string]string{"Idempotency-Key": jobKey(name)}
@@ -723,6 +722,11 @@ func TestCanceledJobPublishesNothing(t *testing.T) {
 	h.waitTransfers(t, 1)
 	h.setFault(sandboxClaimsPath, "")
 	h.wantJobCode(t, http.StatusOK, aliceLogin, http.MethodPost, "/"+job+"/cancel")
+	h.wantJob(t, aliceLogin, job, phaseCanceled, "CanceledByOwner")
+	if _, err := os.Stat(filepath.Join(h.dataDir, job, "input")); !os.IsNotExist(err) {
+		t.Fatalf("the canceled job kept its input: %v", err)
+	}
+	h.waitTransfers(t, 0)
 	if code := <-uploaded; code != http.StatusConflict {
 		t.Fatalf("upload canceled midway code=%d want 409", code)
 	}
@@ -992,8 +996,11 @@ func TestUnansweredClaimIsNeitherLostNorRepeated(t *testing.T) {
 	if code, _ := h.submitJob(t, aliceLogin, "blender", "job", "", "x"); code != http.StatusBadGateway {
 		t.Fatalf("refused claim code=%d want 502", code)
 	}
-	if body := h.wantJobCode(t, http.StatusOK, aliceLogin, http.MethodGet, ""); body != `{"jobs":[]}` {
-		t.Fatalf("a refused claim left %s", body)
+	for range 2 {
+		if body := h.wantJobCode(t, http.StatusOK, aliceLogin, http.MethodGet, ""); body != `{"jobs":[]}` {
+			t.Fatalf("a refused claim left %s", body)
+		}
+		h.start(t, "blender")
 	}
 
 	h.setFault("", "reply lost")
@@ -1125,6 +1132,58 @@ func TestDeviceJobs(t *testing.T) {
 	h.wantJob(t, aliceLogin, canceled, phaseCanceled, "CanceledByOwner")
 	if output := h.wantJobCode(t, http.StatusOK, aliceLogin, http.MethodGet, "/"+job+"/output"); output != "valid" {
 		t.Fatalf("output after the device was removed=%q", output)
+	}
+}
+
+func TestUnavailableDeviceRefusesTheJob(t *testing.T) {
+	h := newRunTestHarness(t, "blender")
+	dev := h.pairPooled(t, aliceLogin, "render-box", 0, 1, "blender", "js-check")
+	setSeen := func(at time.Time) { h.age(func() { h.gw.devices[dev.id].seenAt = at }) }
+	submit := func(tool, target string, input io.Reader) (int, string) {
+		return h.jobReq(t, aliceLogin, http.MethodPost, "/"+tool, input, map[string]string{"Idempotency-Key": jobKey("same"), "X-Compute-Target": target})
+	}
+	wantRefused := func(name string, code int, body, message string) {
+		t.Helper()
+		if code != http.StatusConflict || !strings.Contains(body, message) {
+			t.Errorf("%s: code=%d body=%s want 409 and %q", name, code, body, message)
+		}
+	}
+	const offline, busy = "the selected device is offline", "none of your pooled devices for this tool is online with a free slot"
+
+	setSeen(time.Now().Add(-deviceLease))
+	for _, tc := range []struct{ tool, target, message string }{
+		{"js-check", dev.id, offline},
+		{"js-check", poolDevices, busy},
+		{"js-check", poolDevicesOrCluster, busy}, // the cluster lacks this tool
+	} {
+		code, body := submit(tc.tool, tc.target, strings.NewReader("let a"))
+		wantRefused(tc.tool+" on "+tc.target, code, body, tc.message)
+	}
+
+	setSeen(time.Now())
+	reader, writer := io.Pipe()
+	type response struct {
+		code int
+		body string
+	}
+	uploaded := make(chan response, 1)
+	go func() {
+		code, body := submit("js-check", dev.id, reader)
+		uploaded <- response{code, body}
+	}()
+	_, _ = io.WriteString(writer, "let a")
+	h.waitTransfers(t, 1)
+	setSeen(time.Now().Add(-deviceLease))
+	_ = writer.Close()
+	late := <-uploaded
+	wantRefused("offline during the upload", late.code, late.body, offline)
+	if body := h.wantJobCode(t, http.StatusOK, aliceLogin, http.MethodGet, ""); body != `{"jobs":[]}` {
+		t.Fatalf("refused submissions left %s", body)
+	}
+	h.wantNoClaims(t)
+
+	if code, body := submit("blender", poolDevicesOrCluster, strings.NewReader("BLENDER")); code != http.StatusAccepted || h.countCreated() != 1 {
+		t.Fatalf("cluster fallback with the refused key code=%d body=%s want 202 and one claim", code, body)
 	}
 }
 

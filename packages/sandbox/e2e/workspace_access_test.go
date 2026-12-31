@@ -599,7 +599,6 @@ const { chromium } = require("playwright-core");
 			Expect(canConnect(sandboxNamespace, unmanaged, accessIP, port)).To(BeFalse(), "access port %d", port)
 		}
 
-		// This job adopts the warm pod because the workspaces above fill the quota.
 		jobClaim := uniqueName("e2e-access-job")
 		createClaim(jobClaim, 5*time.Minute)
 		job := waitForClaimReady(jobClaim)
@@ -1041,7 +1040,6 @@ EOF`), "\n")
 		mustSSH(bobConfig, bob.SSH.Host, "test ! -e /var/lib/ardia")
 		Expect(visitShop(bobConfig, bob, "login")).To(Equal([]string{signedOut, signedIn}))
 
-		// The quota has no room for a second web workspace until this one is suspended.
 		callAs(bobLogin, "POST", "/api/workspaces/"+bob.ID+"/suspend", nil, "200")
 		waitForState(bobLogin, bob.ID, "suspended")
 

@@ -71,7 +71,7 @@ func (gw *fakeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func newPod(t *testing.T, gw *fakeGateway) pod {
+func newPod(t *testing.T, gw http.Handler) pod {
 	t.Helper()
 	server := httptest.NewTLSServer(gw)
 	t.Cleanup(server.Close)
@@ -96,6 +96,18 @@ func TestRefusesGatewayWithAnotherName(t *testing.T) {
 	var wrongName x509.HostnameError
 	if err := job.callOnce(http.MethodGet, "/input", nil, nil, nil); !errors.As(err, &wrongName) {
 		t.Errorf("a certificate without the dialed name = %v", err)
+	}
+}
+
+func TestRefusesRedirects(t *testing.T) {
+	gateway := http.NewServeMux()
+	gateway.Handle("PUT /logs", http.RedirectHandler("/elsewhere", http.StatusFound))
+	gateway.HandleFunc("/elsewhere", func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("followed the redirect with %s", r.Method)
+	})
+	var refused refusedError
+	if err := newPod(t, gateway).callOnce(http.MethodPut, "/logs", nil, nil, nil); !errors.As(err, &refused) {
+		t.Errorf("a redirected upload = %v, want a refusal", err)
 	}
 }
 
@@ -238,7 +250,7 @@ func TestRejectsUnsafeArchives(t *testing.T) {
 	}
 	for name, archive := range map[string][]byte{
 		"empty":           newArchive(t),
-		"job not first":   newArchive(t, file("files/a", ""), job),
+		"job not first":   newArchive(t, file("files/job.json", job.Linkname)),
 		"no program":      newArchive(t, file("job.json", `{"argv":[]}`)),
 		"unknown setting": newArchive(t, file("job.json", `{"argv":["true"],"env":{}}`)),
 		"symbolic link":   newArchive(t, job, tar.Header{Typeflag: tar.TypeSymlink, Name: "files/link", Linkname: "/etc"}),

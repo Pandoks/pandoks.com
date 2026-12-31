@@ -44,6 +44,7 @@ var (
 
 type jobStatus struct {
 	Name         string `json:"name"`
+	Tool         string `json:"tool"`
 	Phase        string `json:"phase"`
 	Reason       string `json:"reason"`
 	ExitCode     *int   `json:"exitCode"`
@@ -244,8 +245,8 @@ func (c *client) waitUntilFinished(ctx context.Context, name string) (jobStatus,
 }
 
 func (c *client) finish(ctx context.Context, logs io.Writer, name string, job jobStatus) int {
-	// Only programs report an exit code, and the gateway stores it together with their logs.
-	if job.ExitCode != nil {
+	// Failed tools also report an exit code, but only programs store logs.
+	if job.Tool == "command" && job.ExitCode != nil {
 		if err := c.printLogs(ctx, logs, name); err != nil {
 			fmt.Fprintf(os.Stderr, "compute: the logs of %s are unavailable: %v\n", name, err)
 		}

@@ -51,11 +51,13 @@ mise exec -- go tool ginkgo -p ./packages/sandbox/e2e -- \
 
 The sandbox suite installs cert-manager and the internal CA from `k3s/bootstrap/core` and
 `k3s/base/core`, and reuses them on a `pnpm local:init` cluster. It reads only the CA's public
-certificate. Its workspace access specs need `curl`, `ssh`, and `ssh-keygen`.
+certificate. On the host, the job specs need `git` and the workspace access specs need `curl`,
+`ssh`, and `ssh-keygen`.
 
-Each run reads the chart or overlay from the checkout. Other omitted image flags default to main's
-images on GHCR, which are `linux/amd64` only. On Apple Silicon, pass every image and rebuild and
-push any image you change.
+Each run reads the chart or overlay from the checkout. On arm64, pass all the image flags shown
+above because the default GHCR images are `linux/amd64` only. The sandbox example omits
+`--sandbox-ml-gpu-image` because CPU-only k3d never schedules the GPU pod or pulls its image.
+Rebuild and push any image you change.
 
 Run some specs with `--label-filter`, list them with `--dry-run -v`, and tear the cluster down with
 `pnpm local:destroy`.

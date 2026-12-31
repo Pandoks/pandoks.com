@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -721,6 +722,9 @@ func TestPollRunsJobsInSlots(t *testing.T) {
 							return http.StatusInternalServerError, "", nil
 						}
 					case strings.HasSuffix(req.URL.Path, "/fail"):
+						if err := req.Context().Err(); err != nil {
+							t.Errorf("failure report was already cancelled: %v", err)
+						}
 						failed++
 					case strings.HasSuffix(req.URL.Path, "/drain"):
 						if err := req.Context().Err(); err != nil {
@@ -935,10 +939,68 @@ func TestHeartbeatKeepsLease(t *testing.T) {
 				ctx, cancel := context.WithCancelCause(ctx)
 				defer cancel(nil)
 
-				go r.heartbeat(ctx, "", claimedAt, cancel)
+				go r.heartbeat(ctx, "", claimedAt, new(atomic.Bool), cancel)
 				<-ctx.Done()
 				if got := time.Since(claimedAt); got != test.wantUntil {
 					t.Errorf("job ran for %s, want %s: %v", got, test.wantUntil, context.Cause(ctx))
+				}
+			})
+		})
+	}
+}
+
+func TestRefusedHeartbeatDuringUpload(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		status         int
+		acknowledgedAt time.Duration
+		wantError      string
+		wantEnd        time.Duration
+	}{
+		{"stored before the acknowledgement", http.StatusConflict, 2 * heartbeatInterval, "", 2 * heartbeatInterval},
+		{"conflict without an acknowledgement", http.StatusConflict, jobTimeout, "heartbeat: HTTP 409", heartbeatInterval + callTimeout},
+		{"revoked device", http.StatusForbidden, jobTimeout, "heartbeat: HTTP 403", heartbeatInterval},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			installFakeDocker(t, "")
+			docker, err := findDocker(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				claimedAt := time.Now()
+				failed := false
+				r := newTestRunner(t, nil)
+				r.docker = docker
+				r.http.Transport = transport(func(req *http.Request) (int, string, error) {
+					switch path.Base(req.URL.Path) {
+					case "heartbeat":
+						if time.Since(claimedAt) >= heartbeatInterval {
+							return test.status, "", nil
+						}
+					case "input":
+						return http.StatusOK, "clip", nil
+					case "output":
+						select {
+						case <-req.Context().Done():
+							return 0, "", req.Context().Err()
+						case <-time.After(test.acknowledgedAt):
+						}
+					case "fail":
+						failed = true
+					}
+					return http.StatusNoContent, "", nil
+				})
+
+				err := r.runJob(t.Context(), job{Name: testRun, Tool: "video-frame"}, claimedAt)
+				if test.wantError == "" && err != nil || test.wantError != "" && (err == nil || !strings.Contains(err.Error(), test.wantError)) {
+					t.Errorf("runJob error = %v, want %q", err, test.wantError)
+				}
+				if failed != (test.wantError != "") {
+					t.Errorf("reported failure = %t", failed)
+				}
+				if got := time.Since(claimedAt); got != test.wantEnd {
+					t.Errorf("job ended after %s, want %s", got, test.wantEnd)
 				}
 			})
 		})
@@ -1060,10 +1122,10 @@ func TestSavedPairing(t *testing.T) {
 		}
 		return
 	}
-	if err := os.Chmod(path, 0o644); err != nil {
+	if err := errors.Join(os.WriteFile(path, saved, 0o600), os.Chmod(path, 0o644)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadConfig(path); err == nil {
-		t.Fatal("loaded a secret that other users can read")
+	if _, err := loadConfig(path); err == nil || !strings.Contains(err.Error(), "other users can access it") {
+		t.Fatalf("loadConfig = %v for a secret that other users can read, want a mode error", err)
 	}
 }

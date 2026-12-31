@@ -634,19 +634,157 @@ func TestLostAuthorizationCancelsDeviceRuns(t *testing.T) {
 			h.wantNoFiles(t, run)
 		})
 	}
+}
 
-	run := setup(t)
-	h.mustClaim(t, dev, run, "blender")
-	h.mu.Lock()
-	h.failPath = sandboxesPath
-	h.mu.Unlock()
-	if code, _ := h.runnerReq(t, dev, http.MethodPost, "/runs/"+run+"/heartbeat", ""); code != http.StatusBadGateway {
-		t.Errorf("heartbeat during an API outage code=%d want 502", code)
+func TestAPIOutageKeepsClaimedWorkButAllowsNoNewAccess(t *testing.T) {
+	for name, tc := range map[string]struct {
+		report string
+		during func(*runTestHarness)
+	}{
+		"output":                    {"/output", func(*runTestHarness) {}},
+		"output of a lost grant":    {"/output", func(h *runTestHarness) { h.setTools("ws-a", "") }},
+		"failure":                   {"/fail", func(*runTestHarness) {}},
+		"heartbeat of a lost grant": {"/heartbeat", func(h *runTestHarness) { h.setTools("ws-a", "") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRunTestHarness(t, "blender")
+			dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
+			other := h.pairOnline(t, aliceLogin, "laptop", "blender")
+			for _, workspace := range []string{"ws-a", "ws-b"} {
+				h.addOwnedWorkspace(workspace, aliceLogin, "blender")
+				h.assign(workspace, "blender", dev.id)
+			}
+			run := h.mustSubmit(t, "ws-a", "blender", "scene")
+			h.mustClaim(t, dev, run, "blender")
+			queued := h.mustSubmit(t, "ws-b", "blender", "next")
+			setAPI := func(failPath string) {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				h.failPath = failPath
+			}
+			request := func(dev testDevice, method, route string, want int) {
+				t.Helper()
+				if code, body := h.runnerReq(t, dev, method, "/runs/"+run+route, "png"); code != want {
+					t.Errorf("%s %s code=%d body=%s want %d", method, route, code, body, want)
+				}
+			}
+
+			setAPI(sandboxesPath)
+			tc.during(h)
+			h.age(func() { h.gw.deviceRuns[run].leaseUntil = time.Now().Add(deviceLease / 2) })
+			request(dev, http.MethodPost, "/heartbeat", http.StatusNoContent)
+			h.age(func() {
+				if left := time.Until(h.gw.deviceRuns[run].leaseUntil); left <= deviceLease/2 {
+					t.Errorf("a heartbeat during the outage left a lease of %s", left)
+				}
+			})
+			request(dev, http.MethodGet, "/input", http.StatusBadGateway)
+			request(dev, http.MethodHead, "/input", http.StatusBadGateway)
+			for _, route := range [][2]string{{http.MethodPost, "/heartbeat"}, {http.MethodPut, "/output"}, {http.MethodPost, "/fail"}} {
+				request(other, route[0], route[1], http.StatusNotFound)
+				request(testDevice{dev.id, bobLogin, dev.token}, route[0], route[1], http.StatusForbidden)
+				request(testDevice{dev.id, dev.owner, other.token}, route[0], route[1], http.StatusForbidden)
+			}
+
+			method := http.MethodPost
+			if tc.report == "/output" {
+				method = http.MethodPut
+			}
+			request(dev, method, tc.report, http.StatusNoContent)
+			if tc.report != "/heartbeat" {
+				if code, body := h.runnerReq(t, dev, http.MethodPost, "/next", ""); code != http.StatusBadGateway {
+					t.Errorf("claim during the outage code=%d body=%s want 502", code, body)
+				}
+			}
+			setAPI("")
+
+			switch name {
+			case "output":
+				h.wantStatus(t, "ws-a", run, "Running", "VerifyingOutput")
+				if code, _ := h.workspaceReq(t, "ws-a", http.MethodGet, "runs/"+run+"/output"); code != http.StatusConflict {
+					t.Errorf("unverified output code=%d want 409", code)
+				}
+				h.gw.gcOnce(context.Background())
+				h.wantOutput(t, "ws-a", run, "png")
+				setAPI(sandboxesPath)
+				request(dev, http.MethodPut, "/output", http.StatusNoContent)
+				setAPI("")
+				h.wantOutput(t, "ws-a", run, "png")
+			case "output of a lost grant":
+				h.gw.gcOnce(context.Background())
+				h.wantNoFiles(t, run)
+			case "failure":
+				h.wantStatus(t, "ws-a", run, "Failed", "DeviceFailed")
+				h.wantNoFiles(t, run)
+			case "heartbeat of a lost grant":
+				request(dev, http.MethodPost, "/heartbeat", http.StatusForbidden)
+				h.wantNoFiles(t, run)
+			}
+			h.mustClaim(t, dev, queued, "blender")
+		})
 	}
-	h.mu.Lock()
-	h.failPath = ""
-	h.mu.Unlock()
-	h.wantStatus(t, "ws-a", run, "Running", "")
+}
+
+func TestAPIOutageNeverRevivesAnEndedRun(t *testing.T) {
+	for _, route := range [][2]string{{http.MethodPost, "/heartbeat"}, {http.MethodPut, "/output"}, {http.MethodPost, "/fail"}} {
+		t.Run(route[1], func(t *testing.T) {
+			h := newRunTestHarness(t, "blender")
+			dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
+			h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
+			h.assign("ws-a", "blender", dev.id)
+			lost := h.mustSubmit(t, "ws-a", "blender", "scene")
+			h.mustClaim(t, dev, lost, "blender")
+			setAPI := func(failPath string) {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				h.failPath = failPath
+			}
+
+			setAPI(sandboxesPath)
+			h.age(func() { h.gw.deviceRuns[lost].leaseUntil = time.Now() })
+			if code, _ := h.runnerReq(t, dev, route[0], "/runs/"+lost+route[1], "png"); code != http.StatusConflict {
+				t.Errorf("report after the lease code=%d want 409", code)
+			}
+			setAPI("")
+			h.wantStatus(t, "ws-a", lost, "Failed", "DeviceLost")
+
+			h.addOwnedWorkspace("ws-b", aliceLogin, "blender")
+			h.assign("ws-b", "blender", dev.id)
+			revoked := h.mustSubmit(t, "ws-b", "blender", "scene")
+			h.mustClaim(t, dev, revoked, "blender")
+			setAPI(sandboxesPath)
+			if code, _ := h.deviceReq(t, http.MethodDelete, "/api/devices/"+dev.id, aliceLogin, "", nil); code != http.StatusNoContent {
+				t.Fatalf("revoke code=%d want 204", code)
+			}
+			if code, _ := h.runnerReq(t, dev, route[0], "/runs/"+revoked+route[1], "png"); code != http.StatusForbidden {
+				t.Errorf("report of a revoked device code=%d want 403", code)
+			}
+			h.wantNoFiles(t, revoked)
+		})
+	}
+}
+
+func TestHangingAPIAnswersReportsBeforeTheRunnerGivesUp(t *testing.T) {
+	const runnerCallTimeout = 15 * time.Second
+	for _, route := range []string{"/heartbeat", "/fail"} {
+		t.Run(route, func(t *testing.T) {
+			t.Parallel()
+			h := newRunTestHarness(t, "blender")
+			holdNextLookup := h.interceptLookups(t)
+			dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
+			h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
+			h.assign("ws-a", "blender", dev.id)
+			run := h.mustSubmit(t, "ws-a", "blender", "scene")
+			h.mustClaim(t, dev, run, "blender")
+
+			holdNextLookup()
+			sentAt := time.Now()
+			code, body := h.runnerReq(t, dev, http.MethodPost, "/runs/"+run+route, "")
+			if took := time.Since(sentAt); code != http.StatusNoContent || took >= runnerCallTimeout {
+				t.Errorf("code=%d body=%s after %s, want 204 within %s", code, body, took, runnerCallTimeout)
+			}
+		})
+	}
 }
 
 func TestLostAuthorizationHidesFinishedDeviceOutput(t *testing.T) {

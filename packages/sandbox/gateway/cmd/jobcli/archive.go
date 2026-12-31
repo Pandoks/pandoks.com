@@ -48,6 +48,14 @@ func writeCommandInput(ctx context.Context, target io.Writer, argv []string, rev
 			return err
 		}
 	}
+	var prefix string
+	if revision != "" && len(files) > 0 {
+		output, err := gitCommand(ctx, "rev-parse", "--show-prefix").Output()
+		if err != nil {
+			return fmt.Errorf("find the current directory in the repository: %w", err)
+		}
+		prefix = strings.TrimSuffix(string(output), "\n")
+	}
 
 	root, err := os.OpenRoot(".")
 	if err != nil {
@@ -58,7 +66,7 @@ func writeCommandInput(ctx context.Context, target io.Writer, argv []string, rev
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := input.addFile(root, file); err != nil {
+		if err := input.addFile(root, prefix, file); err != nil {
 			return fmt.Errorf("--file %q: %w", file, err)
 		}
 	}
@@ -96,7 +104,7 @@ func (a *archive) addProjectFile(name string, executable bool, size int64, conte
 	return a.add("files/"+name, executable, size, content)
 }
 
-func (a *archive) addFile(root *os.Root, file string) error {
+func (a *archive) addFile(root *os.Root, prefix, file string) error {
 	if !filepath.IsLocal(file) {
 		return errors.New("must be a relative path inside the current directory")
 	}
@@ -130,7 +138,7 @@ func (a *archive) addFile(root *os.Root, file string) error {
 	if !os.SameFile(found, opened) {
 		return errors.New("changed while it was read")
 	}
-	return a.addProjectFile(name, opened.Mode()&0o111 != 0, opened.Size(), content)
+	return a.addProjectFile(prefix+name, opened.Mode()&0o111 != 0, opened.Size(), content)
 }
 
 type committedFile struct {

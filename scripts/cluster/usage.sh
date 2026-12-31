@@ -207,7 +207,7 @@ usage_sandbox() {
 usage_workspace() {
   printf "%bUsage:%b %s workspace <subcommand> [args...]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
   printf "Save encrypted snapshots of /workspace and /home/sandbox to this computer over\n" >&2
-  printf "SSH and recover them. Requires restic 0.19 or newer.\n\n" >&2
+  printf "SSH and recover them. Run 'mise install' in the repo for restic 0.19+.\n\n" >&2
 
   printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %binit%b\n" "${GREEN}" "${NORMAL}" >&2

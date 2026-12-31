@@ -58,7 +58,7 @@ func (srv *videoServer) handle(w http.ResponseWriter, r *http.Request) {
 		srv.asked <- struct{}{}
 	case job.clip == "damaged":
 		job.isDone = true
-		_, _ = io.WriteString(w, `{"phase":"Failed","exitCode":183,"reason":"command failed"}`)
+		_, _ = io.WriteString(w, `{"tool":"command","phase":"Failed","exitCode":183,"reason":"command failed"}`)
 	default:
 		job.isDone = true
 		_, _ = fmt.Fprintf(w, `{"phase":"Succeeded","exitCode":0,"outputSHA256":"%x"}`, sha256.Sum256([]byte(output)))

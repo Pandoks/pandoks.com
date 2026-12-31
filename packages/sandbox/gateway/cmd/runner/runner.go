@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -216,9 +217,10 @@ func (r *runner) runJob(ctx context.Context, next job, claimedAt time.Time) erro
 	defer cancelTimeout()
 	jobCtx, cancel := context.WithCancelCause(jobCtx)
 	defer cancel(nil)
-	go r.heartbeat(jobCtx, path, claimedAt, cancel)
+	var uploading atomic.Bool
+	go r.heartbeat(jobCtx, path, claimedAt, &uploading, cancel)
 
-	err := r.process(jobCtx, path, next)
+	err := r.process(jobCtx, path, next, &uploading)
 	if err == nil {
 		return nil
 	}
@@ -231,7 +233,7 @@ func (r *runner) runJob(ctx context.Context, next job, claimedAt time.Time) erro
 }
 
 // heartbeat stops the job on a refusal, or once the gateway may have given up on it because no heartbeat got through.
-func (r *runner) heartbeat(ctx context.Context, path string, renewedAt time.Time, cancel context.CancelCauseFunc) {
+func (r *runner) heartbeat(ctx context.Context, path string, renewedAt time.Time, uploading *atomic.Bool, cancel context.CancelCauseFunc) {
 	for {
 		sentAt, leaseUntil := time.Now(), renewedAt.Add(deviceLease)
 		callCtx, stop := context.WithDeadline(ctx, leaseUntil)
@@ -241,6 +243,13 @@ func (r *runner) heartbeat(ctx context.Context, path string, renewedAt time.Time
 		case err == nil:
 			renewedAt = sentAt
 		case isRefused(err) || !time.Now().Before(leaseUntil):
+			// The gateway ends a run before it acknowledges the output, so a conflict may mean the upload succeeded.
+			if status, ok := errors.AsType[statusError](err); ok && status.code == http.StatusConflict && uploading.Load() {
+				select {
+				case <-ctx.Done():
+				case <-time.After(min(callTimeout, time.Until(leaseUntil))):
+				}
+			}
 			cancel(fmt.Errorf("heartbeat: %w", err))
 			return
 		}
@@ -252,7 +261,7 @@ func (r *runner) heartbeat(ctx context.Context, path string, renewedAt time.Time
 	}
 }
 
-func (r *runner) process(ctx context.Context, path string, next job) error {
+func (r *runner) process(ctx context.Context, path string, next job, uploading *atomic.Bool) error {
 	if !slices.Contains(r.cfg.tools(), next.Tool) {
 		return errors.New("this device does not offer the tool")
 	}
@@ -283,6 +292,7 @@ func (r *runner) process(ctx context.Context, path string, next job) error {
 		return err
 	}
 
+	uploading.Store(true)
 	uploaded, err := r.send(ctx, http.MethodPut, path+"/output", http.Header{"Content-Type": {"application/octet-stream"}}, io.NewSectionReader(output, 0, size), http.StatusNoContent)
 	if err != nil {
 		return fmt.Errorf("upload output: %w", err)
