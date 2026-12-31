@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1091,4 +1093,191 @@ func TestRestartFailsJobsOfARemovedDevice(t *testing.T) {
 	}
 	h.start(t)
 	h.wantJob(t, aliceLogin, job, phaseFailed, "DeviceRemoved")
+}
+
+func TestJobStatusWait(t *testing.T) {
+	h := newRunTestHarness(t, commandTool)
+	job := h.mustSubmitJob(t, aliceLogin, commandTool, "held", "")
+	h.wantWorker(t, http.StatusOK, job, http.MethodGet, "/input", "", "")
+
+	waitJob := func(ctx context.Context, owner, name, prefer string) <-chan waitReply {
+		replies := make(chan waitReply, 1)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.deviceSrv.URL+"/api/jobs/"+name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owner != "" {
+			req.Header.Set(identityHeader, owner)
+		}
+		if prefer != "" {
+			req.Header.Set("Prefer", prefer)
+		}
+		go func() {
+			resp, err := h.deviceSrv.Client().Do(req)
+			if err != nil {
+				replies <- waitReply{body: err.Error()}
+				return
+			}
+			defer func() { _ = resp.Body.Close() }()
+			body, _ := io.ReadAll(resp.Body)
+			replies <- waitReply{resp.StatusCode, strings.TrimSpace(string(body))}
+		}()
+		return replies
+	}
+	waitWaits := func(name string, want int) {
+		t.Helper()
+		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+			var count int
+			h.age(func() { count = h.gw.jobs[name].waits })
+			if count == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("job %s waits=%d want %d", name, count, want)
+			}
+		}
+	}
+	wantPhase := func(replies <-chan waitReply, phase string) {
+		t.Helper()
+		select {
+		case reply := <-replies:
+			var view jobView
+			if reply.code != http.StatusOK || json.Unmarshal([]byte(reply.body), &view) != nil || view.Phase != phase {
+				t.Fatalf("reply=%+v want 200 %s", reply, phase)
+			}
+		case <-time.After(nextRunWait / 2):
+			t.Fatalf("wait did not return %s promptly", phase)
+		}
+	}
+
+	for _, tc := range []struct {
+		owner, prefer string
+		want          int
+	}{
+		{"", preferNextRunWait, http.StatusUnauthorized},
+		{bobLogin, preferNextRunWait, http.StatusNotFound},
+		{aliceLogin, "", http.StatusOK},
+		{aliceLogin, "wait=60", http.StatusOK},
+		{aliceLogin, "respond-async", http.StatusOK},
+	} {
+		select {
+		case reply := <-waitJob(t.Context(), tc.owner, job, tc.prefer):
+			if reply.code != tc.want {
+				t.Errorf("%q prefer=%q code=%d want %d body=%s", tc.owner, tc.prefer, reply.code, tc.want, reply.body)
+			}
+		case <-time.After(nextRunWait / 2):
+			t.Fatalf("%q prefer=%q was held", tc.owner, tc.prefer)
+		}
+	}
+
+	cancelCtx, cancelOne := context.WithCancel(t.Context())
+	defer cancelOne()
+	held := make([]<-chan waitReply, maxJobWaits)
+	held[0] = waitJob(cancelCtx, aliceLogin, job, preferNextRunWait)
+	for i := 1; i < maxJobWaits; i++ {
+		held[i] = waitJob(t.Context(), aliceLogin, job, preferNextRunWait)
+	}
+	waitWaits(job, maxJobWaits)
+	wantPhase(waitJob(t.Context(), aliceLogin, job, preferNextRunWait), phasePending)
+
+	cancelOne()
+	<-held[0]
+	waitWaits(job, maxJobWaits-1)
+	held[0] = waitJob(t.Context(), aliceLogin, job, preferNextRunWait)
+	waitWaits(job, maxJobWaits)
+
+	h.setWorkerPod(job, "pod-"+job, commandEnded)
+	h.wantWorker(t, http.StatusNoContent, job, http.MethodPut, "/logs", "ok\n", "0")
+	h.wantWorker(t, http.StatusNoContent, job, http.MethodPut, "/output", "done", "")
+	for _, replies := range held {
+		wantPhase(replies, phaseSucceeded)
+	}
+	waitWaits(job, 0)
+	wantPhase(waitJob(t.Context(), aliceLogin, job, preferNextRunWait), phaseSucceeded)
+
+	canceled := h.mustSubmitJob(t, aliceLogin, commandTool, "canceled", "")
+	canceledWait := waitJob(t.Context(), aliceLogin, canceled, preferNextRunWait)
+	waitWaits(canceled, 1)
+	h.wantJobCode(t, http.StatusOK, aliceLogin, http.MethodPost, "/"+canceled+"/cancel")
+	wantPhase(canceledWait, phaseCanceled)
+}
+
+func TestJobStatusWaitTimers(t *testing.T) {
+	poll := func(t *testing.T, handler http.Handler, name string) (int, jobView) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/jobs/"+name, nil)
+		req.Header.Set(identityHeader, aliceLogin)
+		req.Header.Set("Prefer", preferNextRunWait)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		var view jobView
+		if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+			t.Fatalf("status=%d body=%s err=%v", rec.Code, rec.Body.String(), err)
+		}
+		return rec.Code, view
+	}
+
+	t.Run("idle hold ends at nextRunWait", func(t *testing.T) {
+		h := newRunTestHarness(t, commandTool)
+		job := h.mustSubmitJob(t, aliceLogin, commandTool, "idle", "")
+		synctest.Test(t, func(t *testing.T) {
+			started := time.Now()
+			h.age(func() { h.gw.jobs[job].ExpiresAt = started.Add(time.Hour) })
+			code, view := poll(t, h.gw.deviceHandler(), job)
+			if code != http.StatusOK || view.Phase != phasePending || time.Since(started) != nextRunWait {
+				t.Fatalf("got %d %+v after %v, want 200 Pending at %v", code, view, time.Since(started), nextRunWait)
+			}
+		})
+	})
+
+	t.Run("wakes on deadline expiry", func(t *testing.T) {
+		h := newRunTestHarness(t, commandTool)
+		job := h.mustSubmitJob(t, aliceLogin, commandTool, "deadline", "")
+		synctest.Test(t, func(t *testing.T) {
+			started := time.Now()
+			h.age(func() { h.gw.jobs[job].ExpiresAt = started.Add(3 * time.Second) })
+			code, view := poll(t, h.gw.deviceHandler(), job)
+			if code != http.StatusOK || view.Phase != phaseFailed || view.Reason != "DeadlineExceeded" || time.Since(started) != 3*time.Second+time.Millisecond {
+				t.Fatalf("got %d %+v after %v, want Failed DeadlineExceeded at 3.001s", code, view, time.Since(started))
+			}
+		})
+	})
+
+	t.Run("wakes on device lease expiry", func(t *testing.T) {
+		h := newRunTestHarness(t)
+		dev := h.pairOnline(t, aliceLogin, "render-box", "js-check")
+		job := h.mustSubmitJob(t, aliceLogin, "js-check", "lease", dev.id)
+		h.mustClaim(t, dev, job, "js-check")
+		synctest.Test(t, func(t *testing.T) {
+			started := time.Now()
+			h.age(func() {
+				h.gw.jobs[job].ExpiresAt = started.Add(time.Hour)
+				h.gw.deviceRuns[job].expiresAt = started.Add(time.Hour)
+				h.gw.deviceRuns[job].leaseUntil = started.Add(4 * time.Second)
+				h.gw.devices[dev.id].seenAt = started
+			})
+			code, view := poll(t, h.gw.deviceHandler(), job)
+			if code != http.StatusOK || view.Phase != phaseFailed || view.Reason != "DeviceLost" || time.Since(started) != 4*time.Second+time.Millisecond {
+				t.Fatalf("got %d %+v after %v, want Failed DeviceLost at 4.001s", code, view, time.Since(started))
+			}
+		})
+	})
+
+	t.Run("wakes on pending device going offline", func(t *testing.T) {
+		h := newRunTestHarness(t)
+		dev := h.pairOnline(t, aliceLogin, "render-box", "js-check")
+		job := h.mustSubmitJob(t, aliceLogin, "js-check", "offline", dev.id)
+		synctest.Test(t, func(t *testing.T) {
+			started := time.Now()
+			h.age(func() {
+				h.gw.jobs[job].ExpiresAt = started.Add(time.Hour)
+				h.gw.deviceRuns[job].expiresAt = started.Add(time.Hour)
+				h.gw.devices[dev.id].seenAt = started.Add(-deviceLease + 4*time.Second)
+			})
+			code, view := poll(t, h.gw.deviceHandler(), job)
+			if code != http.StatusOK || view.Phase != phaseFailed || view.Reason != "DeviceOffline" || time.Since(started) != 4*time.Second+time.Millisecond {
+				t.Fatalf("got %d %+v after %v, want Failed DeviceOffline at 4.001s", code, view, time.Since(started))
+			}
+		})
+	})
 }

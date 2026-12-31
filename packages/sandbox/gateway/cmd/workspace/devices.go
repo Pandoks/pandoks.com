@@ -32,6 +32,7 @@ const (
 	nextRunPattern         = "POST /api/runner/{id}/next"
 	nextRunPreference      = "wait=10"
 	submitJobPattern       = "POST /api/jobs/{tool}"
+	jobStatusPattern       = "GET /api/jobs/{name}"
 	jobLogsPattern         = "GET /api/jobs/{name}/logs"
 	jobOutputPattern       = "GET /api/jobs/{name}/output"
 
@@ -96,7 +97,7 @@ var gatewayRoutes = []gatewayRoute{
 	{"POST /api/runner/{id}/runs/{name}/fail", true, 0, gatewayCallTimeout},
 	{"GET /api/jobs", false, 0, gatewayCallTimeout},
 	{submitJobPattern, false, maxTransferBytes, transferTimeout},
-	{"GET /api/jobs/{name}", false, 0, gatewayCallTimeout},
+	{jobStatusPattern, false, 0, gatewayCallTimeout},
 	{jobLogsPattern, false, 0, gatewayCallTimeout},
 	{jobOutputPattern, false, 0, transferTimeout},
 	{"POST /api/jobs/{name}/cancel", false, 0, gatewayCallTimeout},
@@ -182,7 +183,7 @@ func (srv *server) proxyToGateway(route gatewayRoute) http.Handler {
 					proxied.Out.Header.Set(name, value)
 				}
 			}
-			if route.pattern == nextRunPattern && slices.Equal(proxied.In.Header.Values("Prefer"), []string{nextRunPreference}) {
+			if (route.pattern == nextRunPattern || route.pattern == jobStatusPattern) && slices.Equal(proxied.In.Header.Values("Prefer"), []string{nextRunPreference}) {
 				proxied.Out.Header.Set("Prefer", nextRunPreference)
 			}
 		},

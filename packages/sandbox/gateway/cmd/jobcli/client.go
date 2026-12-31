@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -24,6 +25,7 @@ const (
 	callTimeout      = 45 * time.Second
 	transferTimeout  = 11 * time.Minute // outlasts the server's own limit, whose error says more
 	pollInterval     = 2 * time.Second
+	preferWait       = "wait=10"
 	maxOutage        = 2 * time.Minute
 	maxOutputBytes   = 256 << 20
 	maxLogBytes      = 64 << 10
@@ -107,13 +109,14 @@ func (c *client) send(req *http.Request) (*http.Response, error) {
 	return nil, statusError{resp.StatusCode, failure.Error}
 }
 
-func (c *client) call(ctx context.Context, method, path string, maxBytes int64) ([]byte, error) {
+func (c *client) call(ctx context.Context, method, path string, header http.Header, maxBytes int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, c.server+path, nil)
 	if err != nil {
 		return nil, err
 	}
+	maps.Copy(req.Header, header)
 	resp, err := c.send(req)
 	if err != nil {
 		return nil, err
@@ -168,7 +171,7 @@ func (c *client) submit(ctx context.Context, job submission, input *os.File) err
 }
 
 func (c *client) printJSON(ctx context.Context, method, path string) error {
-	body, err := c.call(ctx, method, path, maxResponseBytes)
+	body, err := c.call(ctx, method, path, nil, maxResponseBytes)
 	if err != nil {
 		return err
 	}
@@ -180,9 +183,9 @@ func (c *client) printJSON(ctx context.Context, method, path string) error {
 	return err
 }
 
-func (c *client) status(ctx context.Context, name string) (jobStatus, error) {
+func (c *client) status(ctx context.Context, name string, header http.Header) (jobStatus, error) {
 	var job jobStatus
-	body, err := c.call(ctx, http.MethodGet, "/api/jobs/"+name, maxResponseBytes)
+	body, err := c.call(ctx, http.MethodGet, "/api/jobs/"+name, header, maxResponseBytes)
 	if err != nil {
 		return job, err
 	}
@@ -192,7 +195,8 @@ func (c *client) status(ctx context.Context, name string) (jobStatus, error) {
 func (c *client) wait(ctx context.Context, name string) (int, error) {
 	lastAnswer := time.Now()
 	for {
-		job, err := c.status(ctx, name)
+		polledAt := time.Now()
+		job, err := c.status(ctx, name, http.Header{"Prefer": {preferWait}})
 		switch {
 		case ctx.Err() != nil:
 			return 0, fmt.Errorf("stopped waiting; %s was not canceled", name)
@@ -213,7 +217,7 @@ func (c *client) wait(ctx context.Context, name string) (int, error) {
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(pollInterval):
+		case <-time.After(time.Until(polledAt.Add(pollInterval))):
 		}
 	}
 }
@@ -236,7 +240,7 @@ func (c *client) finish(ctx context.Context, name string, job jobStatus) int {
 }
 
 func (c *client) printLogs(ctx context.Context, name string) error {
-	logs, err := c.call(ctx, http.MethodGet, "/api/jobs/"+name+"/logs", maxLogBytes)
+	logs, err := c.call(ctx, http.MethodGet, "/api/jobs/"+name+"/logs", nil, maxLogBytes)
 	if err != nil {
 		return err
 	}
@@ -260,7 +264,7 @@ func terminalSafe(text string) string {
 }
 
 func (c *client) saveOutput(ctx context.Context, name, path string) (err error) {
-	job, err := c.status(ctx, name)
+	job, err := c.status(ctx, name, nil)
 	if err != nil {
 		return err
 	}
@@ -308,6 +312,6 @@ func (c *client) copyOutput(ctx context.Context, name string, target io.Writer) 
 }
 
 func (c *client) delete(ctx context.Context, name string) error {
-	_, err := c.call(ctx, http.MethodDelete, "/api/jobs/"+name, maxResponseBytes)
+	_, err := c.call(ctx, http.MethodDelete, "/api/jobs/"+name, nil, maxResponseBytes)
 	return err
 }

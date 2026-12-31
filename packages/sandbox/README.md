@@ -562,6 +562,10 @@ the same submission with the printed `--key`. The API returns 202 for a new job 
 identical request while the record exists. Reusing the key during upload or changing the input,
 tool, target or timeout returns 409.
 
+Send `Prefer: wait=10` with `GET /api/jobs/{name}` to wait up to ten seconds for the job to end. The
+gateway holds up to four requests per job and returns the current status immediately for any extra
+requests. `compute wait` repeats the request while the job is pending or running.
+
 `GET /api/jobs` lists your jobs. At `/api/jobs/{name}`, use `GET` for status, `GET` on `/logs` or
 `/output` for command logs or a successful result, an empty `POST` to `/cancel` to stop work, and
 `DELETE` on the job itself after it ends.

@@ -1331,8 +1331,8 @@ func (gw *runGateway) receiveFile(w http.ResponseWriter, r *http.Request, runNam
 	published := err == nil
 	_, busy := gw.writing[fileRel]
 	if errors.Is(err, fs.ErrNotExist) && !busy {
-		record, _ := gw.readRecord(runName)
-		gw.writing[fileRel] = record.Owner
+		owner, _ := gw.runOwner(runName)
+		gw.writing[fileRel] = owner
 		defer func() {
 			gw.mu.Lock()
 			defer gw.mu.Unlock()
@@ -1567,13 +1567,13 @@ func (gw *runGateway) createRunDir(name string, record runRecord) error {
 			continue
 		}
 		stored += size
-		otherRecord, err := gw.readRecord(other)
+		owner, err := gw.runOwner(other)
 		if errors.Is(err, fs.ErrNotExist) {
-			otherRecord.Owner = uploadOwners[other]
+			owner = uploadOwners[other]
 		} else if err != nil {
 			return err
 		}
-		if otherRecord.Owner == record.Owner {
+		if owner == record.Owner {
 			owned += size
 			ownedRuns++
 		}
@@ -1592,6 +1592,18 @@ func (gw *runGateway) createRunDir(name string, record runRecord) error {
 		return err
 	}
 	return gw.syncDir(".")
+}
+
+// runOwner requires gw.mu to be held.
+func (gw *runGateway) runOwner(name string) (string, error) {
+	if job, ok := gw.jobs[name]; ok {
+		return job.Owner, nil
+	}
+	if run, ok := gw.deviceRuns[name]; ok {
+		return run.Owner, nil
+	}
+	record, err := gw.readRecord(name)
+	return record.Owner, err
 }
 
 // getReservedBytes reports false for a run that was canceled or is being deleted, which holds no storage. It requires gw.mu to be held.
