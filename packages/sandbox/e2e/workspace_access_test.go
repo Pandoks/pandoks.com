@@ -805,7 +805,11 @@ const { chromium } = require("playwright-core");
 		mustSSH(aliceConfig, alice.SSH.Host,
 			`echo 'import os, time; time.sleep(40); open(os.environ["RUN_OUTPUT"], "w").write("recovered")' >/workspace/slow.py`)
 		_, err := runSSH(aliceConfig, alice.SSH.Host, "timeout -s HUP 10 sandbox-run blender /workspace/slow.py /workspace/slow.txt")
-		run := findKeptRun(err)
+		Expect(err).To(MatchError(ContainSubstring("exit status 124")))
+		kept := listToolRuns(aliceConfig, alice)
+		Expect(kept).To(HaveLen(1))
+		Expect(kept[0].Tool).To(Equal("blender"))
+		run := kept[0].Name
 		waitForToolRun(run, "Running")
 		podUID := readPodUID(alice.ID)
 		e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "delete", "pod", alice.ID)
