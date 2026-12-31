@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
-import { planCluster, type Cluster, type Hardware, type PreviousNode } from './cluster.ts';
+import {
+  planCluster,
+  type Cluster,
+  type Hardware,
+  type PreviousNode,
+  type Site
+} from './cluster.ts';
 import * as ovh from './ovh.ts';
 
 const SMALL = ovh.vm({ flavor: 'd2-4' });
@@ -18,18 +24,22 @@ function plan(
   return planCluster<Hardware>({
     stage: 'dev',
     name: 'cluster',
-    cluster: { network, pools },
+    cluster: { network, pools } as Cluster<Hardware>,
     previous
   });
 }
 
-function checkpoint(nodes: ReturnType<typeof plan>): Previous[] {
-  return nodes.map(({ name, number, role, machine, retiring }) => ({
+function checkpoint(
+  nodes: ReturnType<typeof plan>,
+  network: Previous['network'] = NETWORK
+): Previous[] {
+  return nodes.map(({ name, number, role, machine, site, retiring }) => ({
     name,
     number,
     role,
     machine,
-    network: NETWORK,
+    site,
+    network,
     provisioned: true,
     released: retiring
   }));
@@ -114,6 +124,132 @@ void test('tailnet peers exclude self and use hostnames in numeric order across 
       [12, 'ovh', [peers[0]]]
     ]
   );
+});
+
+const ROUTED = { cidr: '10.64.0.0/12' };
+const EAST = { ...NETWORK, cidr: '10.64.0.0/16' };
+const WEST = { ...NETWORK, cidr: '10.65.0.0/16', vlan: 12 };
+const OTHER = { provider: 'other', cidr: '10.66.16.0/20' };
+
+function routedServers(...sites: Site[]) {
+  return {
+    role: 'control-plane' as const,
+    machines: sites.map((site) => ({
+      machine: site.provider === 'ovh' ? SMALL : { provider: site.provider },
+      site,
+      count: 1
+    }))
+  };
+}
+
+void test('routed peers use hostnames across linked, unlinked and shared sites', () => {
+  const east = { ...EAST, links: [{ cidr: OTHER.cidr, via: '10.64.0.1' }] };
+  const other = { ...OTHER, links: [{ cidr: EAST.cidr, via: '10.66.16.1' }] };
+  const pools = {
+    server: routedServers(east, other, WEST),
+    worker: { role: 'worker' as const, machines: [{ machine: LARGE, site: east, count: 1 }] }
+  };
+  const nodes = plan(pools, [], ROUTED);
+  assert.deepEqual(
+    nodes.map((node) => node.site),
+    [other, east, WEST, east]
+  );
+  assert.ok(nodes.every((node) => node.privateIp === undefined));
+  assert.deepEqual(nodes[1].servers, ['dev-cluster-server-2', 'dev-cluster-server-4']);
+  assert.deepEqual(nodes[3].servers, [
+    'dev-cluster-server-2',
+    'dev-cluster-server-3',
+    'dev-cluster-server-4'
+  ]);
+  assert.deepEqual(plan({ ...pools, server: routedServers(WEST, other, east) }, [], ROUTED), nodes);
+});
+
+void test('moving a row reserves the original site through retirement and release', () => {
+  const original = plan({ server: routedServers(EAST) }, [], ROUTED);
+  const previous = checkpoint(original, ROUTED);
+  const pools = { server: routedServers(WEST) };
+  const replacing = plan(pools, previous, ROUTED);
+  assert.deepEqual(
+    replacing.map(({ number, site, retiring }) => [number, site, retiring]),
+    [
+      [2, EAST, true],
+      [3, WEST, false]
+    ]
+  );
+  const released = checkpoint(replacing, ROUTED);
+  const [remaining] = plan(pools, released, ROUTED);
+  assert.deepEqual(remaining.servers, ['dev-cluster-server-2']);
+  const conflicting = { ...EAST, vlan: 13 };
+  assert.throws(
+    () => plan({ server: routedServers(conflicting) }, released, ROUTED),
+    /Conflicting sites/
+  );
+  assert.throws(
+    () => plan({ server: routedServers({ ...EAST, cidr: '10.64.16.0/20' }) }, previous, ROUTED),
+    /overlaps/
+  );
+});
+
+void test('routed networks require a matching site per row and legacy modes reject sites', () => {
+  assert.throws(() => plan({ server: servers(1) }, [], ROUTED), /requires a site from ovh/);
+  const server = {
+    role: 'control-plane' as const,
+    machines: [{ machine: SMALL, site: OTHER, count: 1 }]
+  };
+  assert.throws(() => plan({ server }, [], ROUTED), /requires a site from ovh/);
+  const standalone = { ...NETWORK, links: [{ cidr: WEST.cidr, via: '10.0.0.1' }] };
+  assert.throws(
+    () => plan({ server: servers(1) }, [], standalone),
+    /links require a routed network/
+  );
+  for (const network of [NETWORK, 'tailnet'] as const) {
+    assert.throws(
+      () => plan({ server: routedServers(EAST) }, [], network),
+      /requires a routed network/
+    );
+  }
+});
+
+void test('routed networks and site allocations must be aligned, private, disjoint and contained', () => {
+  for (const cidr of [
+    '10.65.0.0/12',
+    '172.0.0.0/11',
+    '192.168.0.0/15',
+    '10.64.0.0/33',
+    '10.64.0.0/12/12'
+  ]) {
+    assert.throws(() => plan({}, [], { cidr }), /private IPv4 network/);
+  }
+  for (const cidr of ['10.40.0.0/13', '10.43.2.0/24']) {
+    assert.throws(() => plan({}, [], { cidr }), /overlaps the K3s/);
+  }
+  const withSite = (site: Site) => plan({ server: routedServers(EAST, site) }, [], ROUTED);
+  assert.throws(() => withSite({ ...OTHER, cidr: '10.80.0.0/16' }), /inside/);
+  assert.throws(() => withSite({ ...OTHER, cidr: '10.66.17.0/20' }), /aligned/);
+  assert.throws(() => withSite({ ...OTHER, cidr: '10.64.16.0/20' }), /overlaps/);
+  assert.throws(() => withSite({ ...OTHER, cidr: EAST.cidr }), /Conflicting sites/);
+});
+
+void test('links need a local gateway, a distinct allocation and a return route when both sites are in use', () => {
+  const link = { cidr: WEST.cidr, via: '10.64.0.1' };
+  const linked = (links: (typeof link)[], count = 0) =>
+    plan(
+      {
+        server: routedServers({ ...EAST, links }),
+        worker: { role: 'worker', machines: [{ machine: SMALL, site: WEST, count }] }
+      },
+      [],
+      ROUTED
+    );
+  assert.equal(linked([link]).length, 1);
+  assert.throws(() => linked([link], 1), /return link/);
+  for (const via of ['10.64.0.0', '10.64.255.255', '10.65.0.1', '10.64.0.300']) {
+    assert.throws(() => linked([{ ...link, via }]), /Gateway/);
+  }
+  assert.throws(() => linked([link, link]), /Duplicate route/);
+  assert.throws(() => linked([{ ...link, cidr: EAST.cidr }]), /Duplicate route/);
+  assert.throws(() => linked([{ ...link, cidr: '10.65.0.0/24' }]), /overlaps/);
+  assert.throws(() => linked([{ ...link, cidr: '10.80.0.0/16' }]), /inside/);
 });
 
 void test('sparse assignments survive reordered pools, rows, checkpoint keys and label changes', () => {

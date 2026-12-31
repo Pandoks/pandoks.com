@@ -132,13 +132,15 @@ pnpm local:build && pnpm local:push
 
 ## Cloud Clusters
 
-Pulumi provisions dev and prod nodes from `CLUSTERS` in `infra/vps/vps.ts` over OVHcloud vRack or
-`network: 'tailnet'` (OVHcloud, Hetzner Cloud, AWS EC2, and DigitalOcean), and
-`infra/vps/cloud-config.yaml` installs k3s and Tailscale. A cluster with no nodes creates no
-resources, and `CLUSTERS` ships with `count: 0` everywhere. On `dev`, slot `2` in the
-`control-plane` pool of `cluster` is `dev-cluster-control-plane-2` (hostname, Kubernetes node,
-Tailscale device), using `10.0.1.2` on a `10.0.0.0/16` vRack or its `tailscale ip -4` address on
-`tailnet`.
+Pulumi provisions dev and prod nodes from independent stage blocks in `CLUSTERS`
+(`infra/vps/vps.ts`), and `infra/vps/cloud-config.yaml` installs k3s and Tailscale. Clusters default
+to a routed private network (`network: { cidr }`) across OVHcloud, Hetzner Cloud, AWS EC2, and
+DigitalOcean, with legacy `network: 'tailnet'` and standalone `ovh.vrack` still supported. Empty
+clusters create no resources, and `CLUSTERS` ships with independent dev and prod counts at `0`
+(`10.64.0.0/12` in prod and `10.80.0.0/12` in dev). On `dev`, slot `2` in the `control-plane` pool
+of `cluster` is `dev-cluster-control-plane-2` (hostname, Kubernetes node, Tailscale device), using a
+private IP in its site CIDR (such as `10.80.1.2` on `10.80.0.0/16`), `<prefix>.1.2` on standalone
+`ovh.vrack`, or its `tailscale ip -4` address on `'tailnet'`.
 
 Count `control-plane` machines across all pools and rows. One server is enough for dev if downtime
 is acceptable. For [high availability](https://docs.k3s.io/datastore/ha-embedded), start with 3
@@ -153,90 +155,156 @@ fit on 2 after reserving
 workers for capacity and leave room for a node failure. For example, 10 machines could run as 3
 servers and 7 workers, and 30 as 3 servers and 27 workers.
 
-- **Add, scale, or start nodes** — set `{ machine, count }` rows under `pools`, using `count: 0` to
+- **Add, scale, or start nodes** — set `{ machine, site, count }` rows under `pools` on routed
+  networks (`{ machine, count }` on `'tailnet'` or standalone `ovh.vrack`), with `count: 0` to
   disable a row. Pulumi reads existing slots and `Release` receipts from `pulumi stack export`
-  (secret values stay encrypted). Growing or replacing picks the lowest free slot numbers from 2 to
-  99, giving each cluster a 98-node limit. Active, retiring, and released slots stay reserved until
-  deletion finishes, so growth and replacements need spare capacity. On vRack, each slot sets the
-  last octet of the private IP while MetalLB owns `.100-.200`. On `tailnet`, slots act as stable
-  node IDs while Tailscale assigns IPs independently. When a row shrinks, Pulumi trims unfinished
-  reservations first and then retires the highest slot numbers in that pool, role, and machine row.
-  Counts cannot target an individual host. Stored node identities stay bound to their slot
-  regardless of row order, and duplicate machine rows in one pool are rejected. On a new cluster,
-  Pulumi bootstraps the lowest control-plane slot automatically, even when starting several servers
-  or pools at once. It never auto-bootstraps while any provisioned control-plane server exists, and
-  it blocks a fresh bootstrap until all released servers finish removal at zero counts.
-- **Change hardware or mix providers** — add a new `{ machine, count }` row and verify the new hosts
-  before lowering the old row's `count` to `0`. On `tailnet`, WireGuard can lag `Ready`. Connect
-  from a pod on a surviving host to the IP of a ready pod on the new host before scaling down.
-  Editing the machine, pool role, or pool name in place retires all affected slots and creates
-  replacements in the same deploy, leaving no pause for this check.
+  (secrets stay encrypted). Growth picks the lowest free slots from 2 to 99 (98-node limit per
+  cluster), and active, retiring, and released slots stay reserved until deletion finishes. On
+  `ovh.vrack` and `hetzner.network`, slots set `.1.<slot>` (MetalLB owns `.100-.200` on standalone
+  vRack). On EC2 and DigitalOcean the VPC assigns private IPs, and on `'tailnet'` Tailscale assigns
+  IPs independently. Shrinking trims unfinished reservations first, then retires the highest slots
+  in that row (counts cannot target an individual host). Node identities stay bound to their slot
+  regardless of row order, and duplicate rows are rejected only when the same machine and site
+  repeat in one pool (same machine on `'tailnet'` or standalone `ovh.vrack`). On a new cluster,
+  Pulumi auto-bootstraps the lowest control-plane slot. It never auto-bootstraps while any
+  provisioned server exists, and blocks a fresh bootstrap until all released servers finish removal
+  at zero counts.
+- **Change hardware or mix providers** — add a new row and verify the new hosts before lowering the
+  old row's `count` to `0`. On routed networks and `'tailnet'`, WireGuard can lag `Ready`, so test
+  pod-to-pod traffic from a surviving host to a ready pod on the new host first. Editing machine,
+  site CIDR, pool role, or pool name in place retires affected slots and creates replacements in the
+  same deploy with no pause for that check.
 
-  `ovh.vrack` runs OVHcloud nodes (`ovh.vm({ flavor })` or `ovh.metal({ serviceName })`) with
-  `vxlan` Flannel over the private interface. `network: 'tailnet'` runs VMs or bare metal over
-  `tailscale0` using each node's `tailscale ip -4` address and `wireguard-native` Flannel (requires
-  kernel WireGuard support on every node), and checks `tailscale whois` so joining nodes only
-  connect to the expected server name carrying both `tag:control-plane` and `tag:<stage>`.
+  In routed mode, reserve one private IPv4 range for the cluster (`network: { cidr }`) and a
+  non-overlapping range inside it for each site. Reuse a site across rows to put machines on the
+  same private network. Keep the range clear of the K3s pod and service networks (`10.42.0.0/15`)
+  and every other routed cluster on the tailnet. Pulumi checks overlap within the current stack.
 
-  - `ovh.vm({ flavor, region })` (`region` is required on `tailnet` and rejected on `ovh.vrack`,
-    where the vRack sets the region)
-  - `ovh.metal({ serviceName })`
-  - `hetzner.vm({ serverType, location })`
-  - `ec2.vm({ instanceType, ami, subnetId, securityGroupIds })` (Ubuntu AMI, existing subnet, and
-    non-empty `securityGroupIds` in the stack's AWS region with outbound internet egress)
-  - `digitalocean.vm({ size, region })` (plain Ubuntu 24.04 cloud-init Droplet on `tailnet`)
+  - Within one site, hosts use the provider's private network.
+  - Between sites with a private interconnect, set reciprocal `links: [{ cidr, via }]`. Each `cidr`
+    identifies the remote site. Each `via` must be an existing local gateway reachable from all
+    participating subnets. Pulumi configures host routes. You supply the circuit and upstream
+    routes. A missing private path stops traffic to that site.
+  - All other sites communicate over Tailscale. Each node advertises only its own private IPv4
+    address (`/32`). Pulumi verifies the device's name, hostname, authorization and tags before
+    approving that route.
+
+  Use Ubuntu with `systemd-networkd` and kernel WireGuard. Cloud-init manages policy routing and
+  enables `tailscale up --accept-routes`. Flannel uses the interface's first global IPv4 address,
+  which must be the only address in the site range on the host. Its `wireguard-native` backend uses
+  Tailscale's 1280-byte MTU, leaving a 1200-byte pod MTU. On first boot, a joining node checks the
+  server's hostname and tags (`tag:control-plane` and `tag:<stage>`) with `tailscale whois`. It
+  fetches `/cacerts` through that peer to pin the cluster CA and joins through the peer's approved
+  private IP. Established private paths keep working during a Tailscale outage.
+
+  Omit `site` for `network: 'tailnet'` (Flannel WireGuard over `tailscale0`) or standalone
+  `network: ovh.vrack({ cidr, vlan, region })` (OVHcloud-only VXLAN on one private `/16` without
+  `links`).
+
+  - `ovh.vm({ flavor, region })` (`region` required on `'tailnet'`, rejected on `ovh.vrack`) and
+    `ovh.metal({ serviceName })`
+  - `ovh.vrack({ cidr, vlan, region, networkId, subnetId, links })` (`/16` CIDR, VLAN `1`–`4000`,
+    optional existing `networkId` and `subnetId` passed together in routed or standalone mode to
+    reuse an existing OVHcloud private network and configure static `/16` VM addressing instead of
+    DHCP, and optional `links` in routed mode only)
+  - `hetzner.vm({ serverType, location })` and
+    `hetzner.network({ cidr, networkZone, networkId, links })` (`/16` CIDR, `location` in
+    `networkZone`, optional existing numeric `networkId` required when `links` is set)
+  - `ec2.vm({ instanceType, ami, subnetId, securityGroupIds })` and
+    `ec2.vpc({ cidr, vpcId, links })` (Ubuntu AMI, existing VPC matching `cidr` or default VPC when
+    `vpcId` is omitted, `subnetId` in that VPC and `cidr` with a `local` route and internet egress,
+    and non-empty `securityGroupIds` permitting public IPv4/IPv6 UDP `41641`, outbound egress, and
+    on routed sites UDP `51820` plus TCP `2379-2381`, `6443`, `9100`, `10250`, `30080`, `30443` from
+    the native site and any linked CIDRs)
+  - `digitalocean.vm({ size, region })` and `digitalocean.vpc({ cidr, vpcUuid, links })` (Ubuntu
+    24.04 Droplet, existing VPC matching `cidr` in `region` or the region's default VPC when
+    `vpcUuid` is omitted, and optional `links`)
 
   ```ts
-  cluster: {
-    network: 'tailnet',
-    pools: {
-      'control-plane': {
-        role: 'control-plane',
-        machines: [{ machine: ovh.vm({ flavor: 'd2-4', region: 'US-EAST-VA-1' }), count: 3 }]
-      },
-      worker: {
-        role: 'worker',
-        machines: [
-          { machine: hetzner.vm({ serverType: 'cx33', location: 'fsn1' }), count: 1 },
-          { machine: ovh.metal({ serviceName: 'ns1.example.com' }), count: 1 },
-          {
-            machine: ec2.vm({
-              instanceType: 't3.medium',
-              ami: 'ami-0123456789abcdef0',
-              subnetId: 'subnet-123',
-              securityGroupIds: ['sg-123']
-            }),
-            count: 1
-          },
-          { machine: digitalocean.vm({ size: 's-2vcpu-4gb', region: 'nyc3' }), count: 1 }
-        ]
+  const ovhSite = ovh.vrack({
+    cidr: '10.64.0.0/16',
+    vlan: 10,
+    region: 'US-WEST-OR-1',
+    networkId: '00000000-0000-4000-8000-000000000001',
+    subnetId: '00000000-0000-4000-8000-000000000002',
+    links: [{ cidr: '10.65.0.0/16', via: '10.64.0.1' }]
+  });
+
+  const hetznerSite = hetzner.network({
+    cidr: '10.65.0.0/16',
+    networkZone: 'eu-central',
+    networkId: 12345,
+    links: [{ cidr: '10.64.0.0/16', via: '10.65.0.1' }]
+  });
+
+  const ec2Site = ec2.vpc({ cidr: '10.66.0.0/16', vpcId: 'vpc-123' });
+  const doSite = digitalocean.vpc({
+    cidr: '10.67.0.0/20',
+    vpcUuid: '00000000-0000-4000-8000-000000000003'
+  });
+
+  const CLUSTERS: Record<string, Cluster<Provider>> = {
+    cluster: {
+      network: { cidr: '10.64.0.0/12' },
+      pools: {
+        'control-plane': {
+          role: 'control-plane',
+          machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), site: ovhSite, count: 3 }]
+        },
+        worker: {
+          role: 'worker',
+          machines: [
+            {
+              machine: hetzner.vm({ serverType: 'cx33', location: 'fsn1' }),
+              site: hetznerSite,
+              count: 2
+            },
+            {
+              machine: ec2.vm({
+                instanceType: 't3.medium',
+                ami: 'ami-0123456789abcdef0',
+                subnetId: 'subnet-123',
+                securityGroupIds: ['sg-123']
+              }),
+              site: ec2Site,
+              count: 1
+            },
+            {
+              machine: digitalocean.vm({ size: 's-2vcpu-4gb', region: 'nyc3' }),
+              site: doSite,
+              count: 1
+            }
+          ]
+        }
       }
     }
-  }
+  };
   ```
 
-  Existing clusters cannot change `network` in place, including between `ovh.vrack` and `'tailnet'`.
-  Tear down and replace the cluster or start a new one instead. K3s does not support embedded etcd
-  in [distributed multicloud deployments](https://docs.k3s.io/networking/distributed-multicloud).
-  The servers must reach each other over private IPs and should stay in the same location. Workers
-  may span providers. We recommend one low-latency private network for the control plane. If all
-  servers run on one provider and it goes offline, etcd loses quorum even if workers elsewhere keep
-  serving traffic.
+  Existing clusters cannot change `network` in place. Every row sharing a `site.cidr` must use the
+  exact same `site` definition, and an occupied site CIDR rejects edits to its `site` settings or
+  `links` (including its security-group, firewall, and host link rules) until all nodes on that site
+  are removed. Change a cluster's network only by draining to zero counts or starting a new cluster
+  key. K3s does not support embedded etcd in
+  [distributed multicloud deployments](https://docs.k3s.io/networking/distributed-multicloud), so
+  keep all embedded-etcd `control-plane` servers colocated on one low-latency private network (one
+  site). Workers may span sites and providers, though losing the servers' provider still loses etcd
+  quorum.
 
-  Keep UDP `41641` reachable between hosts and check for direct links with `tailscale status`. The
-  host firewall blocks Tailscale's own UDP packets over `flannel-wg` so the VPN cannot route through
-  the pod tunnel that depends on it. `network: 'tailnet'` has no shared L2 network (MetalLB L2 in
-  `k3s/base/core/metallb.yaml` does not span Tailscale), and the tailnet is flat because
-  `infra/tailscale.ts` grants allow cross-stage host traffic, so `tailnet` does not isolate stages
-  at the network layer.
+  Keep public UDP `41641` reachable between hosts (`tailscale status` verifies direct links). Host
+  nftables blocks Tailscale UDP over `flannel-wg`, drops misrouted local/linked/cluster traffic in
+  `forward` and `output`, and policy rules block Tailscale-marked traffic to `10.42.0.0/16`. Routed
+  networks and `'tailnet'` have no shared L2 across sites (MetalLB L2 in
+  `k3s/base/core/metallb.yaml` does not span sites or Tailscale), and `infra/tailscale.ts` grants a
+  flat tailnet, so Tailscale does not isolate stages at the network layer.
 
-- **Add bare metal** — order a server in the OVHcloud console with Bring Your Own Image support. On
-  `ovh.vrack`, use Vint Hill (`vin`) for `US-EAST-VA-1` or Hillsboro (`hil`) for `US-WEST-OR-1` and
-  one enabled single-NIC vRack interface. Put the server's service name in a row such as
-  `{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), count: 1 }`. Each dedicated server
-  allows `count` at most `1`, with `0` disabling the row. Pulumi rejects duplicate `serviceName`
-  ownership across all pools and clusters, including active, retiring, and released slots, so finish
-  removing a server before reassigning it.
+- **Add bare metal** — order an OVHcloud server with Bring Your Own Image support. On `ovh.vrack`
+  (standalone or routed site), use Vint Hill (`vin`) for `US-EAST-VA-1` or Hillsboro (`hil`) for
+  `US-WEST-OR-1` and one enabled single-NIC vRack interface. Add
+  `{ machine: ovh.metal({ serviceName: 'ns1.example.com' }), site: ovhSite, count: 1 }` (omit `site`
+  on standalone `ovh.vrack` or `'tailnet'`). Each dedicated server allows `count` at most `1`, and
+  duplicate `serviceName` ownership is rejected across all pools and clusters (including active,
+  retiring, and released slots) until removal finishes.
 
   Pulumi attaches the vRack interface (on `ovh.vrack`) and installs Canonical's Ubuntu 24.04 cloud
   image on one disk without software RAID. Check the server's NICs before ordering (both NICs on
@@ -267,22 +335,28 @@ servers and 7 workers, and 30 as 3 servers and 27 workers.
   `{ machine, count }`), and optional `labels` and `taints` (applied when a node first registers).
   Dedicated database pools pair pool `labels` (`role=db`) and `taints` (`role=db:NoSchedule`) with
   matching `nodeSelector` and `tolerations` on the Postgres, ClickHouse, and Valkey charts.
-- **Add a cluster** — add a one-word key in `CLUSTERS` with
-  `network: ovh.vrack({ cidr, vlan, region })` (one region, unique VLAN, and a private `/16` outside
-  `10.42` and `10.43`) or `network: 'tailnet'`. Each cluster gets its own join token, etcd snapshots
+- **Add a cluster** — add a one-word key in `CLUSTERS` with `network: { cidr }` (private IPv4
+  outside `10.42.0.0/15`, distinct across all stacks on the shared tailnet), standalone
+  `ovh.vrack({ cidr, vlan, region })` (unique VLAN, `/16` outside `10.42`/`10.43`), or
+  `network: 'tailnet'`. Each cluster gets its own join token, etcd snapshots
   (`kubernetes/<cluster>/etcd`), and API proxy (`<stage>-<cluster>`).
-- **Add a provider** — follow `infra/vps/hetzner.ts` for a `tailnet`-only provider or
-  `infra/vps/ovh.ts` if it also implements `createNetwork`. Add the new type to `Provider` and its
-  module to `PROVIDERS` in `infra/vps/vps.ts`. For non-AWS providers, register the explicit Pulumi
-  provider in `infra/providers.ts`, add its credentials to `infra/secrets.ts`, and list it under
-  `pulumi:disable-default-providers` in `Pulumi.yaml`. Add `tag:<provider>` to `tagOwners` and the
-  SSH rule in `infra/tailscale.ts`.
+- **Add a provider** — follow `infra/vps/hetzner.ts` for a routed and `'tailnet'` provider (export a
+  site helper and return `{ machine, privateIp }` in routed mode) or `infra/vps/ovh.ts` if it also
+  implements `createNetwork`. Register it in `infra/vps/vps.ts`, `infra/providers.ts`,
+  `infra/secrets.ts`, `Pulumi.yaml` (`pulumi:disable-default-providers`), and `infra/tailscale.ts`
+  (`tagOwners` and SSH rule).
 
-Before a stack's first OVHcloud vRack or VM node, set its Public Cloud project ID, grant OVHcloud VM
-credentials `securityGroup` IAM permission, and attach the project to a vRack when using `ovh.vrack`
-(other `tailnet` nodes, including `ovh.metal`, need neither `OvhCloudProjectId` nor a vRack). For
-production, only the owner sets `OvhCloudProjectId` on the `production` stack before merging a node
-change to `main`.
+For routed clusters, add `devices:routes` and device read access (`devices:core:read` or
+`devices:core`) to Pulumi’s existing Tailscale OAuth permissions. Hosts never receive those
+credentials. Hetzner tokens need server, firewall, and network access. For EC2, provide a VPC,
+subnets with a local route and outbound egress, and security groups.
+
+Every OVHcloud VM needs `OvhCloudProjectId` and permission to manage security groups. For
+`ovh.vrack`, attach the project to a vRack and grant private network and subnet permissions. To
+reuse a network, allow listing project networks and reading its subnet. Use the private network UUID
+for `networkId` (the `pn-...` identifier names the enclosing vRack). Only OVHcloud bare metal on
+plain `'tailnet'` can omit the OVHcloud project. For production, only the owner sets
+`OvhCloudProjectId` on `production` before merging a node change to `main`.
 
 ```sh
 pulumi config set --stack dev OvhCloudProjectId <project-id>
@@ -290,26 +364,27 @@ pulumi config set --stack dev OvhCloudProjectId <project-id>
 
 Before a stack's first DigitalOcean node, ensure `main` has deployed `tag:digitalocean` in the
 Tailscale ACL and set `DigitalOceanApiKey` (for production, only the owner sets it on `production`
-before merging a node change to `main`). The token must manage Droplets, tags, and firewalls.
-Because DigitalOcean token scopes apply across the team and DigitalOcean has no provider deletion
-lock, use a dedicated team for production. `DigitalOceanApiKey` is optional and the explicit
-`digitalocean` provider is only created when the key is set, so stacks without DigitalOcean nodes
-need no token. `Pulumi.yaml` disables the default `digitalocean` provider, so DigitalOcean nodes
-without the key fail instead of using ambient credentials. Keep `DigitalOceanApiKey` set until the
-last DigitalOcean resource is deleted.
+before merging). The token must manage Droplets, tags, and firewalls, and read VPCs for routed
+`digitalocean.vpc` sites. Use a dedicated team for production because DigitalOcean token scopes are
+team-wide and DigitalOcean has no provider deletion lock. `DigitalOceanApiKey` is optional (the
+explicit provider is created only when set, and `Pulumi.yaml` disables the default provider so
+ambient credentials are never used). Keep it set until the last DigitalOcean resource is deleted.
 
 ```sh
 pulumi config set --secret --stack dev DigitalOceanApiKey
 ```
 
-Active machines, Tailscale keys, and vRack attachments stay protected in Pulumi. The key exception
-for interrupted creates is below. Shared OVHcloud security groups, Hetzner firewalls, and
-DigitalOcean tags and firewalls also keep `protect` and `retainOnDelete` until their last VM
-retires. Two internal unprotected `pulumi.Stash` records pin existing assignments, and their
-`beforeUpdate` hooks reject any change to them, even in preview. One record per cluster slot pins
-the node's name, pool, machine, role, and network, and one per dedicated server (`provider` and
-`physicalId`) pins its node name. Leaving those records unprotected allows cleanup after a partial
-deploy while blocking in-place edits or reassignments.
+Active machines, Tailscale keys, vRack attachments, Pulumi-created OVHcloud private networks and
+subnets, shared OVHcloud security groups, Hetzner firewalls, Pulumi-created Hetzner networks and
+subnets, and DigitalOcean tags and firewalls keep `protect` and `retainOnDelete` until their last
+active node retires (see below for interrupted creates). Routed `DeviceSubnetRoutes` stay
+unprotected with `retainOnDelete` so retiring nodes keep their `/32` routes through drain until
+`beforeDelete` deletes the Tailscale device. Pulumi keeps separate `Stash` records for slot
+assignments (node name, machine, site, role and network), dedicated hardware ownership, and each
+routed node's device ID and private address. A refresh can forget a deleted device's route. The
+independent record prevents another device with the same name from inheriting the approval on retry.
+These records reject updates even in preview and stay unprotected for cleanup after a partial
+deploy.
 
 To scale down or replace nodes, edit `CLUSTERS`. In dev, `pnpm cluster scale dev` prompts for Pulumi
 approval on each pass. In production, merging to `main` runs both passes automatically when removals
@@ -320,12 +395,12 @@ To retry, run `pnpm cluster scale dev` again in dev. In production, the owner ca
 original commit, whose lower counts could delete newer nodes. A blocked retirement also stops later
 production Pulumi deploys before the External Secrets key sync and Argo refresh.
 
-1. Pass 1 runs any new additions first and leaves existing machines protected if an addition fails
-   before provisioning. For each retiring slot, it clears `protect` and `retainOnDelete` on the
-   machines, Tailscale keys, and any vRack attachments, plus shared firewalls, tags, or security
-   groups when their last VM retires. It also blocks creates or replacements with `beforeCreate` and
-   attaches `beforeDelete` to each retiring machine. Once each retiring node finishes updating, pass
-   1 records its `Release` receipt and exports `VpsPendingRetirements`.
+1. Pass 1 provisions any additions first (leaving existing machines protected if an addition fails).
+   For each retiring slot, it clears `protect` and `retainOnDelete` on machines, Tailscale keys, and
+   vRack attachments, plus shared firewalls, tags, security groups, and Pulumi-created OVHcloud or
+   Hetzner networks and subnets when their last active node retires. It blocks creates/replacements
+   with `beforeCreate`, attaches `beforeDelete` to retiring machines, records `Release` receipts
+   once updates finish, and exports `VpsPendingRetirements`.
 2. Pass 2 omits released nodes so Pulumi runs each machine's `beforeDelete` hook before provider
    deletion. Through the cluster API proxy, the hook checks every planned survivor, including both
    existing nodes and replacements. Surviving control-plane nodes must carry both
@@ -397,13 +472,13 @@ in `overlays/prod/argocd.yaml`) and the post-deploy External Secrets key sync sh
   lowering the count to `1` keeps it. Recover it or replace the whole row. If etcd has lost quorum,
   restore quorum first. Add a distinct machine row or a new pool for the same VM type. Use different
   hardware for each dedicated server. Verify new nodes are `Ready` and new servers are voting etcd
-  members. Check cross-node pod traffic on `tailnet`. Move or recover local data and clear the old
-  row’s `local-path` PVs first. Once the replacements can carry the workload, set the old row's
-  `count` to `0`. This retires every old slot, including healthy ones. Offline nodes selected for
-  removal skip drain. Retire bare metal before the server expires or is terminated. On `ovh.vrack`,
-  every deploy looks up the dedicated server whenever a vRack attachment is registered, even for a
-  retiring node (including the `count: 0` pass that would clear `protect`), so a missing server can
-  block deploy.
+  members. Check cross-node pod traffic on routed networks and `tailnet`. Move or recover local data
+  and clear the old row’s `local-path` PVs first. Once the replacements can carry the workload, set
+  the old row's `count` to `0`. This retires every old slot, including healthy ones. Offline nodes
+  selected for removal skip drain. Retire bare metal before the server expires or is terminated. On
+  `ovh.vrack`, every deploy looks up the dedicated server whenever a vRack attachment is registered,
+  even for a retiring node (including the `count: 0` pass that would clear `protect`), so a missing
+  server can block deploy.
 - **A whole cluster or stage** — set every row's `count` to `0` or remove the cluster definition
   from `CLUSTERS`, then run `pnpm cluster scale dev` or merge to `main` in production. Never run
   `pulumi destroy` for this, because it still sees configured servers and the last server cannot
@@ -437,24 +512,24 @@ in `overlays/prod/argocd.yaml`) and the post-deploy External Secrets key sync sh
   production, treat host recovery as an owner-approved manual exception (exact command, target, and
   effect).
 
-OVHcloud VMs use an explicit security group allowing IPv4 and IPv6 UDP `41641` (plus the private
-CIDR on `ovh.vrack`), Hetzner Cloud VMs attach a per-cluster cloud firewall allowing IPv4 and IPv6
-UDP `41641`, DigitalOcean Droplets use a per-cluster cloud firewall targeted by a DigitalOcean tag
-(inbound IPv4 and IPv6 UDP `41641` with TCP, UDP, and ICMP egress), and AWS EC2 VMs require explicit
-`securityGroupIds` and use encrypted root disks with IMDSv2. Pulumi creates the DigitalOcean
-firewall before the 30-minute Tailscale key so firewall provisioning does not spend the key's
-lifetime. The OVHcloud VM security group does not apply to bare metal, which relies on the host
-nftables firewall. Host nftables accepts nothing new on the public interface except Tailscale's UDP
-port and ICMPv6, NodePorts included. The cluster API stays reachable on the private network (on
-`ovh.vrack`) and the shared tailnet, and the Tailscale operator (`<stage>-cluster`) is the supported
-login path. Workers receive only the K3s agent token, with no server join token, S3 backup keys,
-Tailscale operator OAuth secret, or External Secrets AWS key. Control-plane servers add the server
-join token and R2 backup keys, and only the bootstrap control-plane server receives the
-`external-secrets-aws` and Tailscale operator OAuth keys. Host nftables drops forwarded pod and
-non-root IPv4 and IPv6 access to cloud instance metadata, while root on `hostNetwork` keeps access
-because cloud-init runs as root and host-network root is trusted. Root `hostNetwork` pods (such as
-the MetalLB speaker on every node) can read that node's VM user data, including the role-scoped
-secrets above.
+All provider firewalls and host nftables permit incoming public IPv4 and IPv6 UDP `41641` for
+Tailscale. OVHcloud VMs use an explicit security group adding native site and linked CIDRs on
+`ovh.vrack` (bare metal uses host nftables). Hetzner Cloud VMs use a per-cluster cloud firewall for
+UDP `41641` while host nftables filters private traffic. DigitalOcean Droplets use a per-site cloud
+firewall targeted by a DigitalOcean tag (per-cluster on `'tailnet'`) allowing public IPv4/IPv6 UDP
+`41641`, outbound TCP/UDP/ICMP, and on routed sites UDP `51820` plus TCP `2379-2381`, `6443`,
+`9100`, `10250`, `30080`, `30443` only from native site and linked CIDRs (created before the
+30-minute Tailscale key). AWS EC2 VMs require explicit `securityGroupIds` (public IPv4/IPv6 UDP
+`41641`, outbound egress, and on routed sites UDP `51820` plus TCP `2379-2381`, `6443`, `9100`,
+`10250`, `30080`, `30443` from native site and linked CIDRs) with encrypted root disks and IMDSv2.
+Host nftables accepts nothing new on the public interface except UDP `41641` and ICMPv6 (NodePorts
+included), restricts routed private-interface ingress to native site and linked CIDRs, and drops
+forwarded pod and non-root IPv4/IPv6 access to cloud instance metadata. The cluster API stays
+reachable on private networks and the shared tailnet (`<stage>-cluster` is the supported login
+path). Workers get only the K3s agent token. Control-plane servers add the server token and R2
+backup keys. Only the bootstrap server gets `external-secrets-aws` and Tailscale operator OAuth
+keys. Root `hostNetwork` pods (such as the MetalLB speaker) can read that node's VM user data,
+including its role-scoped secrets.
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)

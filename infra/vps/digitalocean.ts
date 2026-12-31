@@ -1,19 +1,24 @@
-import * as pulumi from '@pulumi/pulumi';
 import * as digitalocean from '@pulumi/digitalocean';
+import { createDeploymentCache } from '@pandoks.com/infra/stack';
+import type { Site } from './cluster.ts';
 import type { MachineArgs } from './nodes.ts';
 
 type DigitalOceanMachine = { provider: 'digitalocean'; size: string; region: string };
-export type DigitalOcean = { machine: DigitalOceanMachine };
+type DigitalOceanVpc = Site & { provider: 'digitalocean'; vpcUuid?: string };
+export type DigitalOcean = { machine: DigitalOceanMachine; site: DigitalOceanVpc };
 
 const VM_IMAGE = 'ubuntu-24-04-x64';
 const ALL_ADDRESSES = ['0.0.0.0/0', '::/0'];
-const resourcesByMonitor = new WeakMap<
-  object,
-  Map<string, { tag: digitalocean.Tag; firewall?: digitalocean.Firewall }>
->();
+const getTag = createDeploymentCache<digitalocean.Tag>();
+const getFirewall = createDeploymentCache<digitalocean.Firewall>();
+const getVpc = createDeploymentCache<ReturnType<typeof digitalocean.getVpcOutput>>();
 
 export function vm({ size, region }: Omit<DigitalOceanMachine, 'provider'>): DigitalOceanMachine {
   return { provider: 'digitalocean', size, region };
+}
+
+export function vpc({ cidr, vpcUuid, links }: Omit<DigitalOceanVpc, 'provider'>): DigitalOceanVpc {
+  return { provider: 'digitalocean', cidr, vpcUuid, links };
 }
 
 export function createMachine({
@@ -22,56 +27,84 @@ export function createMachine({
   renderUserData,
   options
 }: MachineArgs<DigitalOcean>) {
+  const { site } = node;
   const { size, region } = node.machine;
 
-  const monitor = pulumi.runtime.getMonitor();
-  let clusters = monitor && resourcesByMonitor.get(monitor);
-  if (!clusters) {
-    clusters = new Map();
-    if (monitor) resourcesByMonitor.set(monitor, clusters);
-  }
-
   const [cluster] = node.name.split('-');
-  const tagName = `${cluster}-digitalocean-tag`;
-  const firewallName = `${cluster}-digitalocean-firewall`;
+  const suffix = site ? `-${site.cidr.split('/')[0].replaceAll('.', '-')}` : '';
+  const tagName = `${cluster}-digitalocean-tag${suffix}`;
+  const firewallName = `${cluster}-digitalocean-firewall${suffix}`;
   if (partial && !partial.resources.has(tagName)) return partial.release();
   const sharedOptions = { protect: options.protect, retainOnDelete: options.retainOnDelete };
-  let shared = clusters.get(cluster);
-  if (!shared) {
-    shared = {
-      tag: new digitalocean.Tag(tagName, {}, { ...sharedOptions, dependsOn: options.dependsOn })
-    };
-    clusters.set(cluster, shared);
-  }
+  const tag = getTag(
+    tagName,
+    () => new digitalocean.Tag(tagName, {}, { ...sharedOptions, dependsOn: options.dependsOn })
+  );
   if (partial && !partial.resources.has(firewallName)) {
-    return partial.release({ dependsOn: shared.tag });
+    return partial.release({ dependsOn: tag });
   }
-  const firewall = (shared.firewall ??= new digitalocean.Firewall(
+  const inboundRules = [{ protocol: 'udp', portRange: '41641', sourceAddresses: ALL_ADDRESSES }];
+  if (site) {
+    const sourceAddresses = [site.cidr, ...(site.links ?? []).map(({ cidr }) => cidr)];
+    inboundRules.push(
+      { protocol: 'udp', portRange: '51820', sourceAddresses },
+      ...['2379-2381', '6443', '9100', '10250', '30080', '30443'].map((portRange) => ({
+        protocol: 'tcp',
+        portRange,
+        sourceAddresses
+      }))
+    );
+  }
+  const firewall = getFirewall(
     firewallName,
-    {
-      tags: [shared.tag.id],
-      inboundRules: [{ protocol: 'udp', portRange: '41641', sourceAddresses: ALL_ADDRESSES }],
-      outboundRules: [
-        { protocol: 'tcp', portRange: '1-65535', destinationAddresses: ALL_ADDRESSES },
-        { protocol: 'udp', portRange: '1-65535', destinationAddresses: ALL_ADDRESSES },
-        { protocol: 'icmp', destinationAddresses: ALL_ADDRESSES }
-      ]
-    },
-    sharedOptions
-  ));
+    () =>
+      new digitalocean.Firewall(
+        firewallName,
+        {
+          tags: [tag.id],
+          inboundRules,
+          outboundRules: [
+            { protocol: 'tcp', portRange: '1-65535', destinationAddresses: ALL_ADDRESSES },
+            { protocol: 'udp', portRange: '1-65535', destinationAddresses: ALL_ADDRESSES },
+            { protocol: 'icmp', destinationAddresses: ALL_ADDRESSES }
+          ]
+        },
+        sharedOptions
+      )
+  );
 
   if (partial) return partial.release({ dependsOn: firewall });
 
-  return new digitalocean.Droplet(
+  const vpcUuid =
+    site && !node.retiring
+      ? getVpc(site.vpcUuid ? `id\0${site.vpcUuid}` : `region\0${region}`, () =>
+          digitalocean.getVpcOutput(site.vpcUuid ? { id: site.vpcUuid } : { region })
+        ).apply(({ id, ipRange, region: vpcRegion }) => {
+          if (vpcRegion !== region || ipRange !== site.cidr) {
+            throw new Error(`Expected VPC ${id} in ${region} on ${site.cidr}`);
+          }
+          return id;
+        })
+      : site?.vpcUuid;
+
+  const machine = new digitalocean.Droplet(
     node.name,
     {
       name: node.hostname,
       image: VM_IMAGE,
       size,
       region,
+      vpcUuid,
       tags: firewall.tags,
       userData: renderUserData({ dependsOn: firewall })
     },
     { ...options, ignoreChanges: ['userData', 'image'], replaceOnChanges: ['size'] }
   );
+
+  if (!site) return machine;
+  const privateIp = machine.ipv4AddressPrivate.apply((address) => {
+    if (!node.retiring && !address) throw new Error(`No private IPv4 address for ${node.name}`);
+    return address;
+  });
+  return { machine, privateIp };
 }

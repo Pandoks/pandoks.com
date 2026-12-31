@@ -45,6 +45,7 @@ write_files:
           ct state established,related accept comment "Return traffic"
           iifname { "lo", "cni0", ${INTERNAL_INTERFACES} } accept comment "Internal interfaces"
           iifname "flannel*" accept comment "K3s Flannel"
+          ${PRIVATE_INPUT}
           udp dport 41641 accept comment "Tailscale"
 
           meta l4proto { tcp, udp, sctp } counter drop comment "Public traffic"
@@ -74,39 +75,41 @@ write_files:
           type filter hook forward priority filter; policy accept;
           ip daddr 169.254.169.254 drop
           ip6 daddr { fe80::a9fe:a9fe, fd00:ec2::254 } drop
+          ${ROUTE_FILTER}
         }
 
         chain output {
           type filter hook output priority filter; policy accept;
           # TODO: keep Tailscale UDP off its own Flannel tunnel until https://github.com/tailscale/tailscale/issues/1552
           oifname "flannel-wg*" meta mark & 0xff0000 == 0x80000 meta l4proto udp counter drop
+          ${ROUTE_FILTER}
           ip daddr 169.254.169.254 meta skuid != 0 drop
           ip6 daddr { fe80::a9fe:a9fe, fd00:ec2::254 } meta skuid != 0 drop
         }
       }
-  - path: ${NETWORK_CONFIG_PATH}
-    owner: root:root
-    permissions: '0600'
-    encoding: b64
-    content: ${NETWORK_CONFIG}
+  - ${NETWORK_FILES}
 
 runcmd:
-  - set -eu
-  - ${NETWORK_SETUP}
+  - |
+    set -eu
+    ${NETWORK_SETUP}
   - systemctl enable nftables
   - nft -f /etc/nftables.conf
   - |
+    node_ip="${NODE_IP}"
+    private_interface="${PRIVATE_INTERFACE}"
+    ${ROUTING_SETUP}
     installer="$(curl -fsSL https://tailscale.com/install.sh)"
     sh -c "$installer"
   - |
     tailscale up --ssh \
       --authkey "${REGISTRATION_TAILNET_AUTH_KEY}" \
       --hostname "${TAILSCALE_HOSTNAME}" \
-      --accept-dns=false
+      --accept-dns=false${TAILSCALE_ROUTES}
   - |
-    private_ip="${NODE_IP}"
-    node_ip="$private_ip"
-    if [ -z "$private_ip" ]; then
+    password="${K3S_TOKEN}"
+    join_token="$password"
+    if [ -z "$node_ip" ]; then
       tailscale wait
       node_ip="$(tailscale ip -4)"
     fi
@@ -118,13 +121,23 @@ runcmd:
     until [ -n "$join" ]; do
       for peer in ${SERVERS}; do
         server="$peer"
-        if [ -z "$private_ip" ]; then
+        if [ -z "${NODE_IP}" ]; then
           server="$(tailscale ip -4 "$peer")" || continue
           identity="$(tailscale whois --json "$server")" || continue
           printf '%s\n' "$identity" | jq -e --arg peer "$peer" '
             (.Node.Name | split(".")[0]) == $peer and
             (.Node.Tags | arrays | index("tag:control-plane") and index("tag:${STAGE_NAME}"))
           ' >/dev/null || continue
+          if [ -n "${SITE_CIDR}" ]; then
+            address="$(printf '%s\n' "$identity" | jq -er '
+              .Node.PrimaryRoutes | select(length == 1) | .[0] | select(endswith("/32")) | split("/")[0]
+            ')" || continue
+            # NOTE: pin the private endpoint's CA through the authenticated Tailscale peer.
+            curl -ksf --max-time 5 -o /run/k3s-ca.crt "https://$server:6443/cacerts" || continue
+            hash="$(sha256sum /run/k3s-ca.crt)"
+            join_token="K10${hash%% *}::${TOKEN_USER}:$password"
+            server="$address"
+          fi
         fi
         if curl -ksf --max-time 5 -o /dev/null "https://$server:6443/ping"; then
           join="--server=https://$server:6443"
@@ -137,18 +150,18 @@ runcmd:
     installer="$(curl -sfL https://get.k3s.io)"
     export INSTALL_K3S_VERSION="v1.36.7+k3s1"
     if [ "${ROLE}" = "worker" ]; then
-      K3S_TOKEN="${K3S_TOKEN}" sh -c "$installer" - agent "$join" \
+      K3S_TOKEN="$join_token" sh -c "$installer" - agent "$join" \
         --node-ip="$node_ip" \
-        --flannel-iface="${PRIVATE_INTERFACE}" ${K3S_NODE_ARGS}
+        --flannel-iface="$private_interface"${FLANNEL_CONFIG} ${K3S_NODE_ARGS}
     else
-      K3S_TOKEN="${K3S_TOKEN}" K3S_AGENT_TOKEN="${K3S_AGENT_TOKEN}" sh -c "$installer" - server "$join" \
+      K3S_TOKEN="$join_token" K3S_AGENT_TOKEN="${K3S_AGENT_TOKEN}" sh -c "$installer" - server "$join" \
         --disable=traefik \
         --disable=servicelb \
         --node-ip="$node_ip" \
         --advertise-address="$node_ip" \
         --tls-san="$node_ip" \
         --flannel-backend="${FLANNEL_BACKEND}" \
-        --flannel-iface="${PRIVATE_INTERFACE}" \
+        --flannel-iface="$private_interface"${FLANNEL_CONFIG} \
         --etcd-expose-metrics \
         --etcd-s3 \
         --etcd-s3-endpoint="${S3_HOST}" \
