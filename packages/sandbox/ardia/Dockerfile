@@ -41,6 +41,8 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
+        openbox \
+        tigervnc-standalone-server \
         xvfb \
     && case "$(dpkg --print-architecture)" in \
         amd64) \
@@ -60,16 +62,35 @@ COPY --chmod=755 <<'SCRIPT' /usr/local/bin/workspace-ardia
 #!/bin/sh
 set -eu
 
-HOME=$(mktemp -d)
+# NOTE: /tmp outlives container restarts, so drop the last browser's data before starting.
+export TMPDIR=/tmp/ardia
+rm -rf "${TMPDIR}" /tmp/playwright-artifacts-*
+mkdir -m 0700 "${TMPDIR}"
+if [ -d /var/lib/ardia ]; then
+  HOME=/var/lib/ardia/home
+  install -d -m 0700 "${HOME}"
+else
+  HOME="${TMPDIR}"
+fi
 export HOME
+
 # NOTE: Ardia exits unless the engine keeps its profile exactly here.
 profile="${HOME}/.local/share/ardia-gpui/Chromium"
 mkdir -p "${profile}"
-
-mkfifo "${HOME}/display"
-Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3> "${HOME}/display" &
-read -r display < "${HOME}/display"
+mkfifo "${TMPDIR}/display"
+if [ "${1:-}" = --viewer ]; then
+  Xtigervnc -displayfd 3 -geometry 1280x800 -depth 24 -nolisten tcp -nolisten local \
+    -rfbport 5902 -interface 127.0.0.1 -UseIPv6=0 -localhost -SecurityTypes None \
+    -AlwaysShared -AcceptSetDesktopSize=0 -AcceptCutText=0 -SendCutText=0 3> "${TMPDIR}/display" &
+else
+  Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3> "${TMPDIR}/display" &
+fi
+read -r display < "${TMPDIR}/display"
 export DISPLAY=":${display}"
+
+if [ "${1:-}" = --viewer ]; then
+  openbox &
+fi
 
 exec /usr/lib/ardia/ardia --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
   --proxy-server="${HTTPS_PROXY}" --user-data-dir="${profile}" about:blank

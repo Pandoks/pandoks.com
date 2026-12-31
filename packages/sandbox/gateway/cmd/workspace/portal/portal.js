@@ -16,6 +16,7 @@
  *   id: string, resourceVersion: string, name: string, profile: string, image: string, cpu: string, memory: string,
  *   storage: string, hardware: string, createdAt: string, state: State, message: string,
  *   tools: string[], deviceByTool?: Record<string, string>, keys: { type: string, fingerprint: string }[],
+ *   saveBrowser?: boolean, browserViewer?: boolean,
  *   ssh: { host: string, config: string, knownHosts: string }
  * }} Workspace
  */
@@ -47,7 +48,7 @@ const PROFILES = {
   coding: { label: 'Coding', text: 'Git, GitHub CLI, Node.js and pnpm.' },
   web: {
     label: 'Web',
-    text: 'Coding tools plus Playwright Core and an Ardia browser. Connect over CDP at http://localhost:9222. Its session ends on suspend.'
+    text: 'Coding tools plus Playwright Core and an Ardia browser. Connect over CDP at http://localhost:9222.'
   },
   blender: { label: 'Blender', text: 'Coding tools plus Blender.' },
   video: { label: 'Video', text: 'Coding tools plus FFmpeg.' }
@@ -166,6 +167,8 @@ const detail = {
   tools: find(document, '#detail-tools', HTMLElement),
   toolsEmpty: find(document, '#detail-tools-empty', HTMLElement),
   editTools: find(document, '#edit-tools', HTMLButtonElement),
+  browser: find(document, '#detail-browser', HTMLElement),
+  browserData: find(document, '#detail-browser-data', HTMLElement),
   keys: find(document, '#detail-keys', HTMLElement)
 };
 
@@ -175,6 +178,10 @@ const launch = {
   optionsStatus: find(document, '#options-status', HTMLElement),
   fields: find(document, '#launch-fields', HTMLElement),
   profiles: find(document, '#profile-choices', HTMLElement),
+  browser: find(document, '#launch-browser', HTMLFieldSetElement),
+  privateBrowser: find(document, '#launch-browser-private', HTMLInputElement),
+  savedBrowser: find(document, '#launch-browser-saved', HTMLInputElement),
+  browserNote: find(document, '#launch-browser-note', HTMLElement),
   tools: find(document, '#launch-tools', HTMLElement),
   automaticTools: find(document, '#launch-tools-automatic', HTMLInputElement),
   defaultTools: find(document, '#launch-tools-default', HTMLElement),
@@ -238,6 +245,8 @@ const deviceUses = find(document, '#device-uses', HTMLElement);
 const toolChoices = find(document, '#tool-choices', HTMLElement);
 const newKeys = find(document, '#new-keys', HTMLTextAreaElement);
 const deleteName = find(document, '#delete-name', HTMLInputElement);
+const suspendBrowser = find(document, '#suspend-browser', HTMLElement);
+const deleteBrowser = find(document, '#delete-browser', HTMLElement);
 const suspendSubmit = find(suspendDialog, 'button:not([type])', HTMLButtonElement);
 const toolsSubmit = find(toolsDialog, 'button:not([type])', HTMLButtonElement);
 const keysSubmit = find(keysDialog, 'button:not([type])', HTMLButtonElement);
@@ -568,6 +577,14 @@ function renderDetail(workspace) {
   setText(detail.sshKnownHosts, workspace.ssh.knownHosts);
   setText(detail.sshCommand, `ssh ${workspace.ssh.host}`);
   setAllText('[data-ssh-host]', workspace.ssh.host);
+
+  detail.browser.hidden = !workspace.browserViewer;
+  setText(
+    detail.browserData,
+    workspace.saveBrowser
+      ? 'Saved. Persistent cookies and site data survive a normal suspend. Session-only cookies end on exit. Browser downloads may stay on the cluster. Sign-ins can expire, and a crash can lose recent changes.'
+      : 'Private. Every browser launch starts fresh. Cookies, sign-ins, history, tabs, site data and browser downloads last until the browser stops or you suspend this workspace.'
+  );
 
   setText(detail.profile, getProfileLabel(workspace.profile));
   setText(detail.cpu, `${formatQuantity(workspace.cpu)} CPU`);
@@ -1073,6 +1090,19 @@ function applyProfile(name) {
   setBounds(launch.storage, launch.storageHint, profile.storage, 'GiB');
 }
 
+/** Goes back to Private whenever Saved isn't offered, so saving always takes a new choice. */
+function renderBrowserChoice() {
+  const isWeb = find(launch.profiles, ':checked', HTMLInputElement).value === 'web';
+  const isCustomImage = Boolean(launch.image.value.trim());
+  launch.browser.hidden = !isWeb;
+  launch.savedBrowser.disabled = !isWeb || isCustomImage;
+  if (launch.savedBrowser.disabled) launch.privateBrowser.checked = true;
+  setText(
+    launch.browserNote,
+    isCustomImage ? 'Always private, because you entered a custom image.' : ''
+  );
+}
+
 function renderHardwareHint() {
   launch.gpuHint.hidden = launch.hardware.value !== 'gpu';
 }
@@ -1357,6 +1387,7 @@ function renderOptions(loaded) {
     })
   );
   applyProfile(loaded.profiles[0].name);
+  renderBrowserChoice();
   renderToolMode();
 
   launch.optionsStatus.hidden = true;
@@ -1414,12 +1445,15 @@ async function launchWorkspace() {
       memory: memory && `${Math.round(memory * 1024)}Mi`,
       storage: storage && `${Math.round(storage * 1024)}Mi`,
       hardware: launch.hardware.value,
-      image: launch.image.value.trim() || undefined
+      image: launch.image.value.trim() || undefined,
+      saveBrowser: launch.savedBrowser.checked || undefined
     })
   );
 
   launch.name.value = '';
   launch.image.value = '';
+  launch.privateBrowser.checked = true;
+  renderBrowserChoice();
   setPlacement(launchTools, 'cluster');
   launch.tools.replaceChildren();
   workspaces = [...(workspaces ?? []), created];
@@ -1516,7 +1550,10 @@ async function copyText(button) {
   }, COPIED_MS);
 }
 
-detail.suspend.addEventListener('click', () => openDialog(suspendDialog));
+detail.suspend.addEventListener('click', () => {
+  suspendBrowser.hidden = selected?.profile !== 'web' || Boolean(selected.saveBrowser);
+  openDialog(suspendDialog);
+});
 detail.editTools.addEventListener('click', () => {
   if (!selected || !options) return;
   toolChoices.replaceChildren();
@@ -1525,7 +1562,10 @@ detail.editTools.addEventListener('click', () => {
   setPlacement(editTools, findPlacement(selected.tools, selected.deviceByTool ?? {}));
 });
 detail.replaceKeys.addEventListener('click', () => openDialog(keysDialog));
-detail.delete.addEventListener('click', () => openDialog(deleteDialog));
+detail.delete.addEventListener('click', () => {
+  deleteBrowser.hidden = !selected?.saveBrowser;
+  openDialog(deleteDialog);
+});
 detail.resume.addEventListener('click', () => {
   if (!selected) return;
   const { id, resourceVersion } = selected;
@@ -1589,6 +1629,7 @@ setup.root.addEventListener('input', renderSetup);
 
 launch.profiles.addEventListener('change', () => {
   applyProfile(find(launch.profiles, ':checked', HTMLInputElement).value);
+  renderBrowserChoice();
 });
 launch.hardware.addEventListener('change', renderHardwareHint);
 launch.placements.addEventListener('change', () => {
@@ -1605,7 +1646,10 @@ editTools.placements.addEventListener('change', () => {
 for (const form of [launchTools, editTools]) {
   form.choices.addEventListener('change', (event) => handleToolChange(form, event));
 }
-launch.image.addEventListener('input', renderToolMode);
+launch.image.addEventListener('input', () => {
+  renderBrowserChoice();
+  renderToolMode();
+});
 launch.root.addEventListener('submit', (event) => {
   event.preventDefault();
   readPublicKeys(launch.keys);

@@ -66,6 +66,7 @@ type createRequest struct {
 	Image        string            `json:"image"`
 	Tools        *[]string         `json:"tools"`
 	DeviceByTool map[string]string `json:"deviceByTool"`
+	SaveBrowser  bool              `json:"saveBrowser"`
 }
 
 type modeRequest struct {
@@ -101,6 +102,8 @@ type workspace struct {
 	Hardware        string            `json:"hardware"`
 	Tools           []string          `json:"tools"`
 	DeviceByTool    map[string]string `json:"deviceByTool"`
+	SaveBrowser     bool              `json:"saveBrowser,omitzero"`
+	BrowserViewer   bool              `json:"browserViewer,omitzero"`
 	CreatedAt       time.Time         `json:"createdAt"`
 	State           string            `json:"state"`
 	Message         string            `json:"message"`
@@ -253,10 +256,16 @@ func (srv *server) describeSandbox(item *sandbox, podMessage string) (workspace,
 		Storage:         item.storage(),
 		Hardware:        "standard",
 		Tools:           strings.FieldsFunc(annotations[annotationTools], func(char rune) bool { return char == ',' }),
-		CreatedAt:       item.Metadata.CreationTimestamp,
-		State:           item.state(),
-		Keys:            item.publicKeys(),
-		SSH:             srv.describeSSH(item),
+		SaveBrowser: slices.ContainsFunc(item.Spec.VolumeClaimTemplates, func(claim volumeClaimTemplate) bool {
+			return claim.Metadata.Name == ardiaProfileVolume
+		}),
+		BrowserViewer: slices.ContainsFunc(item.Spec.PodTemplate.Spec.Containers, func(c container) bool {
+			return c.Name == ardiaContainer && slices.Contains(c.Command, ardiaViewerFlag)
+		}),
+		CreatedAt: item.Metadata.CreationTimestamp,
+		State:     item.state(),
+		Keys:      item.publicKeys(),
+		SSH:       srv.describeSSH(item),
 	}
 	if routes := annotations[annotationDevices]; routes != "" {
 		if err := json.Unmarshal([]byte(routes), &view.DeviceByTool); err != nil {
@@ -402,6 +411,9 @@ func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error)
 	}
 	if !slices.Contains(profiles, request.Profile) {
 		return 0, nil, httpError{http.StatusBadRequest, "profile must be one of " + strings.Join(profiles, ", ")}
+	}
+	if request.SaveBrowser && (request.Profile != webProfile || request.Image != "") {
+		return 0, nil, httpError{http.StatusBadRequest, `saveBrowser needs profile "web" without a custom image`}
 	}
 	authorizedKeys, keys, err := parseKeys(request.PublicKeys)
 	if err != nil {

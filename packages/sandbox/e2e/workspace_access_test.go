@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -59,6 +60,7 @@ type workspaceView struct {
 	Message         string            `json:"message"`
 	Tools           []string          `json:"tools"`
 	DeviceByTool    map[string]string `json:"deviceByTool"`
+	SaveBrowser     bool              `json:"saveBrowser"`
 	SSH             struct {
 		Host       string `json:"host"`
 		Config     string `json:"config"`
@@ -157,7 +159,7 @@ func podIP(namespace, selector string) string {
 var _ = Describe("Workspace access", Label("sandbox", "workspace"), Serial, Ordered, func() {
 	var (
 		apiPort, relayPort     string
-		alice, bob             workspaceView
+		alice, bob, private    workspaceView
 		aliceConfig, bobConfig string
 
 		aliceKey, aliceRotatedKey, bobKey string
@@ -219,6 +221,15 @@ var _ = Describe("Workspace access", Label("sandbox", "workspace"), Serial, Orde
 		return string(public)
 	}
 
+	create := func(user, name, profile, keyPath string, options map[string]any) workspaceView {
+		GinkgoHelper()
+		body := map[string]any{
+			"name": uniqueName(name), "profile": profile, "storage": "1Gi", "publicKeys": []string{readPublicKey(keyPath)},
+		}
+		maps.Copy(body, options)
+		return parseWorkspace(callAs(user, "POST", "/api/workspaces", body, "201"))
+	}
+
 	writeSSHConfig := func(view workspaceView, keyPath string) string {
 		GinkgoHelper()
 		Expect(os.WriteFile(keyPath+".known_hosts", []byte(view.SSH.KnownHosts), 0o600)).To(Succeed())
@@ -253,6 +264,29 @@ Host *
 		output, err := runSSH(config, arguments...)
 		Expect(err).NotTo(HaveOccurred())
 		return strings.TrimSpace(output)
+	}
+
+	dialVNC := func(config string, view workspaceView, socket string) (net.Conn, func()) {
+		GinkgoHelper()
+		localSocket := filepath.Join(GinkgoT().TempDir(), "vnc.sock")
+		tunnel := exec.Command("ssh", "-F", config+".forwarded", "-N", "-o", "ExitOnForwardFailure=yes",
+			"-L", localSocket+":"+socket, view.SSH.Host)
+		tunnel.Stderr = GinkgoWriter
+		Expect(tunnel.Start()).To(Succeed())
+		detach := func() {
+			_ = tunnel.Process.Kill()
+			_ = tunnel.Wait()
+		}
+		DeferCleanup(detach)
+
+		var viewer net.Conn
+		Eventually(func() (err error) {
+			viewer, err = net.Dial("unix", localSocket)
+			return err
+		}).Should(Succeed())
+		DeferCleanup(viewer.Close)
+		Expect(viewer.SetDeadline(time.Now().Add(time.Minute))).To(Succeed())
+		return viewer, detach
 	}
 
 	readPodUID := func(id string) string {
@@ -389,7 +423,7 @@ Host *
 					GinkgoWriter.Printf("\n%s logs:\n%s%v\n", deployment, logs, err)
 				}
 			}
-			for _, view := range []workspaceView{alice, bob} {
+			for _, view := range []workspaceView{alice, bob, private} {
 				if view.ID != "" {
 					e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "delete", "sandbox", view.ID, "--ignore-not-found", "--cascade=foreground", "--timeout=90s")
 				}
@@ -404,13 +438,8 @@ Host *
 	})
 
 	It("creates workspaces that their owners reach over SSH", func() {
-		create := func(user, name, profile, keyPath string) workspaceView {
-			return parseWorkspace(callAs(user, "POST", "/api/workspaces", map[string]any{
-				"name": uniqueName(name), "profile": profile, "storage": "1Gi", "publicKeys": []string{readPublicKey(keyPath)},
-			}, "201"))
-		}
-		alice = create(aliceLogin, "e2e-alice", "coding", aliceKey)
-		bob = create(bobLogin, "e2e-bob", "web", bobKey)
+		alice = create(aliceLogin, "e2e-alice", "coding", aliceKey, nil)
+		bob = create(bobLogin, "e2e-bob", "web", bobKey, map[string]any{"saveBrowser": true})
 		alice, bob = waitForState(aliceLogin, alice.ID, "running"), waitForState(bobLogin, bob.ID, "running")
 		aliceConfig, bobConfig = writeSSHConfig(alice, aliceKey), writeSSHConfig(bob, bobKey)
 
@@ -879,25 +908,7 @@ const { chromium } = require("playwright-core");
 
 		attachViewer := func() (net.Conn, func()) {
 			GinkgoHelper()
-			localSocket := filepath.Join(GinkgoT().TempDir(), "vnc.sock")
-			tunnel := exec.Command("ssh", "-F", aliceConfig+".forwarded", "-N", "-o", "ExitOnForwardFailure=yes",
-				"-L", localSocket+":"+vncSocket, alice.SSH.Host)
-			tunnel.Stderr = GinkgoWriter
-			Expect(tunnel.Start()).To(Succeed())
-			detach := func() {
-				_ = tunnel.Process.Kill()
-				_ = tunnel.Wait()
-			}
-			DeferCleanup(detach)
-
-			var viewer net.Conn
-			Eventually(func() (err error) {
-				viewer, err = net.Dial("unix", localSocket)
-				return err
-			}).Should(Succeed())
-			DeferCleanup(viewer.Close)
-			Expect(viewer.SetDeadline(time.Now().Add(time.Minute))).To(Succeed())
-
+			viewer, detach := dialVNC(aliceConfig, alice, vncSocket)
 			for _, step := range []struct{ receive, send string }{
 				{"RFB 003.008\n", "RFB 003.008\n"},
 				{"\x01\x01", "\x01"},         // Only security type None is offered.
@@ -950,6 +961,114 @@ const { chromium } = require("playwright-core");
 		Eventually(checkNoDisplay).Should(Succeed())
 		_, err = io.Copy(io.Discard, viewer)
 		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("saves only an opted-in browser and keeps every other one private", func() {
+		const (
+			signedOut = `{"cookie":"","cart":null}`
+			signedIn  = `{"cookie":"session=synthetic","cart":"synthetic"}`
+		)
+		// Prints what the shop sees on arrival, then after signing in.
+		visitShop := func(config string, view workspaceView, steps string) []string {
+			GinkgoHelper()
+			return strings.Split(mustSSH(config, view.SSH.Host, "timeout 90 node - "+steps+` <<'EOF'
+const http = require('node:http');
+const { chromium } = require('playwright-core');
+
+const shop = 'http://127.0.0.1:3000';
+const server = http.createServer((request, response) => {
+  if (request.url === '/login') response.setHeader('set-cookie', 'session=synthetic; Path=/; Max-Age=86400; HttpOnly');
+  response.setHeader('content-type', 'text/html').end(request.headers.cookie);
+});
+server.listen(3000, '127.0.0.1', async () => {
+  const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
+  const page = await browser.contexts()[0].newPage();
+  const report = async () => {
+    await page.goto(shop);
+    console.log(JSON.stringify({ cookie: await page.innerText('body'), cart: await page.evaluate(() => localStorage.getItem('cart')) }));
+  };
+  await report();
+  if (process.argv.includes('login')) {
+    await page.goto(shop + '/login');
+    await page.evaluate(() => localStorage.setItem('cart', 'synthetic'));
+    await report();
+  }
+  if (process.argv.includes('download')) {
+    await page.setContent('<a href="data:text/plain,private-receipt" download="receipt.txt">Receipt</a>');
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('a')]);
+    const failure = await download.failure();
+    if (failure) throw new Error(failure);
+  }
+  await page.close();
+  if (process.argv.includes('quit')) {
+    const session = await browser.newBrowserCDPSession();
+    await session.send('Browser.close').catch(() => {});
+  }
+  process.exit();
+});
+EOF`), "\n")
+		}
+		waitForSSH := func(config string, view workspaceView) {
+			GinkgoHelper()
+			Eventually(func() (string, error) {
+				return runSSH(config, view.SSH.Host, "echo reached")
+			}).Should(Equal("reached\n"))
+		}
+		expectViewerOnlyOverSSH := func(config string, view workspaceView) {
+			GinkgoHelper()
+			Expect(mustSSH(config, view.SSH.Host,
+				`awk '$4 == "0A" && $2 !~ /^(0100007F|0+1000000):/ { sub(/.*:/, "", $2); if (!seen[$2]++) print $2 }' /proc/net/tcp /proc/net/tcp6`)).To(Equal(fmt.Sprintf("%04X", 2222)))
+			viewer, detach := dialVNC(config, view, "127.0.0.1:5902")
+			defer detach()
+			banner := make([]byte, len("RFB 003.008\n"))
+			_, err := io.ReadFull(viewer, banner)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(banner)).To(Equal("RFB 003.008\n"))
+		}
+
+		Expect(waitForState(bobLogin, bob.ID, "running").SaveBrowser).To(BeTrue())
+		mustSSH(bobConfig, bob.SSH.Host, "test ! -e /var/lib/ardia")
+		Expect(visitShop(bobConfig, bob, "login")).To(Equal([]string{signedOut, signedIn}))
+
+		// The quota has no room for a second web workspace until this one is suspended.
+		callAs(bobLogin, "POST", "/api/workspaces/"+bob.ID+"/suspend", nil, "200")
+		waitForState(bobLogin, bob.ID, "suspended")
+
+		privateKey := newKey("private")
+		private = create(aliceLogin, "e2e-private", "web", privateKey, nil)
+		private = waitForState(aliceLogin, private.ID, "running")
+		Expect(private.SaveBrowser).To(BeFalse())
+		Expect(e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pvc", "ardia-profile-"+private.ID, "--ignore-not-found", "-o", "name")).To(BeEmpty())
+		privateConfig := writeSSHConfig(private, privateKey)
+		waitForSSH(privateConfig, private)
+		Expect(visitShop(privateConfig, private, "login download")).To(Equal([]string{signedOut, signedIn}))
+		receipt := func() string {
+			GinkgoHelper()
+			return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "exec", private.ID, "-c", "ardia", "--",
+				"find", "/tmp", "-type", "f", "-path", "/tmp/playwright-artifacts-*/*", "-exec", "grep", "-lx", "private-receipt", "{}", ";")
+		}
+		Expect(receipt()).NotTo(BeEmpty())
+		Expect(visitShop(privateConfig, private, "quit")).To(Equal([]string{signedIn}))
+		Eventually(func() (string, error) {
+			return e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "pod", private.ID, "-o",
+				`jsonpath={range .status.containerStatuses[?(@.name=="ardia")]}{.restartCount} {.ready}{end}`)
+		}).WithTimeout(2 * time.Minute).Should(Equal("1 true"))
+		Expect(receipt()).To(BeEmpty())
+		Expect(visitShop(privateConfig, private, "")).To(Equal([]string{signedOut}))
+		expectViewerOnlyOverSSH(privateConfig, private)
+
+		callAs(aliceLogin, "DELETE", "/api/workspaces/"+private.ID, nil, "204")
+		e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "wait", "--for=delete", "--timeout=2m",
+			"pod/"+private.ID, "pvc/home-"+private.ID, "pvc/workspace-"+private.ID)
+
+		callAs(bobLogin, "POST", "/api/workspaces/"+bob.ID+"/resume", nil, "200")
+		waitForState(bobLogin, bob.ID, "running")
+		waitForSSH(bobConfig, bob)
+		Expect(visitShop(bobConfig, bob, "")).To(Equal([]string{signedIn}))
+		expectViewerOnlyOverSSH(bobConfig, bob)
+		// The display and CDP are reachable only through this SSH server.
+		_, err := runSSH(aliceConfig, "-W", bob.ID+".sandbox.svc.cluster.local:2222", relayHost)
+		Expect(err).To(MatchError(ContainSubstring("administratively prohibited")))
 	})
 
 	It("replaces a key in the running pod without changing its host key", func() {
@@ -1073,24 +1192,32 @@ configMapGenerator:
 	})
 
 	It("deletes everything a workspace owned", func() {
-		claims := []string{"pvc/home-" + alice.ID, "pvc/workspace-" + alice.ID}
-		owned := append([]string{"-n", sandboxNamespace, "get", "-o", "name", "sandbox/" + alice.ID, "pod/" + alice.ID, "secret/" + alice.ID, "service/" + alice.ID}, claims...)
-		e2e.MustRun("", "kubectl", owned...)
-		volumes := strings.Fields(e2e.MustRun("", "kubectl", append([]string{"-n", sandboxNamespace, "get", "-o", "jsonpath={.items[*].spec.volumeName}"}, claims...)...))
-		Expect(volumes).To(HaveLen(2))
-
-		callAs(aliceLogin, "DELETE", "/api/workspaces/"+alice.ID, nil, "204")
-		Eventually(func(g Gomega) {
-			for _, arguments := range [][]string{owned, append([]string{"get", "-o", "name", "pv"}, volumes...)} {
-				remaining, err := e2e.Run("", "kubectl", append(arguments, "--ignore-not-found")...)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(remaining).To(BeEmpty())
+		expectDeleted := func(user, id string, claimNames ...string) {
+			GinkgoHelper()
+			var claims []string
+			for _, name := range claimNames {
+				claims = append(claims, "pvc/"+name+"-"+id)
 			}
-		}).WithTimeout(2 * time.Minute).Should(Succeed())
+			owned := append([]string{"-n", sandboxNamespace, "get", "-o", "name", "sandbox/" + id, "pod/" + id, "secret/" + id, "service/" + id}, claims...)
+			e2e.MustRun("", "kubectl", owned...)
+			volumes := strings.Fields(e2e.MustRun("", "kubectl", append([]string{"-n", sandboxNamespace, "get", "-o", "jsonpath={.items[*].spec.volumeName}"}, claims...)...))
+			Expect(volumes).To(HaveLen(len(claims)))
 
+			callAs(user, "DELETE", "/api/workspaces/"+id, nil, "204")
+			Eventually(func(g Gomega) {
+				for _, arguments := range [][]string{owned, append([]string{"get", "-o", "name", "pv"}, volumes...)} {
+					remaining, err := e2e.Run("", "kubectl", append(arguments, "--ignore-not-found")...)
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(remaining).To(BeEmpty())
+				}
+			}).WithTimeout(2 * time.Minute).Should(Succeed())
+		}
+
+		expectDeleted(aliceLogin, alice.ID, "home", "workspace")
 		callAs(aliceLogin, "GET", "/api/workspaces/"+alice.ID, nil, "404")
 		_, err := runSSH(aliceConfig, alice.SSH.Host, "true")
 		Expect(err).To(MatchError(ContainSubstring("Permission denied (publickey)")))
 		Expect(mustSSH(bobConfig, bob.SSH.Host, "echo reached")).To(Equal("reached"))
+		expectDeleted(bobLogin, bob.ID, "home", "workspace", "ardia-profile")
 	})
 })
