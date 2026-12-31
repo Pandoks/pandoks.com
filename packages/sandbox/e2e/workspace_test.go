@@ -86,6 +86,7 @@ touch /tmp/probe
 if error=$(touch /var/tmp/probe 2>&1); then exit 1; fi
 case "${error}" in *'Read-only file system'*) ;; *) exit 1 ;; esac
 test ! -e /var/run/secrets
+if ls /etc/ssh/ssh_host_* >/dev/null 2>&1; then exit 1; fi
 if env | grep -qE '^(ANTHROPIC_|OPENAI_|GH_TOKEN|GITHUB_TOKEN|HTTPS_PROXY)'; then exit 1; fi
 echo OK`)).To(Equal("OK"))
 		})
@@ -160,7 +161,9 @@ for agent in claude codex opencode; do git worktree add -q "../${agent}"; done`)
 				output, err := sandboxExec(podName, "sh", "-lc",
 					`curl -fsS --max-time 5 http://127.0.0.1:3773/.well-known/t3/environment | jq -er .environmentId`)
 				g.Expect(err).NotTo(HaveOccurred())
-				return strings.TrimSpace(output)
+				id := strings.TrimSpace(output)
+				g.Expect(id).NotTo(BeEmpty())
+				return id
 			}
 
 			workspaceShell(podName, startT3)
@@ -192,7 +195,7 @@ for agent in claude codex opencode; do
   (cd "${agent}" && echo "${agent}" >agent.txt && git add -A && git commit -q -m "${agent}") &
 done
 wait`)
-			t3Environment(Default)
+			Expect(t3Environment(Default)).To(Equal(environmentID))
 
 			setWorkspaceMode(podName, "Suspended")
 			e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "wait", "--for=delete", "pod/"+podName, "--timeout=90s")
@@ -209,7 +212,7 @@ test ! -e /tmp/t3.log`)).To(Equal("claude\ncodex\nopencode"))
 		})
 
 		It("replaces a failed pod and deletes the volumes only on release", func() {
-			workspaceShell(podName, "echo kept >release.txt")
+			workspaceShell(podName, `echo kept | tee release.txt >"${HOME}/release.txt"`)
 			podUID := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pod", podName, "-o", "jsonpath={.metadata.uid}")
 			e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "patch", "pod", podName, "--subresource=status", "--type=merge",
 				"-p", `{"status":{"phase":"Failed","reason":"Evicted"}}`)
@@ -217,16 +220,17 @@ test ! -e /tmp/t3.log`)).To(Equal("claude\ncodex\nopencode"))
 				replacementUID, err := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "pod", podName, "-o", "jsonpath={.metadata.uid}")
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(replacementUID).NotTo(Equal(podUID))
-				content, err := sandboxExec(podName, "cat", "release.txt")
+				content, err := sandboxExec(podName, "cat", "release.txt", "/home/sandbox/release.txt")
 				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(content).To(Equal("kept\n"))
+				g.Expect(content).To(Equal("kept\nkept\n"))
 			}).WithTimeout(2 * time.Minute).Should(Succeed())
 
 			resources := []string{"sandbox/" + podName, "pod/" + podName, "pvc/home-" + podName, "pvc/workspace-" + podName}
 			volumes := strings.Fields(e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "pvc", "home-"+podName, "workspace-"+podName,
 				"-o", "jsonpath={.items[*].spec.volumeName}"))
 			Expect(volumes).To(HaveLen(2))
-			e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "delete", "sandboxclaim", claimName)
+			_, err := runCLI("", "local", "delete", claimName)
+			Expect(err).NotTo(HaveOccurred())
 			Eventually(func(g Gomega) {
 				remaining, err := e2e.Run("", "kubectl", append([]string{"-n", sandboxNamespace, "get", "--ignore-not-found", "-o", "name"}, resources...)...)
 				g.Expect(err).NotTo(HaveOccurred())
@@ -250,6 +254,8 @@ ffmpeg -loglevel error -i clip.mp4 -frames:v 1 frame.png`)
 	It("renders a Blender scene", func() {
 		podName := waitForWorkspace(createWorkspace("blender"))
 		workspaceShell(podName, `
+for tool in node git gh claude codex opencode t3; do "${tool}" --version >/dev/null; done
+if ls /etc/ssh/ssh_host_* >/dev/null 2>&1; then exit 1; fi
 cat > scene.py <<'PYTHON'
 import bpy
 

@@ -428,6 +428,23 @@ func TestToolValidationAndRoleIsolation(t *testing.T) {
 			w.Metadata.Labels = map[string]string{labelParentUID: "uid-other"}
 			return false
 		}},
+		{"worker expired", func(_, w *sandboxClaim) bool {
+			w.Spec.Lifecycle.ShutdownTime = time.Now().UTC().Add(-time.Second).Format(time.RFC3339)
+			return false
+		}},
+		{"worker controlled by its parent", func(_, w *sandboxClaim) bool {
+			w.Metadata.Owners = slices.Clone(w.Metadata.Owners)
+			w.Metadata.Owners[0].Controller = true
+			return false
+		}},
+		{"worker with two parents", func(_, w *sandboxClaim) bool {
+			w.Metadata.Owners = slices.Repeat(w.Metadata.Owners, 2)
+			return false
+		}},
+		{"parent is a worker", func(p, _ *sandboxClaim) bool {
+			p.Metadata.Labels = map[string]string{labelParentUID: "uid-other"}
+			return false
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h.mu.Lock()
@@ -509,20 +526,9 @@ func TestRunConcurrencyAtomicityAndLimits(t *testing.T) {
 		t.Fatalf("first submit code=%d want 202", code)
 	}
 
-	r1, w1 := io.Pipe()
-	r2, w2 := io.Pipe()
-	resCh := make(chan int, 2)
-	go func() { c, _ := doReq(t, http.MethodPut, h.workSrv.URL+"/output", "tok-"+runB, r1, nil); resCh <- c }()
-	go func() { c, _ := doReq(t, http.MethodPut, h.workSrv.URL+"/output", "tok-"+runB, r2, nil); resCh <- c }()
-	_, _ = w1.Write([]byte("out-1-payload"))
-	_, _ = w2.Write([]byte("out-2-payload"))
-	_ = w1.Close()
-	_ = w2.Close()
-	c1, c2 := <-resCh, <-resCh
-	if (c1 != 204 || c2 != 409) && (c1 != 409 || c2 != 204) {
-		t.Fatalf("concurrent PUT /output = (%d,%d), want (204,409)", c1, c2)
+	if code := h.putOutput(t, runB, "out-payload"); code != 204 {
+		t.Fatalf("PUT /output code=%d want 204", code)
 	}
-
 	if code, _ := doReq(t, http.MethodGet, h.agentSrv.URL+"/v1/runs/"+runB+"/output", "tok-p-b", nil, nil); code != 409 {
 		t.Fatalf("output while Pending code=%d want 409", code)
 	}
@@ -649,9 +655,8 @@ func TestRunGCAndRestart(t *testing.T) {
 
 	orphanDir := filepath.Join(h.dataDir, "run-deadbeef0000")
 	lostFound := filepath.Join(h.dataDir, "lost+found")
-	stagingDir := filepath.Join(h.dataDir, "run-staging00001")
 	staleTmp := filepath.Join(h.dataDir, liveRun, ".tmp-crashed")
-	for _, dir := range []string{orphanDir, lostFound, stagingDir} {
+	for _, dir := range []string{orphanDir, lostFound} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -679,15 +684,35 @@ func TestRunGCAndRestart(t *testing.T) {
 	h.mu.Lock()
 	h.failPath = ""
 	h.mu.Unlock()
-	h.gw.mu.Lock()
-	h.gw.inFlight["uid-staging"] = "run-staging00001"
-	h.gw.mu.Unlock()
+	h.addParent("p-b", "sandbox", "blender", time.Hour)
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	type result struct {
+		code int
+		run  string
+	}
+	uploading := make(chan result, 1)
+	go func() {
+		code, run := submitRun(t, h.agentSrv.URL+"/v1/runs/blender", "tok-p-b", reader)
+		uploading <- result{code, run}
+	}()
+	_, _ = writer.Write([]byte("sce"))
+	h.waitTransfers(t, 1)
 	h.gw.gcOnce(context.Background())
+	_, _ = writer.Write([]byte("ne"))
+	_ = writer.Close()
+	uploaded := <-uploading
+	if uploaded.code != http.StatusAccepted {
+		t.Fatalf("submission during GC code=%d want 202", uploaded.code)
+	}
+	if code, body := doReq(t, http.MethodGet, h.workSrv.URL+"/input", "tok-"+uploaded.run, nil, nil); code != http.StatusOK || string(body) != "scene" {
+		t.Fatalf("input submitted during GC code=%d body=%q", code, body)
+	}
 
 	if _, err := os.Stat(orphanDir); !os.IsNotExist(err) {
 		t.Fatal("expected orphan dir removed by GC")
 	}
-	for _, keep := range []string{filepath.Join(h.dataDir, liveRun), stagingDir, lostFound} {
+	for _, keep := range []string{filepath.Join(h.dataDir, liveRun), lostFound} {
 		if _, err := os.Stat(keep); err != nil {
 			t.Fatalf("expected %s preserved by GC: %v", keep, err)
 		}

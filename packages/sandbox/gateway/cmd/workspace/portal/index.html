@@ -318,8 +318,10 @@
               <dl class="apps">
                 <dt>Claude Desktop</dt>
                 <dd>
-                  In the Code tab, open the environment menu, choose Add SSH connection and enter
-                  <code data-ssh-host></code>. Choose a folder on the host.
+                  In the Code tab, open the environment selector, choose Add SSH connection and
+                  enter
+                  <code data-ssh-host></code>. Choose a folder on the host. On Windows, use
+                  Microsoft's OpenSSH client.
                 </dd>
                 <dt>Codex</dt>
                 <dd>
@@ -625,10 +627,11 @@
             <p id="launch-image-hint" class="hint">
               Use a trusted image from <span id="image-registries"></span> pinned by digest. It
               replaces the profile's tools and can read your files and credentials. Include
-              <code>/usr/sbin/sshd</code>, <code>/bin/sh</code>, env, grep, tr and a
-              <code>sandbox</code> user with UID and GID 1000, a login shell and home
-              <code>/home/sandbox</code>. It gets only the tools you turn on yourself above, which
-              also need the <code>sandbox-run</code> client, curl and jq.
+              <code>/usr/sbin/sshd</code>, <code>/bin/sh</code>, <code>env</code>,
+              <code>grep</code>, <code>tr</code> and a <code>sandbox</code> user with UID and GID
+              1000, a login shell and home <code>/home/sandbox</code>. It gets only the tools you
+              turn on yourself above, which also need the <code>sandbox-run</code> client, curl and
+              jq.
             </p>
           </div>
 
@@ -824,9 +827,7 @@
           retry.
         </p>
         <div class="actions">
-          <button type="button" class="button" command="close" commandfor="suspend-dialog">
-            Cancel
-          </button>
+          <button type="button" class="button">Cancel</button>
           <button class="button primary">Stop processes and suspend</button>
         </div>
       </form>
@@ -887,9 +888,7 @@
           retry.
         </p>
         <div class="actions">
-          <button type="button" class="button" command="close" commandfor="tools-dialog">
-            Cancel
-          </button>
+          <button type="button" class="button">Cancel</button>
           <button class="button primary">Save tools</button>
         </div>
       </form>
@@ -913,9 +912,7 @@
         </div>
         <p class="error" role="alert"></p>
         <div class="actions">
-          <button type="button" class="button" command="close" commandfor="device-dialog">
-            Cancel
-          </button>
+          <button type="button" class="button">Cancel</button>
           <button class="button danger-solid">Remove device</button>
         </div>
       </form>
@@ -950,9 +947,7 @@
           retry.
         </p>
         <div class="actions">
-          <button type="button" class="button" command="close" commandfor="keys-dialog">
-            Cancel
-          </button>
+          <button type="button" class="button">Cancel</button>
           <button class="button primary">Replace keys</button>
         </div>
       </form>
@@ -991,9 +986,7 @@
         </div>
         <p class="error" role="alert"></p>
         <div class="actions">
-          <button type="button" class="button" command="close" commandfor="delete-dialog">
-            Cancel
-          </button>
+          <button type="button" class="button">Cancel</button>
           <button id="delete-submit" class="button danger-solid">Delete workspace</button>
         </div>
       </form>

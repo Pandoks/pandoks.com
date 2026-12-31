@@ -587,6 +587,16 @@ const { chromium } = require("playwright-core");
 		}
 		Expect(canConnect(sandboxNamespace, unmanaged, aliceIP, 2222)).To(BeFalse())
 		Expect(canConnect(sandboxNamespace, unmanaged, accessIP, 8080)).To(BeFalse())
+
+		// This job adopts the warm pod because the workspaces above fill the quota.
+		jobClaim := uniqueName("e2e-access-job")
+		createClaim(jobClaim, 5*time.Minute)
+		job := waitForClaimReady(jobClaim)
+		Expect(canConnect(sandboxNamespace, job, gatewayClusterIP, 3128)).To(BeTrue())
+		Expect(canConnect(sandboxNamespace, job, gatewayClusterIP, 3129)).To(BeFalse())
+		status, err := sandboxExec(job, "sh", "-c", connectStatus+"api.anthropic.com/ || true")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status).To(Equal("403"))
 	})
 
 	It("grants and revokes tools without disturbing the workspace", func() {
@@ -1143,11 +1153,12 @@ configMapGenerator:
       - users.txt=%s
 `, relativeOverlay, sandboxSystemNamespace, aliceLogin)), 0o600)).To(Succeed())
 
+		mustSSH(bobConfig, bob.SSH.Host, "true")
+		session := exec.Command("ssh", "-F", bobConfig+".forwarded", bob.SSH.Host, "touch /tmp/session && sleep 600")
+		Expect(session.Start()).To(Succeed())
+		DeferCleanup(func() { _ = session.Process.Kill() })
 		sessionEnded := make(chan error, 1)
-		go func() {
-			_, err := runSSH(bobConfig, bob.SSH.Host, "touch /tmp/session && sleep 600")
-			sessionEnded <- err
-		}()
+		go func() { sessionEnded <- session.Wait() }()
 		Eventually(func() error {
 			_, err := sandboxExec(bob.ID, "test", "-e", "/tmp/session")
 			return err

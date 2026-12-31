@@ -584,6 +584,10 @@ func (gw *runGateway) authenticateWorker(r *http.Request) (runName string, manag
 	if _, enabled := gw.tools[tool]; !ok || !enabled {
 		return "", false, httpError{http.StatusForbidden, "caller is not an authorized worker claim"}
 	}
+	shutdownAt, err := time.Parse(time.RFC3339, claim.Spec.Lifecycle.ShutdownTime)
+	if err != nil || !shutdownAt.After(time.Now()) {
+		return "", false, httpError{http.StatusForbidden, "worker sandbox claim has expired"}
+	}
 
 	if parentRef.Kind == "Sandbox" {
 		return claim.Metadata.Name, true, gw.checkClusterRun(r.Context(), claim.Metadata.Name)

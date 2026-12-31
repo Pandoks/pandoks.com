@@ -37,7 +37,7 @@ func TestPortalIsServedOnlyToInvitedUsers(t *testing.T) {
 	}
 }
 
-func TestPortalDoesNotShadowAPIRoutes(t *testing.T) {
+func TestUnmatchedAPIRequestsReturn404Or405(t *testing.T) {
 	srv, _ := newTestServer(t)
 	handler := srv.publicHandler()
 

@@ -1331,7 +1331,7 @@ function setProblem(id, problem) {
 /** @param {HTMLDialogElement} dialog */
 function openDialog(dialog) {
   if (!selected) return;
-  // A copy, so a late reply can tell this opening of the dialog from an earlier one.
+  // NOTE: a copy, so a late reply can tell this opening of the dialog from an earlier one.
   dialogTarget = { ...selected };
   setAllText('[data-target-name]', selected.name);
   setAllText('[data-target-host]', selected.ssh.host);
@@ -1480,6 +1480,11 @@ deviceDialog.addEventListener('submit', (event) => {
   );
 });
 
+for (const dialog of document.querySelectorAll('dialog')) {
+  find(dialog, 'button[type="button"]', HTMLButtonElement).addEventListener('click', () =>
+    dialog.close()
+  );
+}
 for (const textarea of [launch.keys, newKeys]) {
   textarea.addEventListener('input', () => textarea.setCustomValidity(''));
 }
@@ -1530,10 +1535,13 @@ for (const button of document.querySelectorAll('button[data-copy]')) {
 
 globalThis.addEventListener('hashchange', () => {
   closeDialogs();
-  if (!launch.root.hidden) launch.error.textContent = '';
-  else if (!devicesPage.root.hidden) devicesPage.error.textContent = '';
-  else if (selected) problemById.delete(selected.id);
-  else selectedId = undefined;
+  // NOTE: phones hide main on the list page, so an error that arrived there is still unread.
+  if (find(document, 'main', HTMLElement).checkVisibility()) {
+    if (!launch.root.hidden) launch.error.textContent = '';
+    else if (!devicesPage.root.hidden) devicesPage.error.textContent = '';
+    else if (selected) problemById.delete(selected.id);
+    else selectedId = undefined;
+  }
   render();
   scrollTo(0, 0);
   if (!devicesPage.root.hidden) {

@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	secretsPath   = "/api/v1/namespaces/" + sandboxNamespace + "/secrets"
-	podsPath      = "/api/v1/namespaces/" + sandboxNamespace + "/pods"
-	maxPublicKeys = 10
+	secretsPath          = "/api/v1/namespaces/" + sandboxNamespace + "/secrets"
+	podsPath             = "/api/v1/namespaces/" + sandboxNamespace + "/pods"
+	maxPublicKeys        = 10
+	maxRunningWorkspaces = 2
 )
 
 var (
@@ -51,7 +52,7 @@ type server struct {
 	gateway          *url.URL
 	gatewayTransport *http.Transport
 	runners          fs.FS
-	// NOTE: serializes checks for duplicate names and keys, which only works with a single replica.
+	// NOTE: serializes checks for duplicate names, shared keys and running workspaces, which only works with a single replica.
 	mu sync.Mutex
 }
 
@@ -369,6 +370,20 @@ func checkKeysUnshared(items []sandbox, owner string, keys []publicKey) error {
 	return nil
 }
 
+func checkRunningLimit(items []sandbox, owner, id string) error {
+	running := 0
+	for _, item := range items {
+		if item.Metadata.Annotations[annotationOwner] == owner && item.Metadata.Name != id &&
+			item.Spec.OperatingMode != "Suspended" && item.Metadata.DeletionTimestamp.IsZero() {
+			running++
+		}
+	}
+	if running >= maxRunningWorkspaces {
+		return httpError{http.StatusConflict, fmt.Sprintf("you can run %d workspaces at once; suspend or delete one first", maxRunningWorkspaces)}
+	}
+	return nil
+}
+
 func (srv *server) handleOptions(r *http.Request, owner string) (int, any, error) {
 	maximum, err := srv.getMaxResources(r.Context())
 	if err != nil {
@@ -448,6 +463,9 @@ func (srv *server) handleCreate(r *http.Request, owner string) (int, any, error)
 		if item.Metadata.Annotations[annotationOwner] == owner && item.Metadata.Annotations[annotationName] == request.Name {
 			return 0, nil, httpError{http.StatusConflict, fmt.Sprintf("you already have a workspace named %q", request.Name)}
 		}
+	}
+	if err := checkRunningLimit(items, owner, ""); err != nil {
+		return 0, nil, err
 	}
 
 	base, err := srv.getBlueprint(r.Context(), request.Profile)
@@ -530,6 +548,17 @@ func (srv *server) handleMode(mode string) apiHandler {
 		item, err := srv.findSandbox(r, owner)
 		if err != nil {
 			return 0, nil, err
+		}
+		if mode == "Running" {
+			srv.mu.Lock()
+			defer srv.mu.Unlock()
+			items, err := srv.listSandboxes(r.Context())
+			if err != nil {
+				return 0, nil, err
+			}
+			if err := checkRunningLimit(items, owner, item.Metadata.Name); err != nil {
+				return 0, nil, err
+			}
 		}
 		metadata := objectMeta{ResourceVersion: cmp.Or(request.ResourceVersion, item.Metadata.ResourceVersion)}
 		if mode == "Suspended" {
