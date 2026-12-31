@@ -74,9 +74,6 @@ func videoCommand(ctx context.Context, c *client, args []string) (err error) {
 	if len(pending) == 0 {
 		return nil
 	}
-	if err := os.MkdirAll(*out, 0o755); err != nil { // #nosec G301 -- an ordinary directory for the caller's own videos
-		return err
-	}
 	partial, err := os.MkdirTemp(*out, ".compute-*")
 	if err != nil {
 		return err
@@ -131,6 +128,11 @@ func checkClips(ctx context.Context, out string, sources []string) (pending, kep
 			return nil, nil, fmt.Errorf("%q: %w", source, err)
 		}
 		clip := clip{source: source, output: output, record: output + ".json", input: hex.EncodeToString(digest.Sum(nil))}
+
+		// NOTE: "missing/.." cannot be checked for existing files until "missing" exists.
+		if err := os.MkdirAll(out, 0o755); err != nil { // #nosec G301 -- an ordinary directory for the caller's own videos
+			return nil, nil, err
+		}
 		done, err := clip.isSaved(ctx)
 		if err != nil {
 			return nil, nil, err

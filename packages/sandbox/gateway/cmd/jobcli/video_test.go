@@ -156,6 +156,8 @@ func TestVideoSavesInRequestedDirectory(t *testing.T) {
 		{"link's parent", "", "view/..", "backup"},
 		{"link's parent after saving here", ".", "view/..", "backup"},
 		{"ordinary parent", "", "../shared", "../shared"},
+		{"missing directory's parent", "", "missing/..", "."},
+		{"new directory beside a missing one", "", "missing/../new/videos", "new/videos"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "work")
@@ -193,6 +195,9 @@ func TestVideoSavesInRequestedDirectory(t *testing.T) {
 
 			sent := len(requests())
 			write(t, dir, filepath.Join(tc.dir, "one.mp4"), "mine")
+			if err := os.RemoveAll(filepath.Join(dir, "missing")); err != nil {
+				t.Fatal(err)
+			}
 			got := compute(t, dir, args...)
 			saved, err := os.ReadFile(output)
 			if got.status != exitUnavailable || err != nil || string(saved) != "mine" || len(requests()) != sent {
