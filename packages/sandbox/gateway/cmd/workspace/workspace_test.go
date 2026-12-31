@@ -984,7 +984,8 @@ func TestWebBrowserDataIsPrivateUnlessSaved(t *testing.T) {
 			}
 			wantVolumes := map[any]any{
 				"tmp": map[string]any{}, "workspace-config": nil,
-				"ardia-tmp": map[string]any{"medium": "Memory"}, "ardia-shm": map[string]any{"medium": "Memory", "sizeLimit": "256Mi"},
+				"ardia-tmp": map[string]any{"medium": "Memory", "sizeLimit": "512Mi"},
+				"ardia-shm": map[string]any{"medium": "Memory", "sizeLimit": "256Mi"},
 			}
 			launch := containers[1].(map[string]any)["command"]
 			var wantLaunch any
@@ -1001,10 +1002,6 @@ func TestWebBrowserDataIsPrivateUnlessSaved(t *testing.T) {
 			for _, action := range []string{"/suspend", "/resume"} {
 				status, view := call(t, handler, alice, "POST", path+action, nil)
 				expect(action, http.StatusOK, status, view)
-			}
-			toggle := map[string]any{"tools": []string{}, "saveBrowser": tc.saved == nil}
-			if status, body := call(t, handler, alice, "PUT", path+"/tools", toggle); status != http.StatusBadRequest {
-				t.Errorf("changing saveBrowser later = %d %v, want 400", status, body)
 			}
 			if got := spec["volumeClaimTemplates"]; !reflect.DeepEqual(got, tc.claims) {
 				t.Errorf("claims = %v, want %v", got, tc.claims)

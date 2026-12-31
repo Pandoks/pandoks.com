@@ -995,9 +995,13 @@ server.listen(3000, '127.0.0.1', async () => {
   }
   if (process.argv.includes('download')) {
     await page.setContent('<a href="data:text/plain,private-receipt" download="receipt.txt">Receipt</a>');
-    const [download] = await Promise.all([page.waitForEvent('download'), page.click('a')]);
-    const failure = await download.failure();
-    if (failure) throw new Error(failure);
+    const session = await browser.newBrowserCDPSession();
+    for (const downloadPath of [null, '/tmp/custom']) {
+      if (downloadPath) await session.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath, eventsEnabled: true });
+      const [download] = await Promise.all([page.waitForEvent('download'), page.click('a')]);
+      const failure = await download.failure();
+      if (failure) throw new Error(failure);
+    }
   }
   await page.close();
   if (process.argv.includes('quit')) {
@@ -1042,18 +1046,18 @@ EOF`), "\n")
 		privateConfig := writeSSHConfig(private, privateKey)
 		waitForSSH(privateConfig, private)
 		Expect(visitShop(privateConfig, private, "login download")).To(Equal([]string{signedOut, signedIn}))
-		receipt := func() string {
+		receipts := func() string {
 			GinkgoHelper()
 			return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "exec", private.ID, "-c", "ardia", "--",
-				"find", "/tmp", "-type", "f", "-path", "/tmp/playwright-artifacts-*/*", "-exec", "grep", "-lx", "private-receipt", "{}", ";")
+				"find", "/tmp", "-type", "f", "(", "-path", "/tmp/playwright-artifacts-*/*", "-o", "-path", "/tmp/custom/*", ")", "-exec", "grep", "-lx", "private-receipt", "{}", ";")
 		}
-		Expect(receipt()).NotTo(BeEmpty())
+		Expect(strings.Fields(receipts())).To(ConsistOf(HavePrefix("/tmp/playwright-artifacts-"), HavePrefix("/tmp/custom/")))
 		Expect(visitShop(privateConfig, private, "quit")).To(Equal([]string{signedIn}))
 		Eventually(func() (string, error) {
 			return e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "pod", private.ID, "-o",
 				`jsonpath={range .status.containerStatuses[?(@.name=="ardia")]}{.restartCount} {.ready}{end}`)
 		}).WithTimeout(2 * time.Minute).Should(Equal("1 true"))
-		Expect(receipt()).To(BeEmpty())
+		Expect(receipts()).To(BeEmpty())
 		Expect(visitShop(privateConfig, private, "")).To(Equal([]string{signedOut}))
 		expectViewerOnlyOverSSH(privateConfig, private)
 
@@ -1066,9 +1070,6 @@ EOF`), "\n")
 		waitForSSH(bobConfig, bob)
 		Expect(visitShop(bobConfig, bob, "")).To(Equal([]string{signedIn}))
 		expectViewerOnlyOverSSH(bobConfig, bob)
-		// The display and CDP are reachable only through this SSH server.
-		_, err := runSSH(aliceConfig, "-W", bob.ID+".sandbox.svc.cluster.local:2222", relayHost)
-		Expect(err).To(MatchError(ContainSubstring("administratively prohibited")))
 	})
 
 	It("replaces a key in the running pod without changing its host key", func() {

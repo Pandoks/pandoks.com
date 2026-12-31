@@ -364,6 +364,7 @@ func (srv *server) buildSandbox(id string, request *createRequest, base *bluepri
 			return nil, fmt.Errorf("template workspace-%s has no %s volume to keep in memory", request.Profile, ardiaTmpVolume)
 		}
 		pod.Volumes[tmp].EmptyDir["medium"] = "Memory"
+		pod.Volumes[tmp].EmptyDir["sizeLimit"] = "512Mi"
 
 		if request.Image == "" {
 			ardia := &pod.Containers[1]

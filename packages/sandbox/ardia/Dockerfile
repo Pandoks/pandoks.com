@@ -62,9 +62,9 @@ COPY --chmod=755 <<'SCRIPT' /usr/local/bin/workspace-ardia
 #!/bin/sh
 set -eu
 
-# NOTE: /tmp outlives container restarts, so drop the last browser's data before starting.
+# NOTE: Both scratch volumes outlive container restarts.
 export TMPDIR=/tmp/ardia
-rm -rf "${TMPDIR}" /tmp/playwright-artifacts-*
+find /tmp /dev/shm -xdev -mindepth 1 -delete
 mkdir -m 0700 "${TMPDIR}"
 if [ -d /var/lib/ardia ]; then
   HOME=/var/lib/ardia/home
@@ -77,22 +77,28 @@ export HOME
 # NOTE: Ardia exits unless the engine keeps its profile exactly here.
 profile="${HOME}/.local/share/ardia-gpui/Chromium"
 mkdir -p "${profile}"
+
+# NOTE: Reserve both X sockets so a workspace display cannot take over the browser window.
+export XAUTHORITY="${TMPDIR}/Xauthority"
+cookie=$(mcookie)
+xauth add :0 . "${cookie}"
 mkfifo "${TMPDIR}/display"
 if [ "${1:-}" = --viewer ]; then
-  Xtigervnc -displayfd 3 -geometry 1280x800 -depth 24 -nolisten tcp -nolisten local \
+  Xtigervnc -displayfd 3 -geometry 1280x800 -depth 24 -nolisten tcp -auth "${XAUTHORITY}" \
     -rfbport 5902 -interface 127.0.0.1 -UseIPv6=0 -localhost -SecurityTypes None \
     -AlwaysShared -AcceptSetDesktopSize=0 -AcceptCutText=0 -SendCutText=0 3> "${TMPDIR}/display" &
 else
-  Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3> "${TMPDIR}/display" &
+  Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp -auth "${XAUTHORITY}" 3> "${TMPDIR}/display" &
 fi
 read -r display < "${TMPDIR}/display"
 export DISPLAY=":${display}"
+xauth add "${DISPLAY}" . "${cookie}"
 
 if [ "${1:-}" = --viewer ]; then
   openbox &
 fi
 
-exec /usr/lib/ardia/ardia --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
+exec /usr/lib/ardia/ardia --no-onboarding --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
   --proxy-server="${HTTPS_PROXY}" --user-data-dir="${profile}" about:blank
 SCRIPT
 
