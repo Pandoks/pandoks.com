@@ -26,7 +26,7 @@ base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 | `k3s/base/core/`         | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
 | `k3s/base/apps/`         | Register apps that run in local, dev and prod.                                                                                                     |
 | `k3s/base/monitoring/`   | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
-| `k3s/overlays/local/`    | Add k3d settings to the base, including the fake secret store, Docker address range, local etcd endpoints and one warm sandbox.                    |
+| `k3s/overlays/local/`    | Add k3d settings to the base, including the fake secret store, Docker address range, local etcd endpoints and one warm sandbox (`sandbox/`).       |
 | `k3s/overlays/sandbox/`  | Add the sandbox platform that local and dev share: gVisor RuntimeClass, guardrails, gateway, templates and pools.                                  |
 | `k3s/overlays/shared/`   | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
 | `k3s/overlays/dev/`      | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags, and the sandbox gateway's LLM upstream.                                     |
@@ -155,6 +155,12 @@ For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. 
 right after each package’s first publish on `main`. `maintenance.yaml` pulls every package
 anonymously, the sandbox e2e suite defaults to each package’s `:latest` image without its image
 flag, and dev pulls both without a pull secret.
+
+On dev, sandbox pods stay `Pending` until a node is labeled and tainted `role=sandbox`. That host
+also needs the `runsc` containerd runtime and a firewall equivalent to the k3d hook in
+[scripts/cluster/k3d.sh](../scripts/cluster/k3d.sh), which drops IPv6 and ICMP from `cni0`.
+`infra/vps` doesn't provision one yet; [#359](https://github.com/Pandoks/pandoks.com/pull/359) adds
+that hardware separately.
 
 ### ArgoCD (prod)
 

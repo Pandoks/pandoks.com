@@ -148,8 +148,16 @@ pnpm local:build && pnpm local:push
 ./scripts/cluster/main.sh k3d deps destroy
 ```
 
-`k3d up` caches gVisor in `~/.pandoks/gvisor` and bind-mounts it into `agent-2`. If that directory
-is deleted, recreate the cluster with `k3d down` and `k3d up`.
+`k3d up` caches gVisor in `~/.pandoks/gvisor` and bind-mounts it into `agent-2`. On Linux, unpacking
+it needs `bzip2`. If that directory is deleted, recreate the cluster with `k3d down` and `k3d up`.
+
+`k3d up` skips an existing cluster, so one created before the sandbox firewall hook never gets it.
+Save any data you need from its volumes, since `k3d down` deletes them, then recreate it:
+
+```sh
+pnpm cluster k3d down
+pnpm local:init
+```
 
 ### Cloud Cluster (Hetzner via Tailscale)
 

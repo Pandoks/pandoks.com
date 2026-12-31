@@ -102,7 +102,8 @@ Ask an admin for repo access and `pandoks-dev` AWS SSO, then run setup.
 
 Run a local K3s mirror in [Docker](https://docs.docker.com/get-docker/) with [k3d](https://k3d.io/).
 It needs no AWS login or Pulumi stack: its secrets are placeholders in
-`k3s/overlays/local/cluster-secrets.yaml`.
+`k3s/overlays/local/cluster-secrets.yaml`. On Linux, install `bzip2` first; `tar` needs it to unpack
+gVisor.
 
 ```sh
 pnpm local:init
