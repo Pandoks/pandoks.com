@@ -420,6 +420,7 @@ func TestDrainingDeviceTakesNoWorkUntilItPollsAgain(t *testing.T) {
 	h.wantStatus(t, "ws-b", queued, "Pending", "")
 
 	runner(dev, "/drain", http.StatusNoContent)
+	h.wantNoFiles(t, queued)
 	h.wantStatus(t, "ws-b", queued, "Failed", "DeviceOffline")
 	runner(other, "/next", http.StatusNoContent)
 	for range 2 {

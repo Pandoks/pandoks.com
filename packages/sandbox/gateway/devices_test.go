@@ -1006,6 +1006,7 @@ func TestDeviceLeasesAndDeadlinesFreeBusySlots(t *testing.T) {
 		}
 		h.gw.deviceRuns[late].expiresAt = time.Now()
 	})
+	h.wantBusy(t, dev, 1)
 	h.wantStatus(t, "ws-b", late, "Failed", "DeadlineExceeded")
 	h.age(func() { h.gw.devices[dev.id].seenAt = time.Now().Add(-deviceLease) })
 	h.wantStatus(t, "ws-c", waiting, "Failed", "DeviceOffline")
