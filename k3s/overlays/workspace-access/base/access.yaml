@@ -74,6 +74,23 @@ subjects:
     name: workspace-access
     namespace: sandbox-system
 ---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: workspace-access
+  namespace: sandbox-system
+spec:
+  secretName: workspace-access-tls
+  dnsNames:
+    - workspace-access.sandbox-system.svc.cluster.local
+  usages:
+    - server auth
+    - client auth
+  issuerRef:
+    name: internal-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -110,16 +127,18 @@ spec:
             - --tool=video-frame
             - --users-file=/etc/workspace-users/users.txt
           ports:
-            - name: public
-              containerPort: 8080
+            - name: https
+              containerPort: 8443
               protocol: TCP
             - name: relay
               containerPort: 8081
               protocol: TCP
+          # NOTE: a tcpSocket probe would log a failed TLS handshake each time.
           readinessProbe:
-            tcpSocket:
-              port: public
+            exec:
+              command: [curl, -sS, -o, /dev/null, http://127.0.0.1:8080]
             periodSeconds: 5
+            timeoutSeconds: 5
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -139,10 +158,16 @@ spec:
             - name: users
               mountPath: /etc/workspace-users
               readOnly: true
+            - name: tls
+              mountPath: /etc/workspace-access
+              readOnly: true
       volumes:
         - name: users
           configMap:
             name: workspace-users
+        - name: tls
+          secret:
+            secretName: workspace-access-tls
 ---
 apiVersion: v1
 kind: Service
@@ -157,9 +182,9 @@ spec:
     app.kubernetes.io/name: workspace-access
     app.kubernetes.io/part-of: sandbox
   ports:
-    - name: public
-      port: 80
-      targetPort: public
+    - name: https
+      port: 443
+      targetPort: https
       protocol: TCP
     - name: relay
       port: 8081

@@ -9,7 +9,7 @@ configMapGenerator:
     files:
       - users.txt
 patches:
-  # NOTE: no policy admits callers to port 8080 here; only kubectl port-forward reaches it.
+  # NOTE: no policy admits callers to port 8443 here; kubectl port-forward reaches port 8080 on the pod's loopback.
   - target:
       group: apps
       version: v1

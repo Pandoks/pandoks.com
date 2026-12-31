@@ -270,6 +270,8 @@ jobs:
               - 'k3s/overlays/sandbox/**'
               - 'k3s/overlays/workspace-access/**'
               - 'k3s/bootstrap/sandbox/**'
+              - 'k3s/bootstrap/core/cert-manager.yaml'
+              - 'k3s/base/core/cert-manager.yaml'
               - 'k3s/overlays/local/sandbox/**'
               - *needs-e2e-setup
 

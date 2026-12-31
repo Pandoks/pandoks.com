@@ -2,8 +2,9 @@
 
 set -eu
 
-readonly GATEWAY_URL='http://10.43.0.50:8081'
+readonly GATEWAY_URL='https://10.43.0.50:8081'
 readonly TOKEN_FILE='/var/run/secrets/sandbox-gateway/token'
+readonly CA_FILE='/var/run/secrets/sandbox-gateway/ca.crt'
 readonly RUN_INPUT='/workspace/input'
 readonly RUN_OUTPUT='/workspace/output'
 export RUN_INPUT RUN_OUTPUT
@@ -17,7 +18,7 @@ gateway_curl() {
   gateway_curl_token=$(cat "${TOKEN_FILE}")
   [ -n "${gateway_curl_token}" ] || die 'empty gateway token'
 
-  curl -sS --fail-with-body --noproxy '*' --proto =http --connect-timeout 5 \
+  curl -sS --fail-with-body --noproxy '*' --proto =https --cacert "${CA_FILE}" --connect-timeout 5 \
     --retry 5 --retry-connrefused --retry-max-time 30 \
     -H @/dev/fd/3 "$@" 3<< EOF
 Authorization: Bearer ${gateway_curl_token}

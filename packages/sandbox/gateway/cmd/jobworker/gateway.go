@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -21,14 +23,24 @@ const (
 	maxRetryDelay   = 2 * time.Minute
 )
 
-// NOTE: the default transport would send the token to a proxy named in the environment.
-var client = &http.Client{
-	Transport:     &http.Transport{DialContext: (&net.Dialer{Timeout: dialTimeout}).DialContext},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	Timeout:       transferTimeout,
-}
-
 type refusedError struct{ error }
+
+func (p pod) newClient() (*http.Client, error) {
+	ca, err := os.ReadFile(p.path(caFile))
+	roots := x509.NewCertPool()
+	if err != nil || !roots.AppendCertsFromPEM(ca) {
+		return nil, errors.New("cannot load the internal CA")
+	}
+	return &http.Client{
+		// NOTE: the default transport would send the token to a proxy named in the environment.
+		Transport: &http.Transport{
+			DialContext:     (&net.Dialer{Timeout: dialTimeout}).DialContext,
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       transferTimeout,
+	}, nil
+}
 
 func (p pod) fetch() error {
 	return p.call(http.MethodGet, "/input", nil, nil, func(body io.Reader) error {
@@ -115,6 +127,10 @@ func (p pod) call(method, path string, header http.Header, body *io.SectionReade
 
 func (p pod) callOnce(method, path string, header http.Header, body *io.SectionReader, receive func(io.Reader) error) error {
 	token, err := os.ReadFile(p.path(tokenFile))
+	if err != nil {
+		return err
+	}
+	client, err := p.newClient()
 	if err != nil {
 		return err
 	}

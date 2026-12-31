@@ -398,6 +398,10 @@ func (srv *server) buildSandbox(id string, request *createRequest, base *bluepri
 				"path":     "authorized_keys",
 				"fieldRef": map[string]any{"fieldPath": "metadata.annotations['" + annotationKeys + "']"},
 			}}}},
+			map[string]any{"secret": map[string]any{
+				"name":  "sandbox-gateway-ca",
+				"items": []any{map[string]any{"key": "ca.crt", "path": "ca.crt"}},
+			}},
 			map[string]any{"serviceAccountToken": map[string]any{
 				"audience":          "workspace-runs",
 				"expirationSeconds": 600,

@@ -33,7 +33,7 @@ const (
 	projectTest     = `import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import test from 'node:test';
 import { add } from './math.mjs';
@@ -53,12 +53,12 @@ test('runs isolated with only the sent files', async () => {
   assert.equal(process.getuid(), 1000);
   assert.match(execFileSync('uname', ['-a'], { encoding: 'utf8' }), /gvisor/i);
   assert.equal(fs.existsSync('untracked.env'), false);
-  assert.equal(fs.existsSync('/var/run/secrets/sandbox-gateway/token'), false);
+  assert.equal(fs.existsSync('/var/run/secrets/sandbox-gateway'), false);
   assert.equal(fs.existsSync('/var/run/secrets/kubernetes.io/serviceaccount/token'), false);
 
-  // The worker API answers, so the refused connections below are not just a pod without a network.
+  // The worker API answers with a verified certificate, so the refused connections below are not just a pod without a network.
   const status = await new Promise((resolve, reject) => {
-    http.get('http://' + gateway + ':8081/input', { timeout: 5000 }, (response) => {
+    https.get('https://' + gateway + ':8081/input', { ca: fs.readFileSync('internal-ca.crt'), timeout: 5000 }, (response) => {
       response.resume();
       resolve(response.statusCode);
     }).on('timeout', function () { this.destroy(new Error('worker API timeout')); }).on('error', reject);
@@ -184,7 +184,7 @@ var _ = Describe("Owner jobs", Label("sandbox", "jobs"), Serial, Ordered, func()
 	}
 
 	projectArgs := func(timeout string) []string {
-		return []string{"run", "--git", "HEAD", "--file", "extra/input.txt", "--timeout", timeout, "--key", projectKey, "--", "node", "--test", "project.test.mjs"}
+		return []string{"run", "--git", "HEAD", "--file", "extra/input.txt", "--file", "internal-ca.crt", "--timeout", timeout, "--key", projectKey, "--", "node", "--test", "project.test.mjs"}
 	}
 
 	readJob := func(owner, name string) ownerJob {
@@ -253,6 +253,7 @@ var _ = Describe("Owner jobs", Label("sandbox", "jobs"), Serial, Ordered, func()
 			"committed.txt":   "uncommitted edit\n",
 			"untracked.env":   "must not be sent\n",
 			"extra/input.txt": "extra-v1\n",
+			"internal-ca.crt": readInternalCA(),
 			"input.mkv":       string(video),
 		})
 	})
@@ -474,6 +475,10 @@ var _ = Describe("Worker admission", Label("sandbox", "jobs"), Serial, func() {
 			{"sandbox-blender", `{"op":"remove","path":"/spec/volumes/1/emptyDir/sizeLimit"}`, "emptyDir with a sizeLimit"},
 			{"sandbox-blender", `{"op":"replace","path":"/spec/volumes/1","value":{"name":"workspace","persistentVolumeClaim":{"claimName":"workspace"}}}`, "emptyDir with a sizeLimit"},
 			{"sandbox-blender", `{"op":"remove","path":"/spec/volumes/0/projected/sources/0/serviceAccountToken/audience"}`, "must be the sandbox-gateway token"},
+			{"sandbox-blender", `{"op":"replace","path":"/spec/volumes/0/projected/sources/1/secret/name","value":"other"}`, "must be the sandbox-gateway token"},
+			{"sandbox-blender", `{"op":"remove","path":"/spec/volumes/0/projected/sources/1/secret/items"}`, "must be the sandbox-gateway token"},
+			{"sandbox-blender", `{"op":"add","path":"/spec/volumes/0/projected/sources/1/secret/items/-","value":{"key":"tls.key","path":"tls.key"}}`, "must be the sandbox-gateway token"},
+			{"sandbox-blender", `{"op":"add","path":"/spec/volumes/0/projected/sources/1/secret/optional","value":true}`, "must be the sandbox-gateway token"},
 			{"sandbox-blender", `{"op":"add","path":"/spec/containers/0/env/-","value":{"name":"ANTHROPIC_API_KEY","value":"key"}}`, "must set only HOME and the gateway HTTPS_PROXY"},
 			{"sandbox-blender", `{"op":"remove","path":"/spec/activeDeadlineSeconds"}`, "must set spec.activeDeadlineSeconds"},
 			{"sandbox-blender", `{"op":"remove","path":"/spec/restartPolicy"}`, "must never restart"},

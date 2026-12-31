@@ -99,9 +99,10 @@ spec:
     # NOTE: without dyn, the policy's status reports sizeLimit as an undefined field.
     - expression: >-
         dyn(object.spec).?volumes.orValue([]).all(v, v.name == 'gateway'
-          ? has(v.projected) && v.projected.sources.all(s, s.?serviceAccountToken.?audience.orValue('') == 'sandbox-gateway')
+          ? has(v.projected) && v.projected.sources.all(s, s.?serviceAccountToken.?audience.orValue('') == 'sandbox-gateway' ||
+            s.?secret.orValue({}) == {'name': dyn('sandbox-gateway-ca'), 'items': dyn([{'key': 'ca.crt', 'path': 'ca.crt'}])})
           : has(v.emptyDir) && has(v.emptyDir.sizeLimit) && quantity(v.emptyDir.sizeLimit).compareTo(quantity('4Gi')) <= 0)
-      message: sandbox worker volumes must be the sandbox-gateway token or an emptyDir with a sizeLimit of at most 4Gi
+      message: sandbox worker volumes must be the sandbox-gateway token and ca.crt or an emptyDir with a sizeLimit of at most 4Gi
     - expression: >-
         variables.containers.all(c, c.?volumeMounts.orValue([]).all(m, m.name in variables.mounts[?c.name].orValue([])))
       message: sandbox worker containers must mount only the volumes of their role

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"sandbox/gateway/internal/servicetls"
 	"strings"
 	"time"
 )
@@ -22,6 +24,9 @@ const (
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 30 * time.Second
 	idleTimeout       = 60 * time.Second
+
+	tlsDir              = "/etc/sandbox-gateway"
+	workspaceAccessName = "workspace-access.sandbox-system.svc.cluster.local"
 )
 
 func main() {
@@ -72,6 +77,11 @@ func main() {
 	runs.registerRunRoutes(api, runs.authenticateAgent)
 	api.Handle("/", llmHandler)
 
+	serverTLS, err := servicetls.Load(tlsDir)
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
+
 	egressListener, err := net.Listen("tcp4", egressAddr) // #nosec G102 -- sandbox pods must connect; NetworkPolicy restricts access
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
@@ -80,20 +90,20 @@ func main() {
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
-	apiListener, err := net.Listen("tcp4", apiAddr) // #nosec G102 -- sandbox pods must connect; NetworkPolicy restricts access
+	apiListener, err := tls.Listen("tcp4", apiAddr, serverTLS) // #nosec G102 -- sandbox pods must connect; NetworkPolicy restricts access
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
-	workerListener, err := net.Listen("tcp4", workerAddr) // #nosec G102 -- worker pods must connect; NetworkPolicy restricts access
+	workerListener, err := tls.Listen("tcp4", workerAddr, serverTLS) // #nosec G102 -- worker pods must connect; NetworkPolicy restricts access
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
-	workspaceRunsListener, err := net.Listen("tcp4", workspaceRunsAddr) // #nosec G102 -- workspace pods must connect; NetworkPolicy restricts access
+	workspaceRunsListener, err := tls.Listen("tcp4", workspaceRunsAddr, serverTLS) // #nosec G102 -- workspace pods must connect; NetworkPolicy restricts access
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
 
-	deviceListener, err := net.Listen("tcp4", deviceAddr) // #nosec G102 -- workspace-access must connect; NetworkPolicy restricts access
+	deviceListener, err := tls.Listen("tcp4", deviceAddr, requireWorkspaceAccess(serverTLS)) // #nosec G102 -- workspace-access must connect; NetworkPolicy restricts access
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
@@ -115,6 +125,16 @@ func main() {
 		egressListener.Addr(), workspaceListener.Addr(), apiListener.Addr(), workerListener.Addr(), workspaceRunsListener.Addr(), deviceListener.Addr(), len(allowlist), len(workspaceHosts), len(tools), llmUpstream != "")
 
 	log.Fatalf("sandbox-gateway: %v", <-errCh)
+}
+
+// requireWorkspaceAccess also checks the client's name, because the issuer signs other services' client certificates.
+func requireWorkspaceAccess(config *tls.Config) *tls.Config {
+	config = config.Clone()
+	config.ClientAuth = tls.RequireAndVerifyClientCert
+	config.VerifyConnection = func(state tls.ConnectionState) error {
+		return state.PeerCertificates[0].VerifyHostname(workspaceAccessName)
+	}
+	return config
 }
 
 func newHTTPServer(handler http.Handler) *http.Server {
