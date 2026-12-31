@@ -29,6 +29,7 @@ const (
 	maxJobSeconds        = int(deviceRunDeadline / time.Second)
 	jobCheckInterval     = 5 * time.Second
 	workerReleaseTimeout = 5 * time.Second
+	maxJobWaits          = 4
 
 	phaseCanceled    = "Canceled"
 	reasonWorkerLost = "WorkerLost"
@@ -72,6 +73,7 @@ type job struct {
 	cancel   context.CancelFunc
 	accepted bool   // its owner may see it, because its submission can no longer be refused
 	waiting  string // why Kubernetes has not started the worker yet
+	waits    int
 }
 
 type jobView struct {
@@ -544,12 +546,70 @@ func (gw *runGateway) handleListJobs(w http.ResponseWriter, _ *http.Request, own
 }
 
 func (gw *runGateway) handleGetJob(w http.ResponseWriter, r *http.Request, owner string) error {
-	_, view, err := gw.findJob(r, owner)
+	job, view, err := gw.findJob(r, owner)
 	if err != nil {
 		return err
 	}
+	if slices.Equal(r.Header.Values("Prefer"), []string{preferNextRunWait}) && (view.Phase == phasePending || view.Phase == phaseRunning) {
+		gw.waitForJob(r.Context(), job)
+		if r.Context().Err() != nil {
+			return nil
+		}
+		if _, view, err = gw.findJob(r, owner); err != nil {
+			return err
+		}
+	}
 	writeJSON(w, http.StatusOK, view)
 	return nil
+}
+
+func (gw *runGateway) waitForJob(ctx context.Context, job *job) {
+	gw.mu.Lock()
+	if !job.isActive() || job.waits >= maxJobWaits {
+		gw.mu.Unlock()
+		return
+	}
+	wait := nextRunWait
+	clamp := func(at time.Time) {
+		if !at.IsZero() {
+			wait = min(wait, max(time.Until(at)+time.Millisecond, 0))
+		}
+	}
+	clamp(job.ExpiresAt)
+	if run := gw.deviceRuns[job.name]; run != nil {
+		switch run.status.Phase {
+		case phaseRunning:
+			clamp(run.leaseUntil)
+		case phasePending:
+			if dev := gw.devices[run.DeviceID]; dev != nil {
+				offlineAt := dev.seenAt.Add(deviceLease)
+				if run.leaseUntil.After(offlineAt) {
+					offlineAt = run.leaseUntil
+				}
+				clamp(offlineAt)
+			}
+		}
+	}
+	if wait == 0 {
+		gw.mu.Unlock()
+		return
+	}
+	job.waits++
+	gw.mu.Unlock()
+
+	defer func() {
+		gw.mu.Lock()
+		job.waits--
+		gw.mu.Unlock()
+	}()
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-job.ctx.Done():
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }
 
 func (gw *runGateway) handleGetJobLogs(w http.ResponseWriter, r *http.Request, owner string) error {

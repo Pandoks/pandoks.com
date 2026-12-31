@@ -107,7 +107,7 @@ func TestDeviceProxyForwardsOnlyIdentityAndCredential(t *testing.T) {
 			sent["Authorization"] = testBearer
 			want.Set("Authorization", testBearer)
 		}
-		if tc.path == runner+"/next" {
+		if tc.path == runner+"/next" || (tc.method == "GET" && tc.path == "/api/jobs/run-abc") {
 			want.Set("Prefer", "wait=10")
 		}
 		if tc.body != "" {
@@ -142,6 +142,10 @@ func TestDeviceProxyForwardsOnlyIdentityAndCredential(t *testing.T) {
 		status, _, _ := send(t, access, "POST", runner+"/next", map[string]string{"Authorization": testBearer, "Prefer": preference}, nil)
 		if status != http.StatusOK || headers.Get("Prefer") != "" {
 			t.Errorf("next with Prefer %q = %d, forwarded %v", preference, status, headers)
+		}
+		status, _, _ = send(t, access, "GET", "/api/jobs/run-abc", map[string]string{"Prefer": preference}, nil)
+		if status != http.StatusOK || headers.Get("Prefer") != "" {
+			t.Errorf("job status with Prefer %q = %d, forwarded %v", preference, status, headers)
 		}
 	}
 }

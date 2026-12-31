@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -19,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 const (
@@ -399,6 +402,11 @@ func TestWaitSurvivesGatewayRestart(t *testing.T) {
 	if got := compute(t, t.TempDir(), append(global, "wait", testRun)...); got.status != 0 || len(requests()) != 4 {
 		t.Errorf("wait = %+v after %d requests, want success after 4", got, len(requests()))
 	}
+	for i, req := range requests() {
+		if got := req.header.Get("Prefer"); got != preferWait {
+			t.Errorf("wait request %d Prefer = %q, want %q", i, got, preferWait)
+		}
+	}
 }
 
 func TestWaitStopsWhenRefused(t *testing.T) {
@@ -416,7 +424,10 @@ func TestWaitCanBeInterruptedDuringOutage(t *testing.T) {
 	asked := make(chan struct{}, 2)
 	global, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		asked <- struct{}{}
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
 	})
 	cmd := computeCommand(t.TempDir(), append(global, "wait", testRun)...)
 	var stderr bytes.Buffer
@@ -424,20 +435,30 @@ func TestWaitCanBeInterruptedDuringOutage(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
+	var err error
+	exited := make(chan struct{})
+	go func() {
+		err = cmd.Wait()
+		close(exited)
+	}()
+	timeout := time.AfterFunc(30*time.Second, func() { _ = cmd.Process.Kill() })
+	defer func() {
+		timeout.Stop()
+		_ = cmd.Process.Kill()
+		<-exited
+	}()
 
 	for range 2 {
 		select {
 		case <-asked:
-		case err := <-exited:
+		case <-exited:
 			t.Fatalf("wait gave up: %v\n%s", err, stderr.String())
 		}
 	}
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
 		t.Fatal(err)
 	}
-	err := <-exited
+	<-exited
 	if status := cmd.ProcessState.ExitCode(); status != exitUnavailable || !strings.Contains(stderr.String(), "was not canceled") {
 		t.Errorf("wait = %v and %q, want exit status %d and that the job continues", err, stderr.String(), exitUnavailable)
 	}
@@ -496,4 +517,152 @@ func TestOutputSavesOnlyVerifiedNewFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInstantCommandsOmitPrefer(t *testing.T) {
+	digest := sha256.Sum256([]byte("result"))
+	recorded := hex.EncodeToString(digest[:])
+	global, requests := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/jobs":
+			_, _ = io.WriteString(w, `{"jobs":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/logs"):
+			_, _ = io.WriteString(w, "ok\n")
+		case strings.HasSuffix(r.URL.Path, "/output"):
+			_, _ = io.WriteString(w, "result")
+		default:
+			_, _ = fmt.Fprintf(w, `{"phase":"Succeeded","outputSHA256":%q}`, recorded)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"status", []string{"status", testRun}},
+		{"list", []string{"list"}},
+		{"logs", []string{"logs", testRun}},
+		{"output", []string{"output", testRun, "out.bin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(requests())
+			if got := compute(t, t.TempDir(), append(slices.Clone(global), tc.args...)...); got.status != 0 {
+				t.Fatalf("%s = %+v, want exit 0", tc.name, got)
+			}
+			sent := requests()[before:]
+			if len(sent) == 0 {
+				t.Fatalf("%s sent no requests", tc.name)
+			}
+			for _, req := range sent {
+				if got := req.header.Get("Prefer"); got != "" {
+					t.Errorf("%s %s sent Prefer = %q, want none", tc.name, req.path, got)
+				}
+			}
+		})
+	}
+}
+
+// transport answers requests inside a synctest bubble, where real connections would stop the fake clock.
+type transport func(*http.Request) (status int, body string, err error)
+
+func (answer transport) RoundTrip(r *http.Request) (*http.Response, error) {
+	status, body, err := answer(r)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+}
+
+func TestWaitPace(t *testing.T) {
+	t.Run("paces early, held, and failing polls", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			started := time.Now()
+			answers := []struct {
+				hold   time.Duration
+				status int
+				body   string
+			}{
+				{0, http.StatusOK, `{"phase":"Running"}`}, // cap occupied or no long-poll support
+				{10 * time.Second, http.StatusOK, `{"phase":"Running"}`},
+				{time.Second, http.StatusBadGateway, `{"error":"unavailable"}`},
+				{3 * time.Second, http.StatusBadGateway, `{"error":"restarting"}`},
+				{time.Minute, 0, ""}, // stalled until callTimeout
+				{250 * time.Millisecond, http.StatusOK, `{"phase":"Succeeded"}`},
+			}
+			var polledAt []time.Duration
+			c, err := newClient("https://compute.example.com", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.http.Transport = transport(func(req *http.Request) (int, string, error) {
+				if got := req.Header.Get("Prefer"); got != preferWait {
+					t.Errorf("Prefer = %q, want %q", got, preferWait)
+				}
+				answer := answers[len(polledAt)]
+				polledAt = append(polledAt, time.Since(started))
+				select {
+				case <-req.Context().Done():
+					return 0, "", req.Context().Err()
+				case <-time.After(answer.hold):
+					return answer.status, answer.body, nil
+				}
+			})
+
+			status, err := c.wait(t.Context(), testRun)
+			if err != nil || status != 0 {
+				t.Fatalf("wait = %d, %v, want 0, nil", status, err)
+			}
+			want := []time.Duration{0, 2 * time.Second, 12 * time.Second, 14 * time.Second, 17 * time.Second, 62 * time.Second}
+			if !slices.Equal(polledAt, want) {
+				t.Errorf("polled at %v, want %v", polledAt, want)
+			}
+			if elapsed := time.Since(started); elapsed != 62*time.Second+250*time.Millisecond {
+				t.Errorf("elapsed = %v, want 62.25s", elapsed)
+			}
+		})
+	})
+
+	t.Run("stops promptly when canceled during hold", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			started := time.Now()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			c, err := newClient("https://compute.example.com", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.http.Transport = transport(func(req *http.Request) (int, string, error) {
+				select {
+				case <-req.Context().Done():
+					return 0, "", req.Context().Err()
+				case <-time.After(10 * time.Second):
+					return http.StatusOK, `{"phase":"Running"}`, nil
+				}
+			})
+
+			_, err = c.wait(ctx, testRun)
+			if err == nil || !strings.Contains(err.Error(), "was not canceled") || time.Since(started) != time.Second {
+				t.Fatalf("wait = %v after %v, want cancel message at 1s", err, time.Since(started))
+			}
+		})
+	})
+
+	t.Run("stops after maxOutage without spinning", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			started := time.Now()
+			polls := 0
+			c, err := newClient("https://compute.example.com", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.http.Transport = transport(func(*http.Request) (int, string, error) {
+				polls++
+				return http.StatusBadGateway, `{"error":"down"}`, nil
+			})
+
+			_, err = c.wait(t.Context(), testRun)
+			if err == nil || time.Since(started) != maxOutage+pollInterval || polls != int(maxOutage/pollInterval)+2 {
+				t.Fatalf("wait = %v after %v and %d polls, want error at %v and %d polls", err, time.Since(started), polls, maxOutage+pollInterval, int(maxOutage/pollInterval)+2)
+			}
+		})
+	})
 }
