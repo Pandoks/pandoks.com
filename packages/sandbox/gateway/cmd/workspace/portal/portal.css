@@ -529,7 +529,7 @@ pre {
 
 #devices-status:empty,
 .devices:empty,
-.devices:empty + #pool-hint {
+.devices:is(:empty, [hidden]) + #pool-hint {
   display: none;
 }
 

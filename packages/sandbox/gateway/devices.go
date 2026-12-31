@@ -530,7 +530,7 @@ func (gw *runGateway) handleSaveRentalPreview(w http.ResponseWriter, r *http.Req
 
 	if err := gw.updateDevice(r.PathValue("id"), owner, func(dev *device) error {
 		if *request.MaxSlots < 0 || *request.MaxSlots > dev.Slots {
-			return httpError{http.StatusBadRequest, fmt.Sprintf("maxSlots must be between 0 and the device's %d slots", dev.Slots)}
+			return httpError{http.StatusBadRequest, fmt.Sprintf("maxSlots must be between 0 and %d", dev.Slots)}
 		}
 		dev.RentalPreview = &rentalPreview{*request.MaxSlots, *request.PricePerHour}
 		return nil

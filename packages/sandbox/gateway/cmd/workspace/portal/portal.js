@@ -616,12 +616,11 @@ function renderDetail(workspace) {
 }
 
 function renderDevices() {
-  if (devices) {
-    setText(devicesPage.status, devices.length > 0 ? '' : 'No devices are paired yet.');
-  }
+  devicesPage.list.hidden = !devices;
+  if (!devices) return;
+  setText(devicesPage.status, devices.length > 0 ? '' : 'No devices are paired yet.');
 
-  const current = devices ?? [];
-  const ids = current.map(({ id }) => id);
+  const ids = devices.map(({ id }) => id);
   const items = syncItems(devicesPage.list, ids, (id) => {
     const item = find(cloneTemplate(page.deviceItem), 'li', HTMLElement);
     find(item, 'button', HTMLButtonElement).addEventListener('click', () => {
@@ -633,7 +632,7 @@ function renderDevices() {
     return item;
   });
 
-  for (const [index, device] of current.entries()) {
+  for (const [index, device] of devices.entries()) {
     const item = items[index];
     const form = find(item, 'form', HTMLFormElement);
     const pooled = find(form, '[name="pooled"]', HTMLInputElement);
@@ -761,6 +760,7 @@ function renderRental(rental, device) {
     spare: String(preview.spareSlots),
     rate: `Full hour at ${DOLLARS.format(preview.pricePerHour / 100)} per slot`,
     gross: DOLLARS.format(gross / 100),
+    feeLabel: `Proposed platform fee (${RENTAL_FEE_PERCENT}%)`,
     fee: DOLLARS.format(fee / 100),
     net,
     reason: getSpareText(device, preview)
@@ -800,15 +800,14 @@ function handleRental(rental, id) {
   const form = find(rental, 'form', HTMLFormElement);
   const price = find(form, '[name="price"]', HTMLInputElement);
   const limit = find(form, '[name="limit"]', HTMLSelectElement);
-  const error = find(form, '.error', HTMLElement);
   const path = `${DEVICES_PATH}/${id}/rental-preview`;
   for (const input of [price, limit]) {
     input.id = `${id}-${input.name}`;
     find(/** @type {HTMLElement} */ (input.parentElement), 'label', HTMLLabelElement).htmlFor =
       input.id;
   }
-  const slots = devices?.find((device) => device.id === id)?.slots ?? 0;
-  for (let count = 1; count <= slots; count++) {
+  const device = devices?.find((candidate) => candidate.id === id);
+  for (let count = 1; count <= (device?.slots ?? 0); count++) {
     limit.add(new Option(`Up to ${count} ${count === 1 ? 'slot' : 'slots'}`, String(count)));
   }
 
@@ -822,7 +821,8 @@ function handleRental(rental, id) {
     void submit(
       path,
       (problem) => {
-        error.textContent = problem && `Can't save this estimate: ${problem}`;
+        devicesPage.error.textContent =
+          problem && `Can't save the estimate for ${device?.name}: ${problem}`;
       },
       async () => {
         await request('PUT', path, settings);
@@ -833,7 +833,8 @@ function handleRental(rental, id) {
     void submit(
       path,
       (problem) => {
-        error.textContent = problem && `Can't clear this estimate: ${problem}`;
+        devicesPage.error.textContent =
+          problem && `Can't clear the estimate for ${device?.name}: ${problem}`;
       },
       async () => {
         await request('DELETE', path);
