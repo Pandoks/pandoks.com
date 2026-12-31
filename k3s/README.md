@@ -158,7 +158,9 @@ For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. 
 package’s first publish on `main`. Maintenance checks and dev deployments pull images anonymously.
 
 `sandbox-gateway` runs as a single `Recreate` replica with a `4Gi` `ReadWriteOnce` `local-path` PVC
-(`sandbox-gateway-data`) for tool runs and paired device records. Losing that disk loses both.
+(`sandbox-gateway-data`) for [owner jobs](../packages/sandbox/README.md#owner-jobs), workspace tool
+runs and paired devices. A restart preserves accepted jobs on the same disk. Losing the disk loses
+the data. Inputs, logs and outputs are plaintext, including work sent to personal devices.
 [Workspace snapshots](../scripts/cluster/README.md#workspace) cover home and project files only.
 
 On dev, sandbox pods stay `Pending` until a node is labeled and tainted `role=sandbox`. That host
@@ -196,12 +198,27 @@ Hub grants separately expose services to all devices or members. SSH lets `autog
 to `tag:ssh` devices as non-root users. Adding
 [scoped grants](https://tailscale.com/docs/reference/syntax/grants) leaves existing access intact.
 
-For [SSH workspaces](../packages/sandbox/README.md#ssh-access) on dev, list one exact Tailscale
-login per line in `overlays/workspace-access/dev/users.txt` (at least one). Users need access to
-`dev-workspaces:443` and `dev-workspace-ssh:22`. Call the API from a user-owned device.
+This private service is for one trusted owner on local and dev. There is no production deployment,
+public signup, billing or third-party compute. Cluster operators and worker hosts can read job data.
+Use trusted hosts only.
+
+For [owner jobs](../packages/sandbox/README.md#owner-jobs) and
+[SSH workspaces](../packages/sandbox/README.md#ssh-access) on dev, invite the owner's exact
+Tailscale login in `overlays/workspace-access/dev/users.txt`. Allow `dev-workspaces:443` and, for
+SSH, `dev-workspace-ssh:22`. Call the API from an untagged device.
 [Tailscale Serve](https://github.com/tailscale/tailscale/blob/v1.104.4/ipn/ipnlocal/serve.go#L1154-L1180)
-clears identity headers for tagged devices. Only the Tailscale Ingress proxy may supply
-`Tailscale-User-Login`. Keep Funnel off. Local uses port forwarding instead.
+clears identity headers for tagged devices. Keep Funnel off.
+
+Dev Ingress connects to `workspace-access` over HTTPS on `:8443`. The Tailscale operator does not
+verify the backend certificate. Keep the NetworkPolicy that allows only the Ingress proxy to supply
+`Tailscale-User-Login`. Local k3d uses an HTTP port forward to `:8080` on loopback only. Anyone who
+can reach that port can impersonate an invited user.
+
+The SSH relay looks up keys over HTTPS. The [gateway](../packages/sandbox/README.md#gateway) uses
+`internal-ca-issuer` for HTTPS on `:8080`–`:8083` and requires the `workspace-access` client
+certificate on `:8083`. Before switching to TLS, drain existing runs. Update existing workspace
+templates to mount the public CA at `/etc/workspace/ca.crt` and rebuild custom images with the HTTPS
+client before calling tools again.
 
 New managed workspaces check SSH readiness every second. K3s loads the
 [CoreDNS server block](overlays/sandbox/dns.yaml) in local and dev. It disables DNS caching for
@@ -223,19 +240,23 @@ all offered cluster tools to new built-in workspaces. Custom images and personal
 explicit grants. Existing workspaces keep their grants.
 
 The `sandbox-tool` PriorityClass gives workers a [separate quota](overlays/sandbox/quota.yaml) for
-pods, CPU and memory. All pods in `sandbox` share the ephemeral storage quota. Worker claims belong
-to the workspace Sandbox, so replacing its pod leaves jobs running. Suspending through the API
-cancels unfinished work. [Saved results](../packages/sandbox/README.md#workspace-tools) survive
-worker cleanup and count toward the owner's storage quota until deleted.
+pods, CPU and memory. All pods in `sandbox` share the ephemeral storage quota. Workspace worker
+claims belong to their Sandbox, so replacing its pod leaves runs active. Suspending through the API
+cancels its unfinished runs. Independent owner jobs have no parent workspace.
+[Saved results](../packages/sandbox/README.md#workspace-tools) survive worker cleanup and count
+toward the owner's storage quota until deleted.
+
+When adding a worker, start from `overlays/sandbox/worker` and check the container names, commands
+and allowed mounts against [worker admission](overlays/sandbox/admission-policy.yaml). Enable its
+`--tool` on `sandbox-gateway` for owner jobs. The gateway already offers all five cluster tools plus
+the owner-only `command` worker. The workspace API's tool list and `--gpu` govern workspace grants.
 
 [Personal devices](../packages/sandbox/README.md#personal-devices) poll the portal over HTTPS from
-an untagged device under the owner's invited login. Only `workspace-access` may reach the gateway's
-device API on `:8083`. Owners can pin tools to one device or opt devices into a private pool and
-assign tools to it. Even when all workers run on personal devices, the workspace stays on K3s and
-the gateway stores inputs and outputs in plaintext. A gateway restart restores queued jobs and
+an untagged device under the owner's invited login. Restarting the gateway preserves queued jobs and
 running jobs with unexpired leases without replaying them. Stored outputs survive, including those
-awaiting grant verification. Interrupted file transfers can fail a job. Device failure reports and
-unaccepted uploads are lost. Device GPU access is independent of the cluster flag below.
+awaiting grant verification. Interrupted transfers can fail. Workspace device failures expire after
+five minutes or on restart. Owner job records survive worker cleanup and device removal until the
+owner deletes them. Device GPU access is independent of the cluster flag below.
 
 After preparing the NVIDIA nodes described above, add `--gpu` to the `workspace-access` Deployment
 in the target overlay to offer `hardware: gpu` and the `blender-gpu` and
