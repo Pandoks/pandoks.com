@@ -328,6 +328,10 @@ func TestDeviceRegistryKeepsStateWhenStorageFails(t *testing.T) {
 	if code, _ := h.deviceReq(t, http.MethodDelete, "/api/devices/"+dev.id, aliceLogin, "", nil); code != http.StatusInternalServerError {
 		t.Fatalf("revoke without storage code=%d want 500", code)
 	}
+	if code := h.rentalPreview(t, http.MethodPut, dev, `{"maxSlots":0,"pricePerHour":100}`); code != http.StatusInternalServerError {
+		t.Fatalf("rental preview without storage code=%d want 500", code)
+	}
+	h.wantPreview(t, dev, "")
 	if _, body := h.deviceReq(t, http.MethodGet, "/api/devices", aliceLogin, "", nil); strings.Contains(body, "laptop") || !strings.Contains(body, dev.id) {
 		t.Fatalf("a failed write changed the registry: %s", body)
 	}
@@ -1287,13 +1291,13 @@ func TestRentalPreviewIsTheOwnersSeparateChoice(t *testing.T) {
 	}
 	h.wantPreview(t, dev, "")
 
+	h.setPool(t, dev, false, 9)
 	if code := h.rentalPreview(t, http.MethodPut, dev, `{"maxSlots":3,"pricePerHour":1000000}`); code != http.StatusNoContent {
 		t.Fatalf("save code=%d want 204", code)
 	}
 	if code := h.rentalPreview(t, http.MethodDelete, testDevice{id: dev.id, owner: bobLogin}, ""); code != http.StatusNotFound {
 		t.Errorf("another owner's delete code=%d want 404", code)
 	}
-	h.setPool(t, dev, false, 9)
 	h.start(t)
 	h.wantPreview(t, dev, `{"maxSlots":3,"pricePerHour":1000000,"spareSlots":0}`)
 	h.runnerReq(t, dev, http.MethodPost, "/next", "")
