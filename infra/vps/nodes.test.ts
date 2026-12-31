@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -88,6 +88,8 @@ type DeployOptions = {
   vnis?: (typeof VRACK_INTERFACE)[];
   images?: { name: string; id: string }[];
   invokes?: Invoke[];
+  device?: Partial<tailscale.GetDeviceResult>;
+  outputs?: Record<string, Record<string, unknown>>;
 };
 
 async function deploy<M = ovh.Ovh['machine']>(
@@ -98,6 +100,11 @@ async function deploy<M = ovh.Ovh['machine']>(
     vnis,
     images,
     invokes,
+    device,
+    outputs = {
+      'mixed-worker-3': { privateIp: '10.67.9.39' },
+      'mixed-worker-6': { privateIp: '10.67.9.12' }
+    },
     previous = new Map<string, Registration>(),
     stdout = checkpoint(
       [...previous].map(([name, { type, inputs, outputs }]) => ({
@@ -109,21 +116,55 @@ async function deploy<M = ovh.Ovh['machine']>(
   }: DeployOptions = {}
 ) {
   const imageId = randomUUID();
-  let firewallId = 0;
+  let hcloudId = 0;
   await pulumi.runtime.setMocks(
     {
       newResource: ({ name, type, inputs }) => {
         if (name === failing) throw new Error(`Failed to update ${name}`);
         return {
-          id: type === FIREWALL ? String(++firewallId) : `${name}-id`,
-          state: { ...(inputs as Record<string, unknown>), key: `${name}-key` }
+          id: type === FIREWALL || type === HCLOUD_NETWORK ? String(++hcloudId) : `${name}-id`,
+          state: { ...(inputs as Record<string, unknown>), key: `${name}-key`, ...outputs[name] }
         };
       },
       call: ({ token, inputs }) => {
         assert.notEqual(token, 'pulumi:pulumi:readStackResourceOutputs');
         invokes?.push({ token, inputs: inputs as Record<string, unknown> });
+        if (token === GET_DEVICE) {
+          const { name } = inputs as tailscale.GetDeviceArgs;
+          const [hostname] = name!.split('.');
+          const node = hostname.slice('dev-'.length);
+          assert.ok(registrations.has(node), node);
+          return {
+            name,
+            hostname,
+            nodeId: `node-${hostname}`,
+            authorized: true,
+            tags: registrations.get(`${node}-tailnet-key`)!.inputs.tags,
+            ...device
+          };
+        }
+        if (token === 'hcloud:index/getLocation:getLocation') return { networkZone: 'eu-central' };
+        if (token === 'aws:ec2/getVpc:getVpc') return { id: 'vpc-123', cidrBlock: '10.67.0.0/16' };
+        if (token === 'aws:ec2/getSubnet:getSubnet') {
+          return { vpcId: 'vpc-123', cidrBlock: '10.67.9.0/24' };
+        }
+        if (token === 'aws:ec2/getRouteTables:getRouteTables') return { ids: ['rtb-123'] };
+        if (token === 'aws:ec2/getRoute:getRoute') return { gatewayId: 'local' };
         if (token === 'ovh:CloudProject/getVRack:getVRack') {
           return { id: 'pn-123', serviceName: 'p' };
+        }
+        if (token === 'ovh:index/getCloudNetworkPrivateVracks:getCloudNetworkPrivateVracks') {
+          return {
+            networks: [
+              { id: 'other', currentState: { vlanId: 99, location: { region: 'US-EAST-VA-1' } } },
+              { id: 'existing', currentState: { vlanId: 11, location: { region: 'US-EAST-VA-1' } } }
+            ]
+          };
+        }
+        if (
+          token === 'ovh:index/getCloudNetworkPrivateVrackSubnet:getCloudNetworkPrivateVrackSubnet'
+        ) {
+          return { currentState: { cidr: '10.0.0.0/16', location: { region: 'US-EAST-VA-1' } } };
         }
         if (token === 'ovh:index/getServer:getServer') {
           const { serviceName } = inputs as { serviceName: string };
@@ -224,6 +265,7 @@ const ASSIGNMENT_HOOKS = {
 } as unknown as pulumi.ResourceHookBinding;
 
 const CLUSTER_DEFAULTS = {
+  tailnet: 'lab.invalid',
   stage: 'dev',
   k3sToken: pulumi.secret('stage-token'),
   environment: ENVIRONMENT,
@@ -234,6 +276,9 @@ const RELEASE = 'vps:index:Release';
 const STASH = 'pulumi:index:Stash';
 const SECURITY_GROUP = 'ovh:index/cloudSecurityGroup:CloudSecurityGroup';
 const FIREWALL = 'hcloud:index/firewall:Firewall';
+const HCLOUD_NETWORK = 'hcloud:index/network:Network';
+const GET_DEVICE = 'tailscale:index/getDevice:getDevice';
+const ROUTE = 'tailscale:index/deviceSubnetRoutes:DeviceSubnetRoutes';
 const NON_MACHINE_TYPES = [RELEASE, STASH, SECURITY_GROUP, FIREWALL];
 const SMALL = ovh.vm({ flavor: 'd2-4' });
 const LARGE = ovh.vm({ flavor: 'b2-7' });
@@ -243,14 +288,16 @@ const OTHER_METAL = ovh.metal({ serviceName: 'ns2.example.com' });
 const OVH_PROVIDERS: Providers<ovh.Ovh> = { ovh };
 const OVH_PROJECT_CONFIG = { 'project:OvhCloudProjectId': 'p' };
 
+type SingleNetworkCluster = Extract<Cluster<ovh.Ovh>, { network: 'tailnet' | ovh.Ovh['network'] }>;
+
 function cluster({
   servers,
   workers = [],
   network = ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11, region: 'US-EAST-VA-1' })
 }: {
   servers: number;
-  workers?: Cluster<ovh.Ovh>['pools'][string]['machines'];
-  network?: Cluster<ovh.Ovh>['network'];
+  workers?: SingleNetworkCluster['pools'][string]['machines'];
+  network?: SingleNetworkCluster['network'];
 }): Cluster<ovh.Ovh> {
   return {
     network,
@@ -323,8 +370,8 @@ function machineResources(registrations: Map<string, Registration>) {
 const DEFAULT_VRACK = ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11, region: 'US-EAST-VA-1' });
 
 function ovhServers(
-  machines: Cluster<ovh.Ovh>['pools'][string]['machines'],
-  network: Cluster<ovh.Ovh>['network'] = 'tailnet'
+  machines: SingleNetworkCluster['pools'][string]['machines'],
+  network: SingleNetworkCluster['network'] = 'tailnet'
 ): Cluster<ovh.Ovh> {
   return { network, pools: { server: { role: 'control-plane', machines } } };
 }
@@ -335,11 +382,12 @@ function deployCluster(config: Parameters<typeof cluster>[0], options: DeployOpt
 
 function deployFleet(
   clusters: Record<string, Cluster<Fleet>> = { fleet: fleet() },
-  previous?: Map<string, Registration>
+  previous?: Map<string, Registration>,
+  options: DeployOptions = {}
 ) {
   return deploy<Fleet['machine']>(
     (inventory) => createClusters({ ...CLUSTER_DEFAULTS, inventory, providers, clusters }),
-    { config: OVH_PROJECT_CONFIG, previous }
+    { config: OVH_PROJECT_CONFIG, previous, ...options }
   );
 }
 
@@ -446,6 +494,24 @@ void test('OVH VMs require a region on the tailnet and reject one on a vRack', a
     deployCluster({ servers: 1, workers: [{ machine: TAILNET_VM, count: 1 }] }),
     /takes its region from the vRack/
   );
+});
+
+void test('reused vRacks attach the requested subnet and refuse a mismatched VLAN before install', async () => {
+  const network = { ...DEFAULT_VRACK, networkId: 'existing', subnetId: 'private' };
+  const resources = await deployCluster({ servers: 1, network });
+  assert.deepEqual(resources.get('cluster-control-plane-2')!.inputs.networks, [
+    { autoAssignPublicIp: true },
+    { networkId: 'existing', subnetId: 'private', ip: '10.0.1.2' }
+  ]);
+  assert.ok(!resources.has('cluster-us-east-va-1-network'));
+  assert.ok(!resources.has('cluster-us-east-va-1-subnet'));
+
+  const { result, errors } = await captureRejections(() =>
+    deployCluster({ servers: 1, network: { ...network, vlan: 12 } })
+  );
+  assert.ok(errors.length > 0);
+  for (const error of errors) assert.match(error, /Expected OVH vRack .* on VLAN 12/);
+  assert.ok(!result.has('cluster-control-plane-2'));
 });
 
 void test('OVH VM catalog is looked up once per project and region in a deployment', async () => {
@@ -861,7 +927,9 @@ void test('metal joins its VM pool on the same VLAN using the enabled private NI
   assert.match(config, /^hostname: dev-east-worker-4$/m);
   assert.match(config, /--authkey "east-worker-4-tailnet-key-key"/);
   assert.match(config, /iifname "vrack" ip saddr 10\.7\.0\.0\/16 accept/);
-  const encoded = /encoding: b64\s+content: (\S+)/.exec(config)![1];
+  const { content: encoded } = cloudConfig(install).write_files.find(
+    ({ path }) => path === '/etc/netplan/60-private.yaml'
+  )!;
   assert.deepEqual(JSON.parse(Buffer.from(encoded, 'base64').toString()), {
     network: {
       version: 2,
@@ -1204,6 +1272,7 @@ const execFileAsync = promisify(execFile);
 async function installK3s(
   registration: Registration,
   {
+    privateIp = '',
     answering = '',
     silentPings = 0,
     fail = '',
@@ -1212,24 +1281,40 @@ async function installK3s(
     firstPeerTags = ['tag:dev', 'tag:control-plane']
   } = {}
 ) {
-  const { runcmd } = cloudConfig(registration);
+  const { runcmd, write_files: files } = cloudConfig(registration);
   const directory = mkdtempSync(join(tmpdir(), 'k3s-install-'));
   try {
+    const script = runcmd
+      .join('\n')
+      .replaceAll('/etc/', `${directory}/etc/`)
+      .replaceAll('/run/', `${directory}/run/`)
+      .replaceAll('/usr/lib/systemd/systemd-networkd-wait-online', 'systemd-networkd-wait-online');
+    const firewall = join(directory, 'etc/nftables.conf');
+    mkdirSync(join(directory, 'etc'));
+    mkdirSync(join(directory, 'run'));
+    writeFileSync(firewall, files.find(({ path }) => path === '/etc/nftables.conf')!.content);
     const stubs = {
+      ip: `case "$*" in
+  *"scope global") echo '[{"addr_info":[{"local":"${fail === 'secondary' ? '172.30.2.14' : privateIp}"}]}]' ;;
+  *) echo '[{"ifname":"ens5","addr_info":[{"local":"${privateIp}"},{}]}]' ;;
+esac`,
+      networkctl: `echo '{"NetworkFile":"/run/systemd/network/10-ens5.network"}'`,
+      'systemd-networkd-wait-online': fail === 'private' ? 'exit 51' : ':',
+      sha256sum: 'openssl dgst -sha256 -r "$1"',
       netplan: `echo "netplan $*" >> "${directory}/setup"`,
       systemctl: `echo "systemctl $*" >> "${directory}/setup"`,
-      nft: fail === 'nft' ? 'exit 41' : '[ "$*" = "-f /etc/nftables.conf" ]',
+      nft: fail === 'nft' ? 'exit 41' : `[ "$*" = "-f ${firewall}" ]`,
       tailscale: `case "$*" in
   "up "*) ${fail === 'login' ? 'exit 44' : `echo "$*" > "${directory}/login"`} ;;
   wait) ${fail === 'wait' ? 'exit 43' : ':'} ;;
   "ip -4") echo 100.100.1.23 ;;
-  "ip -4 dev-fleet-server-2") echo 100.85.4.7 ;;
+  "ip -4 dev-fleet-server-2"|"ip -4 dev-mixed-server-2") echo 100.85.4.7 ;;
   "ip -4 ${secondPeerName}")
     [ -f "${directory}/sleeps" ] || exit 1
     echo 100.90.3.1 ;;
   "whois --json 100.85.4.7")
     ${fail === 'whois' ? 'exit 45' : ':'}
-    echo '{"Node":{"Name":${JSON.stringify(firstPeerName + '.lab.invalid.')},"Tags":${JSON.stringify(fail === 'malformed-tags' ? 'tag:dev tag:control-plane' : firstPeerTags)}},"UserProfile":{"DisplayName":"tag:control-plane"}}' ;;
+    echo '{"Node":{"Name":${JSON.stringify(firstPeerName + '.lab.invalid.')},"PrimaryRoutes":${JSON.stringify(fail === 'route' ? [] : ['10.64.1.2/32'])},"Tags":${JSON.stringify(fail === 'malformed-tags' ? 'tag:dev tag:control-plane' : firstPeerTags)}},"UserProfile":{"DisplayName":"tag:control-plane"}}' ;;
   "whois --json 100.90.3.1")
     echo '{"Node":{"Name":"${secondPeerName}.lab.invalid.","Tags":["tag:control-plane","tag:ec2","tag:dev"]}}' ;;
   *) exit 1 ;;
@@ -1241,6 +1326,7 @@ case "$url" in
   https://get.k3s.io)
     printf '%s\\n' 'printf "%s\\0" "$K3S_TOKEN" "$K3S_AGENT_TOKEN" "$@" > "${directory}/k3s-arguments"'
     ${fail === 'k3s-download' ? 'exit 22' : ':'} ;;
+  https://100.85.4.7:6443/cacerts) ${fail === 'ca' ? 'exit 22' : `printf 'cluster root\\n' > "${directory}/run/k3s-ca.crt"`} ;;
   https://*:6443/ping)
     echo "$url" >> "${directory}/pings"
     [ "$(wc -l < "${directory}/pings")" -gt ${silentPings} ] || exit 7
@@ -1256,7 +1342,7 @@ esac`,
       chmodSync(join(directory, command), 0o755);
     }
 
-    await execFileAsync('sh', ['-c', runcmd.join('\n')], {
+    await execFileAsync('sh', ['-c', script], {
       env: { PATH: `${directory}:/usr/bin:/bin` },
       timeout: 10_000
     });
@@ -1270,6 +1356,13 @@ esac`,
       token,
       agentToken,
       k3sArguments,
+      firewall: readFileSync(firewall, 'utf8'),
+      policies: privateIp
+        ? readFileSync(join(directory, 'etc/systemd/network/01-k3s.network'), 'utf8')
+        : '',
+      routes: privateIp
+        ? readFileSync(join(directory, 'etc/systemd/network/10-ens5.network.d/k3s.conf'), 'utf8')
+        : '',
       setup: readFileSync(join(directory, 'setup'), 'utf8').trim().split('\n'),
       secret: readFileSync(join(directory, 'secret'), { encoding: 'utf8', flag: 'a+' }).split('\0'),
       login: readFileSync(join(directory, 'login'), 'utf8').trim(),
@@ -1605,6 +1698,216 @@ function fleet(changes: Partial<typeof FLEET_COUNTS> = {}): Cluster<Fleet> {
     }
   };
 }
+
+function mixed(workers = 1, servers = 1): Cluster<Fleet> {
+  return {
+    network: { cidr: '10.64.0.0/12' },
+    pools: {
+      server: {
+        role: 'control-plane',
+        machines: [
+          {
+            machine: SMALL,
+            site: ovh.vrack({ ...DEFAULT_VRACK, cidr: '10.64.0.0/16' }),
+            count: servers
+          }
+        ]
+      },
+      worker: {
+        role: 'worker',
+        machines: [
+          {
+            machine: INSTANCE,
+            site: ec2.vpc({
+              cidr: '10.67.0.0/16',
+              vpcId: 'vpc-123',
+              links: [{ cidr: '10.68.0.0/16', via: '10.67.9.1' }]
+            }),
+            count: workers
+          },
+          {
+            machine: hetzner.vm({ serverType: 'cx33', location: 'fsn1' }),
+            site: hetzner.network({ cidr: '10.65.0.0/16', networkZone: 'eu-central' }),
+            count: workers
+          }
+        ]
+      }
+    }
+  };
+}
+
+void test('mixed sites share networks and approve one host route per verified device', async () => {
+  const initial = await deployFleet({ mixed: mixed() });
+  await assert.rejects(deployFleet({ other: mixed() }, initial), /overlap/);
+
+  const invokes: Invoke[] = [];
+  const grown = await deployFleet({ mixed: mixed(2, 2) }, initial, { invokes });
+  assertUntouched(initial, grown);
+  for (const provider of ['aws:', 'hcloud:']) {
+    const calls = invokes
+      .filter(({ token }) => token.startsWith(provider))
+      .map(({ token }) => token);
+    assert.equal(new Set(calls).size, calls.length);
+  }
+  for (const type of [
+    SECURITY_GROUP,
+    FIREWALL,
+    HCLOUD_NETWORK,
+    'hcloud:index/networkSubnet:NetworkSubnet',
+    'ovh:index/cloudNetworkPrivateVrack:CloudNetworkPrivateVrack',
+    'ovh:index/cloudNetworkPrivateVrackSubnet:CloudNetworkPrivateVrackSubnet'
+  ]) {
+    assert.equal([...grown.values()].filter((resource) => resource.type === type).length, 1, type);
+  }
+  for (const [name, ip] of [
+    ['mixed-server-2', '10.64.1.2'],
+    ['mixed-worker-3', '10.67.9.39'],
+    ['mixed-worker-4', '10.65.1.4'],
+    ['mixed-server-5', '10.64.1.5'],
+    ['mixed-worker-6', '10.67.9.12'],
+    ['mixed-worker-7', '10.65.1.7']
+  ]) {
+    const route = grown.get(`${name}-tailnet-route`)!;
+    assert.equal(route.type, ROUTE);
+    assert.deepEqual(route.inputs, { deviceId: `node-dev-${name}`, routes: [`${ip}/32`] });
+    const owner = `${name}-tailnet-route-owner`;
+    const assignment = grown.get(owner)!;
+    assert.ok(assignment.dependencies.includes(name));
+    assert.deepEqual(assignment.beforeUpdate, ['refuse-reassign']);
+    assert.deepEqual(assignment.inputs.input, route.inputs);
+    assert.ok(route.dependencies.includes(owner));
+    assert.equal(route.retainOnDelete, true);
+    assert.ok(
+      invokes.some(
+        ({ token, inputs }) => token === GET_DEVICE && inputs.name === `dev-${name}.lab.invalid`
+      )
+    );
+    const machine = grown.get(name)!;
+    if (machine.type === 'aws:ec2/instance:Instance') {
+      assert.equal(machine.inputs.subnetId, INSTANCE.subnetId);
+    } else {
+      const networks = machine.inputs.networks as { ip: string }[];
+      assert.equal(networks.at(-1)!.ip, ip);
+      assert.ok(machine.dependencies.some((dependency) => dependency.endsWith('-subnet')));
+    }
+  }
+  assert.ok(
+    invokes.some(
+      ({ token, inputs }) =>
+        token === 'aws:ec2/getRoute:getRoute' &&
+        inputs.routeTableId === 'rtb-123' &&
+        inputs.destinationCidrBlock === '10.67.0.0/16' &&
+        inputs.gatewayId === 'local'
+    )
+  );
+
+  invokes.length = 0;
+  const desired = { mixed: mixed(0, 3) };
+  const released = await deployFleet(desired, grown, { invokes });
+  assert.deepEqual(
+    invokes
+      .filter(({ token }) => token === GET_DEVICE)
+      .map(({ inputs }) => inputs.name)
+      .sort(),
+    [
+      'dev-mixed-server-2.lab.invalid',
+      'dev-mixed-server-5.lab.invalid',
+      'dev-mixed-server-8.lab.invalid'
+    ]
+  );
+  assert.ok(!invokes.some(({ token }) => token.startsWith('aws:') || token.startsWith('hcloud:')));
+  for (const number of [3, 4, 6, 7]) {
+    const name = `mixed-worker-${number}`;
+    assert.ok(!released.has(`${name}-tailnet-route`));
+    assert.deepEqual(released.get(`${name}-release`)!.dependencies, [
+      'mixed-server-8-tailnet-route'
+    ]);
+    assert.deepEqual(released.get(name)!.beforeDelete, ['leave-cluster']);
+    const { networks, subnetId } = released.get(name)!.inputs;
+    const before = grown.get(name)!.inputs;
+    assert.deepEqual(networks ?? subnetId, before.networks ?? before.subnetId);
+  }
+  const removed = await deployFleet(desired, released);
+  assert.ok(
+    ![...removed.values()].some(({ type }) => type.startsWith('hcloud:') || type.startsWith('aws:'))
+  );
+});
+
+void test('unverified devices and addresses outside the site cannot receive approvals', async () => {
+  for (const device of [
+    { authorized: false },
+    { name: 'dev-mixed-server-2.other.invalid' },
+    { hostname: 'dev-mixed-server-2-1' },
+    { tags: ['tag:prod', 'tag:ovh', 'tag:control-plane'] },
+    { tags: ['tag:dev', 'tag:ovh', 'tag:worker'] },
+    { tags: ['tag:dev', 'tag:ec2', 'tag:control-plane'] }
+  ]) {
+    const { result, errors } = await captureRejections(() =>
+      deployFleet({ mixed: mixed(0) }, undefined, { device })
+    );
+    assert.ok(errors.length);
+    for (const error of errors) assert.match(error, /Unexpected Tailscale device/);
+    assert.ok(!result.has('mixed-server-2-tailnet-route'));
+  }
+  const outputs = { 'mixed-worker-3': { privateIp: '10.65.1.4' } };
+  const { result, errors } = await captureRejections(() =>
+    deployFleet({ mixed: mixed() }, undefined, { outputs })
+  );
+  assert.ok(errors.length);
+  for (const error of errors) assert.match(error, /outside site/);
+  assert.ok(!result.has('mixed-worker-3-tailnet-route'));
+});
+
+void test('routed joins pin the server CA through Tailscale and dial the approved private IP', async () => {
+  const initial = await deployFleet({ mixed: mixed() });
+  const grown = await deployFleet({ mixed: mixed(1, 2) }, initial);
+  const instance = grown.get('mixed-worker-3')!;
+  const firstPeerName = 'dev-mixed-server-2';
+  const answering = 'https://10.64.1.2:6443/ping';
+  const peer = { firstPeerName, answering };
+  const workerOptions = { ...peer, privateIp: '10.67.9.39' };
+  const [bootstrap, server, worker] = await Promise.all([
+    installK3s(initial.get('mixed-server-2')!, { privateIp: '10.64.1.2' }),
+    installK3s(grown.get('mixed-server-5')!, { ...peer, privateIp: '10.64.1.5' }),
+    installK3s(instance, workerOptions)
+  ]);
+  const hash = createHash('sha256').update('cluster root\n').digest('hex');
+  assert.equal(server.token, `K10${hash}::server:${bootstrap.token}`);
+  assert.equal(worker.token, `K10${hash}::node:${bootstrap.agentToken}`);
+  assert.equal(worker.agentToken, '');
+  for (const [install, ip] of [
+    [server, '10.64.1.5'],
+    [worker, workerOptions.privateIp]
+  ] as const) {
+    assert.deepEqual(install.pings, [answering]);
+    assert.ok(install.login.includes(`--accept-routes --advertise-routes=${ip}/32`));
+    assert.ok(install.k3sArguments.includes('--server=https://10.64.1.2:6443'));
+    assert.ok(install.k3sArguments.includes(`--node-ip=${ip}`));
+    assert.ok(install.k3sArguments.includes('--flannel-iface=ens5'));
+    assert.ok(install.k3sArguments.some((arg) => arg.startsWith('--flannel-conf=')));
+  }
+  assert.match(worker.routes, /Destination=10\.67\.0\.0\/16\nGateway=10\.67\.9\.1/);
+  assert.ok(worker.routes.includes('Destination=10.68.0.0/16\nGateway=10.67.9.1'));
+  assert.ok(worker.firewall.includes('iifname "ens5" ip saddr { 10.67.0.0/16, 10.68.0.0/16 }'));
+  assert.ok(worker.policies.includes('To=10.64.0.0/12\nPriority=5260\nTable=53'));
+  assert.ok(worker.policies.includes('To=10.64.0.0/12\nPriority=5261\nType=unreachable'));
+  for (const cidr of ['10.67.0.0/16', '10.68.0.0/16']) {
+    assert.ok(worker.policies.includes(`To=${cidr}\nPriority=5100\nTable=main`));
+    assert.ok(worker.policies.includes(`To=${cidr}\nPriority=5101\nType=unreachable`));
+  }
+  assert.ok(!worker.firewall.includes('"tailscale0", "ens5"'));
+  await assert.rejects(
+    installK3s(instance, { ...workerOptions, fail: 'secondary' }),
+    /Flannel needs the primary private IP/
+  );
+  await Promise.all(
+    ['private', 'route', 'ca'].map((fail) =>
+      assert.rejects(installK3s(instance, { ...workerOptions, fail }), {
+        code: fail === 'private' ? 51 : 42
+      })
+    )
+  );
+});
 
 void test('tailnet joins require the requested server name, stage and control-plane role', async () => {
   const fleet = await deployFleet();

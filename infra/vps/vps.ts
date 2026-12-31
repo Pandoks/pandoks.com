@@ -15,35 +15,39 @@ import { readInventory } from './state.ts';
 type Provider = ovh.Ovh | hetzner.Hetzner | ec2.Ec2;
 const PROVIDERS: Providers<Provider> = { ovh, hetzner, ec2 };
 
+const PRIMARY_SITE = isProduction
+  ? ovh.vrack({ cidr: '10.64.0.0/16', vlan: 10, region: 'US-WEST-OR-1' })
+  : ovh.vrack({ cidr: '10.80.0.0/16', vlan: 11, region: 'US-EAST-VA-1' });
+
 // NOTE: the first cluster is keyed `cluster`, so its API proxy stays <stage>-cluster for deploys
 const CLUSTERS: Record<string, Cluster<Provider>> = isProduction
   ? {
       cluster: {
-        network: ovh.vrack({ cidr: '10.0.0.0/16', vlan: 10, region: 'US-WEST-OR-1' }),
+        network: { cidr: '10.64.0.0/12' },
         pools: {
           'control-plane': {
             role: 'control-plane',
             // NOTE: 3 servers tolerate 1 failure and 5 tolerate 2, regardless of worker count
-            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), count: 0 }]
+            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), site: PRIMARY_SITE, count: 0 }]
           },
           worker: {
             role: 'worker',
-            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), count: 0 }]
+            machines: [{ machine: ovh.vm({ flavor: 'b2-7' }), site: PRIMARY_SITE, count: 0 }]
           }
         }
       }
     }
   : {
       cluster: {
-        network: ovh.vrack({ cidr: '10.0.0.0/16', vlan: 11, region: 'US-EAST-VA-1' }),
+        network: { cidr: '10.80.0.0/12' },
         pools: {
           'control-plane': {
             role: 'control-plane',
-            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), count: 0 }]
+            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), site: PRIMARY_SITE, count: 0 }]
           },
           worker: {
             role: 'worker',
-            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), count: 0 }]
+            machines: [{ machine: ovh.vm({ flavor: 'd2-4' }), site: PRIMARY_SITE, count: 0 }]
           }
         }
       }
@@ -88,6 +92,7 @@ const assignmentHooks = {
 const pendingRetirements = createClusters({
   inventory,
   stage: STAGE_NAME,
+  tailnet: TAILNET_DNS_NAME,
   clusters: CLUSTERS,
   providers: PROVIDERS,
   k3sToken: secrets.k8s.K3sToken,

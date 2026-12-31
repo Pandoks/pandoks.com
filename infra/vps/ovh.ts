@@ -1,27 +1,25 @@
 import * as pulumi from '@pulumi/pulumi';
 import * as ovh from '@ovhcloud/pulumi-ovh';
+import { createDeploymentCache } from '@pandoks.com/infra/stack';
+import { getSlotAddress, type Site } from './cluster.ts';
 import type { MachineArgs } from './nodes.ts';
 
 type OvhMachine =
   | { provider: 'ovh'; kind: 'vm'; flavor: string; region?: OvhVrack['region'] }
   | { provider: 'ovh'; kind: 'metal'; physicalId: string };
-type OvhVrack = {
+type OvhVrack = Site & {
   provider: 'ovh';
-  cidr: string;
   vlan: number;
+  networkId?: string;
+  subnetId?: string;
   // NOTE: the regions of OVHcloud's US API, which the provider uses
   region: 'US-EAST-VA-1' | 'US-WEST-OR-1';
 };
 export type Ovh = {
   machine: OvhMachine;
+  site: OvhVrack;
   network: OvhVrack;
   resources: ReturnType<typeof createNetwork>;
-};
-
-type VmCatalog = {
-  imageId?: pulumi.Output<string>;
-  securityGroups: Map<string, ovh.CloudSecurityGroup>;
-  flavors?: ReturnType<typeof ovh.getCloudInstanceFlavorsOutput>['flavors'];
 };
 
 const VM_IMAGE = 'Ubuntu 24.04';
@@ -35,8 +33,12 @@ const TAILSCALE_RULES = ['IPV4', 'IPV6'].map((ethernetType) => ({
   portRangeMax: 41641,
   remoteIpPrefix: ethernetType === 'IPV4' ? '0.0.0.0/0' : '::/0'
 }));
-// NOTE: keyed by the active monitor so cached catalogs never leak across deployments or tests
-const vmCatalogs = new WeakMap<object, Map<string, VmCatalog>>();
+const getNetworks =
+  createDeploymentCache<ReturnType<typeof ovh.getCloudNetworkPrivateVracksOutput>['networks']>();
+const getSecurityGroup = createDeploymentCache<ovh.CloudSecurityGroup>();
+const getImageId = createDeploymentCache<pulumi.Output<string>>();
+const getFlavors =
+  createDeploymentCache<ReturnType<typeof ovh.getCloudInstanceFlavorsOutput>['flavors']>();
 
 export function vm({
   flavor,
@@ -52,76 +54,109 @@ export function metal({ serviceName }: { serviceName: string }): OvhMachine {
   return { provider: 'ovh', kind: 'metal', physicalId: serviceName };
 }
 
-export function vrack({ cidr, vlan, region }: Omit<OvhVrack, 'provider'>): OvhVrack {
-  return { provider: 'ovh', cidr, vlan, region };
+export function vrack(args: Omit<OvhVrack, 'provider'>): OvhVrack {
+  return { provider: 'ovh', ...args };
 }
 
 export function createNetwork({ name, network }: { name: string; network: OvhVrack }) {
-  const { region, cidr, vlan } = network;
+  const { region, cidr, vlan, networkId, subnetId } = network;
+  if (!cidr.endsWith('/16')) throw new Error(`OVH vRack ${name} requires a /16`);
+  if (!Number.isInteger(vlan) || vlan < 1 || vlan > 4000) {
+    throw new Error(`OVH vRack ${name} requires a VLAN from 1 to 4000`);
+  }
+  if ((networkId !== undefined || subnetId !== undefined) && (!networkId || !subnetId)) {
+    throw new Error(`OVH vRack ${name} requires both networkId and subnetId`);
+  }
+
   const serviceName = new pulumi.Config().require('OvhCloudProjectId');
   const ipPrefix = cidr.split('.').slice(0, 2).join('.');
   const resourceName = `${name}-${region.toLowerCase()}`;
   let privateNetwork: ovh.CloudNetworkPrivateVrack | undefined;
   let subnet: ovh.CloudNetworkPrivateVrackSubnet | undefined;
+  let existing: pulumi.Output<{ vlan: number; networkId: string; subnetId: string }> | undefined;
   let vrackId: pulumi.Output<string> | undefined;
   return {
     get vrackId() {
-      vrackId ??= ovh.cloudproject.getVRackOutput({ serviceName }).apply(({ id }) => {
-        if (!id) throw new Error(`No vRack linked to OVHcloud project ${serviceName}`);
-        return id;
-      });
+      vrackId ??= pulumi
+        .all([ovh.cloudproject.getVRackOutput({ serviceName }), existing])
+        .apply(([{ id }]) => {
+          if (!id) throw new Error(`No vRack linked to OVHcloud project ${serviceName}`);
+          return id;
+        });
       return vrackId;
     },
     region,
     cidr,
-    register(resources?: Set<string>) {
+    networkId,
+    register(
+      { protect, retainOnDelete, dependsOn }: pulumi.CustomResourceOptions,
+      resources?: Set<string>
+    ) {
       const networkName = `${resourceName}-network`;
-      if (resources && !resources.has(networkName)) return;
-      privateNetwork ??= new ovh.CloudNetworkPrivateVrack(networkName, {
-        serviceName,
-        region,
-        name: `k3s-${name}`,
-        vlanId: vlan
-      });
-
       const subnetName = `${resourceName}-subnet`;
+      if (networkId && subnetId) {
+        if (resources) return;
+        if (existing) return existing;
+        if (!protect) return { vlan, networkId, subnetId };
+        const networks = getNetworks(
+          serviceName,
+          () => ovh.getCloudNetworkPrivateVracksOutput({ serviceName }).networks
+        );
+        const attached = ovh.getCloudNetworkPrivateVrackSubnetOutput({
+          serviceName,
+          networkId,
+          id: subnetId
+        });
+        existing = pulumi
+          .all([networks, attached.currentState])
+          .apply(([available, subnetState]) => {
+            const networkState = available.find(({ id }) => id === networkId)?.currentState;
+            if (
+              networkState?.location.region !== region ||
+              networkState.vlanId !== vlan ||
+              subnetState.location.region !== region ||
+              subnetState.cidr !== cidr
+            ) {
+              throw new Error(
+                `Expected OVH vRack ${name} in ${region} on VLAN ${vlan} with subnet ${cidr}`
+              );
+            }
+            return { vlan, networkId, subnetId };
+          });
+        return existing;
+      }
+
+      if (resources && !resources.has(networkName)) return;
+      privateNetwork ??= new ovh.CloudNetworkPrivateVrack(
+        networkName,
+        {
+          serviceName,
+          region,
+          name: `k3s-${name}`,
+          vlanId: vlan
+        },
+        { protect, retainOnDelete, dependsOn }
+      );
+
       if (resources && !resources.has(subnetName)) return;
-      subnet ??= new ovh.CloudNetworkPrivateVrackSubnet(subnetName, {
-        serviceName,
-        networkId: privateNetwork.id,
-        region,
-        name: `k3s-${name}`,
-        cidr,
-        dhcpEnabled: true,
-        // NOTE: OVHcloud's own ports take .0.x, clear of node numbers and MetalLB in .1.x
-        allocationPools: [{ start: `${ipPrefix}.0.2`, end: `${ipPrefix}.0.254` }]
-      });
+      subnet ??= new ovh.CloudNetworkPrivateVrackSubnet(
+        subnetName,
+        {
+          serviceName,
+          networkId: privateNetwork.id,
+          region,
+          name: `k3s-${name}`,
+          cidr,
+          dhcpEnabled: true,
+          // NOTE: OVHcloud's own ports take .0.x, clear of node numbers and MetalLB in .1.x
+          allocationPools: [{ start: `${ipPrefix}.0.2`, end: `${ipPrefix}.0.254` }]
+        },
+        { protect, retainOnDelete, dependsOn }
+      );
 
       return { vlan: privateNetwork.vlanId, networkId: privateNetwork.id, subnetId: subnet.id };
     }
   };
-}
-
-function getVmCatalog({
-  serviceName,
-  region
-}: {
-  serviceName: string;
-  region: OvhVrack['region'];
-}): VmCatalog {
-  const monitor = pulumi.runtime.getMonitor();
-  const key = `${serviceName}\0${region}`;
-  let catalogs = monitor && vmCatalogs.get(monitor);
-  if (!catalogs) {
-    catalogs = new Map();
-    if (monitor) vmCatalogs.set(monitor, catalogs);
-  }
-  let catalog = catalogs.get(key);
-  if (!catalog) {
-    catalog = { securityGroups: new Map() };
-    catalogs.set(key, catalog);
-  }
-  return catalog;
 }
 
 export function createMachine({
@@ -131,7 +166,11 @@ export function createMachine({
   renderUserData,
   options
 }: MachineArgs<Ovh>) {
-  const privateNetwork = network?.register(partial?.resources);
+  const { site } = node;
+  const privateIp = site
+    ? getSlotAddress({ cidr: site.cidr, number: node.number })
+    : node.privateIp;
+  const privateNetwork = network?.register(options, partial?.resources);
   if (node.machine.kind === 'metal') {
     // TODO: order servers through Pulumi once https://github.com/ovh/pulumi-ovh/issues/425 is fixed
     const { physicalId: serviceName } = node.machine;
@@ -171,7 +210,7 @@ export function createMachine({
             [METAL_PRIVATE_INTERFACE]: {
               id: privateNetwork!.vlan,
               link: 'private',
-              addresses: [`${node.privateIp}/16`]
+              addresses: [`${privateIp}/16`]
             }
           }
         },
@@ -182,7 +221,7 @@ export function createMachine({
       userData = renderUserData({ installTimeoutSeconds });
     }
 
-    return new ovh.dedicated.ServerReinstallTask(
+    const machine = new ovh.dedicated.ServerReinstallTask(
       node.name,
       {
         serviceName,
@@ -200,6 +239,7 @@ export function createMachine({
       },
       { ...options, ignoreChanges: ['os', 'customizations'] }
     );
+    return site && privateIp ? { machine, privateIp } : machine;
   }
 
   const { flavor, region: machineRegion } = node.machine;
@@ -208,46 +248,53 @@ export function createMachine({
   if (!region) throw new Error(`${node.name} needs a region on the tailnet`);
 
   const [cluster] = node.name.split('-');
-  const securityGroupName = `${cluster}-${region.toLowerCase()}-security-group`;
+  const name = site ? `${cluster}-${site.cidr.split('/')[0]}` : cluster;
+  const securityGroupName = `${name}-${region.toLowerCase()}-security-group`;
   if (partial && !partial.resources.has(securityGroupName)) return partial.release();
 
   const serviceName = new pulumi.Config().require('OvhCloudProjectId');
-  const catalog = getVmCatalog({ serviceName, region });
-  let securityGroup = catalog.securityGroups.get(cluster);
-  if (!securityGroup) {
-    securityGroup = new ovh.CloudSecurityGroup(
-      securityGroupName,
-      {
-        serviceName,
-        region,
-        name: `k3s-${cluster}`,
-        rules: network
-          ? [
-              ...TAILSCALE_RULES,
-              { direction: 'INGRESS', ethernetType: 'IPV4', remoteIpPrefix: network.cidr }
-            ]
-          : TAILSCALE_RULES
-      },
-      {
-        protect: options.protect,
-        retainOnDelete: options.retainOnDelete,
-        dependsOn: options.dependsOn
-      }
-    );
-    catalog.securityGroups.set(cluster, securityGroup);
-  }
+  const catalogKey = `${serviceName}\0${region}`;
+  const securityGroup = getSecurityGroup(
+    `${catalogKey}\0${name}`,
+    () =>
+      new ovh.CloudSecurityGroup(
+        securityGroupName,
+        {
+          serviceName,
+          region,
+          name: `k3s-${name}`,
+          rules: network
+            ? [
+                ...TAILSCALE_RULES,
+                ...[network, ...(site?.links ?? [])].map(({ cidr }) => ({
+                  direction: 'INGRESS',
+                  ethernetType: 'IPV4',
+                  remoteIpPrefix: cidr
+                }))
+              ]
+            : TAILSCALE_RULES
+        },
+        {
+          protect: options.protect,
+          retainOnDelete: options.retainOnDelete,
+          dependsOn: options.dependsOn
+        }
+      )
+  );
 
   if (partial) return partial.release({ dependsOn: securityGroup });
 
-  catalog.imageId ??= ovh
-    .getCloudInstanceImagesOutput({ serviceName, region })
-    .images.apply((images) => {
+  const imageId = getImageId(catalogKey, () =>
+    ovh.getCloudInstanceImagesOutput({ serviceName, region }).images.apply((images) => {
       const image = images.find(({ name }) => name === VM_IMAGE);
       if (!image) throw new Error(`No ${VM_IMAGE} image in ${region}`);
       return image.id;
-    });
-  catalog.flavors ??= ovh.getCloudInstanceFlavorsOutput({ serviceName, region }).flavors;
-  const flavorId = catalog.flavors.apply((flavors) => {
+    })
+  );
+  const flavorId = getFlavors(
+    catalogKey,
+    () => ovh.getCloudInstanceFlavorsOutput({ serviceName, region }).flavors
+  ).apply((flavors) => {
     const regionFlavor = flavors.find(({ name }) => name === flavor);
     if (!regionFlavor) throw new Error(`No ${flavor} flavor in ${region}`);
     return regionFlavor.id;
@@ -258,23 +305,25 @@ export function createMachine({
         privateInterface: VM_PRIVATE_INTERFACE,
         netplan: {
           ethernets: {
-            [VM_PRIVATE_INTERFACE]: {
-              dhcp4: true,
-              'dhcp4-overrides': { 'use-routes': false, 'use-dns': false }
-            }
+            [VM_PRIVATE_INTERFACE]: network.networkId
+              ? { dhcp4: false, addresses: [`${privateIp}/16`] }
+              : {
+                  dhcp4: true,
+                  'dhcp4-overrides': { 'use-routes': false, 'use-dns': false }
+                }
           }
         }
       })
     : renderUserData();
 
-  return new ovh.CloudInstance(
+  const machine = new ovh.CloudInstance(
     node.name,
     {
       serviceName,
       region,
       name: node.hostname,
       flavorId,
-      imageId: catalog.imageId,
+      imageId,
       securityGroupIds: [securityGroup.id],
       networks: [
         { autoAssignPublicIp: true },
@@ -283,7 +332,7 @@ export function createMachine({
               {
                 networkId: privateNetwork.networkId,
                 subnetId: privateNetwork.subnetId,
-                ip: node.privateIp
+                ip: privateIp
               }
             ]
           : [])
@@ -299,4 +348,5 @@ export function createMachine({
       replaceOnChanges: ['flavorId', 'networks']
     }
   );
+  return site && privateIp ? { machine, privateIp } : machine;
 }
