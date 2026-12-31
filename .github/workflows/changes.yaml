@@ -228,6 +228,7 @@ jobs:
             workspace-video:
               - *workspace-image
               - 'packages/sandbox/worker.sh'
+              - 'packages/sandbox/gateway/cmd/jobworker/**'
             workspace-web:
               - *workspace-image
             workspace-access:

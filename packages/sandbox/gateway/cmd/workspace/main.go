@@ -90,11 +90,11 @@ func run(srv *server, relayAddress, usersPath string) error {
 		return err
 	}
 	srv.gatewayTransport = newGatewayTransport()
-	runners, err := os.OpenRoot(runnersDir)
+	downloads, err := os.OpenRoot(downloadsDir)
 	if err != nil {
 		return err
 	}
-	srv.runners = runners.FS()
+	srv.downloads = downloads.FS()
 	if srv.relayKey, err = ensureRelayKey(context.Background(), srv.kube); err != nil {
 		return fmt.Errorf("relay host key: %w", err)
 	}

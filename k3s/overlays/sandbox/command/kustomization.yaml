@@ -1,0 +1,87 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../worker
+  - warm-pool.yaml
+patches:
+  - target:
+      group: extensions.agents.x-k8s.io
+      version: v1beta1
+      kind: SandboxTemplate
+      name: sandbox
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: sandbox-command
+      - op: replace
+        path: /spec/podTemplate/spec/containers/0/image
+        value: ${ImageRegistry}/workspace-video:${ImageTag}
+      - op: add
+        path: /spec/podTemplate/spec/volumes/-
+        value:
+          name: input
+          emptyDir: {}
+      - op: add
+        path: /spec/podTemplate/spec/volumes/-
+        value:
+          name: result
+          emptyDir: {}
+      # NOTE: the job runs alone in the command container, which must never mount the gateway token. The others never run job files.
+      - op: add
+        path: /spec/podTemplate/spec/initContainers
+        value: []
+      - op: copy
+        from: /spec/podTemplate/spec/containers/0
+        path: /spec/podTemplate/spec/initContainers/0
+      - op: copy
+        from: /spec/podTemplate/spec/containers/0
+        path: /spec/podTemplate/spec/initContainers/1
+      - op: replace
+        path: /spec/podTemplate/spec/initContainers/0/name
+        value: fetch
+      - op: add
+        path: /spec/podTemplate/spec/initContainers/0/command
+        value: [/usr/local/bin/jobworker, fetch]
+      - op: replace
+        path: /spec/podTemplate/spec/initContainers/0/volumeMounts
+        value:
+          - name: gateway
+            mountPath: /var/run/secrets/sandbox-gateway
+            readOnly: true
+          - name: input
+            mountPath: /input
+      - op: replace
+        path: /spec/podTemplate/spec/initContainers/1/name
+        value: command
+      - op: add
+        path: /spec/podTemplate/spec/initContainers/1/command
+        value: [/usr/local/bin/jobworker, command]
+      - op: replace
+        path: /spec/podTemplate/spec/initContainers/1/volumeMounts
+        value:
+          - name: input
+            mountPath: /input
+            readOnly: true
+          - name: result
+            mountPath: /result
+          - name: workspace
+            mountPath: /workspace
+          - name: home
+            mountPath: /home/sandbox
+          - name: tmp
+            mountPath: /tmp
+      - op: add
+        path: /spec/podTemplate/spec/containers/0/command
+        value: [/usr/local/bin/jobworker, publish]
+      - op: replace
+        path: /spec/podTemplate/spec/containers/0/volumeMounts
+        value:
+          - name: gateway
+            mountPath: /var/run/secrets/sandbox-gateway
+            readOnly: true
+          - name: result
+            mountPath: /result
+            readOnly: true
+          - name: workspace
+            mountPath: /workspace
+            readOnly: true
