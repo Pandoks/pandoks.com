@@ -32,3 +32,12 @@ patches:
         value:
           - name: HOME
             value: /home/sandbox
+      - op: add
+        path: /spec/podTemplate/spec/volumes/1/emptyDir/sizeLimit
+        value: 4Gi
+      - op: add
+        path: /spec/podTemplate/spec/volumes/2/emptyDir/sizeLimit
+        value: 4Gi
+      - op: add
+        path: /spec/podTemplate/spec/volumes/3/emptyDir/sizeLimit
+        value: 4Gi

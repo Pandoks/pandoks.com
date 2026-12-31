@@ -13,6 +13,9 @@ patches:
       - op: replace
         path: /metadata/name
         value: sandbox-command
+      - op: add
+        path: /spec/podTemplate/metadata/labels/app.kubernetes.io~1component
+        value: command
       - op: replace
         path: /spec/podTemplate/spec/containers/0/image
         value: ${ImageRegistry}/workspace-video:${ImageTag}
@@ -20,12 +23,14 @@ patches:
         path: /spec/podTemplate/spec/volumes/-
         value:
           name: input
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 512Mi
       - op: add
         path: /spec/podTemplate/spec/volumes/-
         value:
           name: result
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 64Mi
       # NOTE: the job runs alone in the command container, which must never mount the gateway token. The others never run job files.
       - op: add
         path: /spec/podTemplate/spec/initContainers
