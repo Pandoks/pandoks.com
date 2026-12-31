@@ -99,7 +99,6 @@ func TestRefusesGatewayWithAnotherName(t *testing.T) {
 	}
 }
 
-// runPod runs the containers in the order that the pod does.
 func runPod(t *testing.T, gw *fakeGateway) (pod, int, error) {
 	t.Helper()
 	job := newPod(t, gw)
