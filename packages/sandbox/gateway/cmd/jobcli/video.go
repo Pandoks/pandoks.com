@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	maxClips      = 64 // what the server stores for one owner
-	maxActiveJobs = 4  // what the server runs for one owner
+	maxClips       = 64      // what the server stores for one owner
+	maxActiveJobs  = 4       // what the server runs for one owner
+	maxRecordBytes = 1 << 10 // the longest record has 236
 
-	// NOTE: -xerror fails on damaged clips, and the thread and lookahead limits keep 4K within the worker's 2 CPUs and 2 GiB.
+	// NOTE: -xerror stops on FFmpeg errors, though some damaged clips only cause warnings, and the thread and lookahead limits keep 4K within the worker's 2 CPUs and 2 GiB.
 	encodeScript = `exec ffmpeg -nostdin -hide_banner -loglevel warning -xerror -abort_on empty_output_stream -threads 2 -i clip ` +
 		`-map 0:V:0 -map '0:a:0?' -vf 'pad=ceil(iw/2)*2:ceil(ih/2)*2' -c:v libx264 -threads 2 -rc-lookahead 20 -crf 20 -pix_fmt yuv420p ` +
 		`-c:a aac -b:a 192k -movflags +faststart -f mp4 "$RUN_OUTPUT"`
@@ -212,11 +213,16 @@ func (clip clip) checkRecord(ctx context.Context, record clipRecord) error {
 }
 
 func (clip clip) readRecord() (record clipRecord, err error) {
-	data, err := os.ReadFile(clip.record)
+	file, _, err := openRegular(clip.record)
 	if err != nil {
 		return record, err
 	}
-	if json.Unmarshal(data, &record, json.RejectUnknownMembers(true)) != nil || !sha256Re.MatchString(record.OutputSHA256) {
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, maxRecordBytes+1))
+	if err != nil {
+		return record, err
+	}
+	if len(data) > maxRecordBytes || json.Unmarshal(data, &record, json.RejectUnknownMembers(true)) != nil || !sha256Re.MatchString(record.OutputSHA256) {
 		return record, fmt.Errorf("%q already exists and is not a record of compute video; choose another --out", clip.record)
 	}
 	return record, nil

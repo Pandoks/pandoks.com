@@ -447,6 +447,7 @@ func TestVideoRefusesBeforeSending(t *testing.T) {
 	}{
 		{"someone else's file", map[string]string{"out/one.mp4": "mine"}, nil, "not the finished encoding"},
 		{"someone else's record", map[string]string{"out/one.mp4.json": `{"format":"mp4"}`}, nil, "not a record"},
+		{"oversized record", map[string]string{"out/one.mp4": finished["one.mp4"], "out/one.mp4.json": finished["one.mp4.json"] + strings.Repeat(" ", maxRecordBytes)}, nil, "not a record"},
 		{"another clip's record", map[string]string{"one.mov": "new clip", "out/one.mp4.json": finished["one.mp4.json"]}, nil, "records another clip"},
 		{"changed output", map[string]string{"out/one.mp4": "edited", "out/one.mp4.json": finished["one.mp4.json"]}, nil, "not the finished encoding"},
 		{"changed clip", map[string]string{"one.mov": "new clip", "out/one.mp4": finished["one.mp4"], "out/one.mp4.json": finished["one.mp4.json"]}, nil, "not the finished encoding"},
@@ -471,6 +472,13 @@ func TestVideoRefusesBeforeSending(t *testing.T) {
 				t.Error("changed files in the output directory")
 			}
 		})
+	}
+
+	dir := t.TempDir()
+	write(t, dir, "one.mov", "clip")
+	write(t, dir, "out/one.mp4.json/file", "mine")
+	if got := compute(t, dir, append(video, "one.mov")...); got.status != exitUnavailable || !strings.Contains(got.stderr, "not a regular file") {
+		t.Errorf("video with a directory as its record = %+v, want it refused before opening, which would block on a named pipe", got)
 	}
 	if len(requests()) != sent {
 		t.Errorf("sent %d requests, want none", len(requests())-sent)
