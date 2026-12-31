@@ -647,7 +647,7 @@ function renderDevices() {
     setText(find(item, 'strong', HTMLElement), device.name);
     setText(
       find(item, '.device-state', HTMLElement),
-      `${state}, ${device.busy} of ${device.slots} ${device.slots === 1 ? 'slot' : 'slots'} in use`
+      `${state}, ${device.busy} ${device.busy === 1 ? 'job' : 'jobs'} including queued, ${device.slots} ${device.slots === 1 ? 'slot' : 'slots'}`
     );
     setText(
       find(item, '.hint', HTMLElement),

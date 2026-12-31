@@ -152,8 +152,15 @@ func TestPoolReachesTheClusterOnlyWhenAllowed(t *testing.T) {
 		}
 	}
 
+	h.pairPooled(t, bobLogin, "bob-box", 0, 1, "blender")
 	submit("blender", poolDevices, blendInput, http.StatusForbidden)
 	dev := h.pairPooled(t, aliceLogin, "render-box", 0, 1, "blender", "js-check")
+	h.setTools("ws-a", "ardia")
+	submit("js-check", poolDevices, "let a", http.StatusForbidden)
+	if code, body := h.workspaceReq(t, "ws-a", http.MethodGet, "tools"); code != http.StatusOK || strings.Contains(body, "js-check") {
+		t.Errorf("ungranted pool tool: code=%d tools=%s", code, body)
+	}
+	h.setTools("ws-a", "ardia,blender,js-check")
 	submit("blender", poolDevices, "import bpy", http.StatusBadRequest)
 	for _, route := range []string{poolDevices, poolDevicesOrCluster} {
 		submit("ardia", route, "x", http.StatusForbidden)
@@ -419,6 +426,7 @@ func TestDrainingDeviceTakesNoWorkUntilItPollsAgain(t *testing.T) {
 	runner(testDevice{dev.id, aliceLogin, ""}, "/drain", http.StatusUnauthorized)
 	h.wantStatus(t, "ws-b", queued, "Pending", "")
 
+	h.age(func() { h.gw.deviceRuns[queued].leaseUntil = time.Now().Add(deviceLease) })
 	runner(dev, "/drain", http.StatusNoContent)
 	h.wantNoFiles(t, queued)
 	h.wantStatus(t, "ws-b", queued, "Failed", "DeviceOffline")

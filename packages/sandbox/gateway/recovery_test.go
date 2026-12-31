@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,11 +57,8 @@ func (h *runTestHarness) wantRuns(t *testing.T, workspace string, want ...runVie
 		t.Fatalf("runs of %s code=%d body=%s want %v", workspace, code, body, want)
 	}
 	for _, view := range want {
-		wanted, err := json.Marshal(view)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(body, string(wanted)) {
+		wanted := fmt.Sprintf(`{"name":%q,"tool":%q,"phase":%q}`, view.Name, view.Tool, view.Phase)
+		if !strings.Contains(body, wanted) {
 			t.Fatalf("runs of %s=%s want %v", workspace, body, view)
 		}
 	}
