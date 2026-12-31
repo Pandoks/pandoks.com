@@ -148,9 +148,10 @@ saved to the project, screenshots, job results and records at websites can remai
 
 **Saved** is for a trusted, dedicated Web workspace. At creation, choose it in the portal or send
 `"profile":"web","saveBrowser":true` without a custom image. This adds a separate 1 GiB storage
-request for Ardia. Persistent cookies and site storage can survive suspension. Session cookies,
-expired logins and recent changes after a crash may require another sign-in. Changing modes takes a
-new workspace. The separate `sandbox-run ardia` worker always starts fresh.
+request for Ardia. Suspend closes Ardia so it can save persistent cookies and site data. Save your
+work first, as pages can close without prompting. Session cookies, expired logins and recent changes
+after a crash may require another sign-in. Changing modes takes a new workspace. The separate
+`sandbox-run ardia` worker always starts fresh.
 
 Browser downloads stay outside the project. Saved mode can keep them with the rest of Ardia's home.
 The viewer listens only on the pod's loopback address. Keep its local SSH endpoint on a private Unix
