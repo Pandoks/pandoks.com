@@ -55,7 +55,11 @@ func readJSON(r *http.Request, target any) error {
 		return httpError{http.StatusUnsupportedMediaType, "Content-Type must be application/json"}
 	}
 	if err := json.UnmarshalRead(http.MaxBytesReader(nil, r.Body, maxRequestBytes), target, json.RejectUnknownMembers(true)); err != nil {
-		return httpError{http.StatusBadRequest, fmt.Sprintf("invalid request body: %v", err)}
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return httpError{http.StatusRequestEntityTooLarge, "payload exceeds maximum size"}
+		}
+		return httpError{http.StatusBadRequest, "the request body must be a JSON object with only the documented fields and types"}
 	}
 	return nil
 }

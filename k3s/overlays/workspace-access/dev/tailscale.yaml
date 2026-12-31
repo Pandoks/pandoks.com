@@ -4,12 +4,12 @@ metadata:
   name: workspace-access
   namespace: sandbox-system
   annotations:
-    tailscale.com/tags: tag:k8s,tag:${StageName}
+    tailscale.com/tags: tag:k8s,tag:dev
 spec:
   ingressClassName: tailscale
   tls:
     - hosts:
-        - ${StageName}-workspaces
+        - dev-workspaces
   defaultBackend:
     service:
       name: workspace-access

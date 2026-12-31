@@ -22,10 +22,7 @@ const (
 	sandboxNamespace       = "sandbox"
 	sandboxSystemNamespace = "sandbox-system"
 	gatewayClusterIP       = "10.43.0.50"
-	githubTokenURL         = "http://" + gatewayClusterIP + ":8080/github/token"
-	githubTokenStatus      = `printf 'Authorization: Bearer %s\n' "$(cat /var/run/secrets/sandbox-gateway/token)" |
-  curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X POST -H @- ` + githubTokenURL
-	blenderScene = `import os
+	blenderScene           = `import os
 import bpy
 
 scene = bpy.context.scene
@@ -723,31 +720,6 @@ spec:
 			Expect(gitOutput).To(ContainSubstring("HEAD"))
 		})
 
-		It("requires a projected token for GitHub access", func() {
-			output, err := sandboxExec(sandboxPod, "curl", "-sS", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", githubTokenURL)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(output).To(Equal("401"))
-		})
-
-		It("denies GitHub access to a claim without repositories", func() {
-			output, err := sandboxExec(sandboxPod, "sh", "-c", githubTokenStatus)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(output).To(Equal("403"))
-
-			const denied = "sandbox claim has no GitHub repositories"
-			_, err = sandboxExec(sandboxPod, "sandbox-github-token")
-			Expect(err).To(MatchError(ContainSubstring(denied)))
-
-			_, err = sandboxExec(sandboxPod, "sh", "-c",
-				`printf 'url=https://github.com\n\n' | GIT_TRACE=1 GIT_TERMINAL_PROMPT=0 git credential fill`)
-			Expect(err).To(MatchError(And(ContainSubstring("sandbox-github-token get"), ContainSubstring(denied))))
-
-			for _, action := range []string{"store", "erase"} {
-				_, err = sandboxExec(sandboxPod, "sandbox-github-token", action)
-				Expect(err).NotTo(HaveOccurred())
-			}
-		})
-
 		It("routes sandbox LLM env URLs to the gateway", func() {
 			checkScript := `
 set -eu
@@ -764,6 +736,9 @@ echo LLM_ENV_OK
 		})
 
 		It("routes default claude CLI invocations past the gateway model prefix check", func() {
+			_, err := sandboxExec(sandboxPod, "claude", "--version")
+			Expect(err).NotTo(HaveOccurred())
+
 			for _, arguments := range [][]string{
 				{"-p", "hi"},
 				{"--model", "fable", "-p", "hi"},
@@ -884,13 +859,6 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(claimNames()).NotTo(ContainElement(claimName))
 		})
 
-		It("resolves --repo claims before reporting the unconfigured local GitHub App", func() {
-			output, err := exec.Command("../../../scripts/cluster/main.sh", "sandbox", "local", "run",
-				"--repo", "example", "--", "sh", "-c", githubTokenStatus).CombinedOutput()
-			Expect(err).NotTo(HaveOccurred(), "%s", output)
-			Expect(string(output)).To(Equal("503"))
-		})
-
 		It("refuses prod and supports run, create, list, exec, and delete through the real CLI", func() {
 			_, prodErr := runCLI("", "prod", "list")
 			Expect(prodErr).To(HaveOccurred())
@@ -918,7 +886,7 @@ Promise.all(targets.map(t => new Promise(resolve => {
 				Expect(claimsBefore).To(ContainElement(name), "sandbox run leaked a claim")
 			}
 
-			createStdout, err := runCLI("", "local", "create", "--repo", "one", "--ttl", "5m", "--repo", "two", "--repo", "one")
+			createStdout, err := runCLI("", "local", "create", "--ttl", "5m")
 			Expect(err).NotTo(HaveOccurred())
 			claimName := strings.TrimSpace(createStdout)
 			DeferCleanup(func() {
@@ -927,10 +895,6 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(claimName).NotTo(BeEmpty())
 			Expect(claimName).NotTo(ContainSubstring("\n"))
 			Expect(createStdout).To(Equal(claimName + "\n"))
-
-			repositories := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claimName,
-				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}`)
-			Expect(repositories).To(Equal("one,two"))
 
 			listStdout, err := runCLI("", "local", "list")
 			Expect(err).NotTo(HaveOccurred())
@@ -970,8 +934,8 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(err).To(MatchError(ContainSubstring("requires a command")))
 			_, err = runCLI("", "local", "run", "--detach", "--ttl", "9223372036854775807m", "--", "true")
 			Expect(err).To(MatchError(ContainSubstring("Invalid --ttl")))
-			_, err = runCLI("", "local", "run", "--detach", "--repo", "..", "--", "true")
-			Expect(err).To(MatchError(ContainSubstring("Invalid --repo")))
+			_, err = runCLI("", "local", "run", "--detach", "--tool", "blender,other", "--", "true")
+			Expect(err).To(MatchError(ContainSubstring("Invalid tool")))
 			_, err = runCLI("", "local", "logs", "", "nonexistent-claim")
 			Expect(err).To(MatchError(ContainSubstring("Missing sandbox name")))
 
@@ -986,7 +950,6 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			for _, tc := range []struct {
 				name     string
 				follow   bool
-				extra    []string
 				command  []string
 				wantLog  string
 				phase    string
@@ -996,14 +959,12 @@ Promise.all(targets.map(t => new Promise(resolve => {
 				{
 					name:   "exit 0 with lossless argv and --follow",
 					follow: true,
-					extra:  []string{"--repo", "example"},
 					command: append([]string{
 						"sh", "-c",
 						`set -eu
 test -z "${SANDBOX_ARGV:-}"
 printf 'ARGS='; printf '<%s>' "$@"; printf '\n'
 sleep 3
-test "$(` + githubTokenStatus + `)" = 503
 echo ERR_LINE >&2`,
 						"_",
 					}, argvCase...),
@@ -1022,9 +983,7 @@ echo ERR_LINE >&2`,
 				},
 			} {
 				By(tc.name)
-				args := append([]string{"local", "run", "--detach", "--ttl", "5m"}, tc.extra...)
-				args = append(args, "--")
-				args = append(args, tc.command...)
+				args := append([]string{"local", "run", "--detach", "--ttl", "5m", "--"}, tc.command...)
 				stdout, err := runCLI("", args...)
 				Expect(err).NotTo(HaveOccurred())
 				claim := strings.TrimSpace(stdout)
@@ -1096,7 +1055,29 @@ echo ERR_LINE >&2`,
 			claimsBefore, err := claimNames()
 			Expect(err).NotTo(HaveOccurred())
 
-			pack := blenderScene + `import subprocess
+			pack := blenderScene + `path = os.environ["RUN_OUTPUT"]
+bpy.ops.wm.save_as_mainfile(filepath=path + ".blend", compress=True)
+os.replace(path + ".blend", path)
+`
+			scene, err := runCLI(pack, "local", "tool", "blender")
+			Expect(err).NotTo(HaveOccurred())
+
+			pngOutput, err := runCLI(scene, "local", "tool", "blender")
+			Expect(err).NotTo(HaveOccurred())
+			expectPNG32(pngOutput)
+
+			Eventually(func(g Gomega) {
+				claimsAfter, err := claimNames()
+				g.Expect(err).NotTo(HaveOccurred())
+				for _, name := range claimsAfter {
+					g.Expect(claimsBefore).To(ContainElement(name), "sandbox tool leaked claim %s", name)
+				}
+			}).WithTimeout(30 * time.Second).Should(Succeed())
+		})
+
+		It("fails sandbox-blender --gpu without a GPU or with input other than a .blend file", func() {
+			parent := createToolParent("blender")
+			childOut, err := runCLI(blenderScene+`import subprocess
 path = os.environ["RUN_OUTPUT"]
 bpy.ops.wm.save_as_mainfile(filepath=path + ".blend", compress=True)
 os.replace(path + ".blend", path)
@@ -1112,21 +1093,46 @@ env["RUN_INPUT"] = path + ".py"
 with open(env["RUN_INPUT"], "w") as script:
     script.write("pass")
 result = subprocess.run(command, env=env, stderr=subprocess.PIPE)
-assert result.returncode == 1 and b"only accepts .blend" in result.stderr, result.stderr`
-			scene, err := runCLI(pack, "local", "tool", "blender")
+assert result.returncode == 1 and b"only accepts .blend" in result.stderr, result.stderr
+`, "local", "exec", parent, "--", "sandbox-run", "--detach", "blender")
+			Expect(err).NotTo(HaveOccurred())
+			childRun := strings.TrimSpace(childOut)
+			deferClaimCleanup(childRun)
+			waitForRun(parent, childRun, "Succeeded")
+		})
+
+		It("stops the worker promptly when a blocking run is interrupted", func() {
+			parent := createToolParent("blender")
+			claimsBefore, err := claimNames()
 			Expect(err).NotTo(HaveOccurred())
 
-			pngOutput, err := runCLI(scene, "local", "tool", "blender")
-			Expect(err).NotTo(HaveOccurred())
-			expectPNG32(pngOutput)
-
+			interrupted := make(chan error, 1)
+			go func() {
+				_, err := runCLI("import time\nprint('WORKER_STARTED', flush=True)\ntime.sleep(300)\n",
+					"local", "exec", parent, "--", "sh", "-c", "echo $$ > pid && exec sandbox-run blender")
+				interrupted <- err
+			}()
+			var childRun string
 			Eventually(func(g Gomega) {
-				claimsAfter, err := claimNames()
+				claims, err := claimNames()
 				g.Expect(err).NotTo(HaveOccurred())
-				for _, name := range claimsAfter {
-					g.Expect(claimsBefore).To(ContainElement(name), "sandbox tool leaked claim %s", name)
-				}
-			}).WithTimeout(30 * time.Second).Should(Succeed())
+				index := slices.IndexFunc(claims, func(name string) bool {
+					return strings.HasPrefix(name, "run-") && !slices.Contains(claimsBefore, name)
+				})
+				g.Expect(index).To(BeNumerically(">=", 0))
+				childRun = claims[index]
+			}).WithTimeout(time.Minute).Should(Succeed())
+			deferClaimCleanup(childRun)
+			Eventually(func() (string, error) {
+				return runCLI("", "local", "logs", childRun)
+			}).WithTimeout(3 * time.Minute).Should(ContainSubstring("WORKER_STARTED"))
+
+			interruptedAt := time.Now()
+			_, err = runCLI("", "local", "exec", parent, "--", "sh", "-c", `kill -TERM "$(cat pid)"`)
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(interrupted).WithTimeout(time.Minute).Should(Receive(MatchError(ContainSubstring("143"))))
+			waitForWorkerRemoval(childRun)
+			Expect(time.Since(interruptedAt)).To(BeNumerically("<", 25*time.Second), "the worker waited out its 30s grace period")
 		})
 
 		It("allows a direct retry with workspace files after a blocking worker fails", func() {
@@ -1164,17 +1170,18 @@ assert result.returncode == 1 and b"only accepts .blend" in result.stderr, resul
 		})
 
 		It("isolates detached worker runs, credentials, ownership, and output lifecycle", func() {
-			parentA := createToolParent("blender", "--repo", "example", "--tool", "other")
+			parentA := createToolParent("blender", "--tool", "other", "--tool", "blender")
 			parentAGrants := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", parentA,
-				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}|{.metadata.annotations.sandbox\.pandoks\.com/tools}`)
-			Expect(parentAGrants).To(Equal("example|blender,other"))
+				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/tools}`)
+			Expect(parentAGrants).To(Equal("blender,other"))
 
 			parentB := createToolParent("blender")
 
 			_, err := runCLI("", "local", "exec", parentA, "--",
 				"curl", "-sS", "--noproxy", "*", "--connect-timeout", "2", "--max-time", "3",
 				"http://"+gatewayClusterIP+":8081/input")
-			Expect(err).To(HaveOccurred(), "parent sandbox unexpectedly reached worker port :8081")
+			Expect(err).To(MatchError(Or(ContainSubstring("curl: (7)"), ContainSubstring("curl: (28)"))),
+				"parent sandbox unexpectedly reached worker port :8081")
 
 			hashOut, err := runCLI("", "local", "exec", parentA, "--",
 				"sha256sum", "/var/run/secrets/sandbox-gateway/token")
@@ -1232,8 +1239,8 @@ print("WORKER_CHECKS_OK", flush=True)
 			deferClaimCleanup(childRun)
 
 			childGrants := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", childRun,
-				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}|{.metadata.annotations.sandbox\.pandoks\.com/tools}`)
-			Expect(childGrants).To(Equal("|"))
+				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/tools}`)
+			Expect(childGrants).To(BeEmpty())
 
 			_, err = runCLI("import os\n", "local", "exec", parentA, "--", "sandbox-run", "--detach", "blender")
 			Expect(err).To(MatchError(ContainSubstring("sandbox claim already has an active or retained run")))
@@ -1290,8 +1297,10 @@ print("WORKER_CHECKS_OK", flush=True)
 		It("retains failed worker logs, rejects failed output, and deletes workers with their parent", func() {
 			parent := createToolParent("blender")
 
-			childOut, err := runCLI("raise RuntimeError(\"BLENDER_FAIL_MARKER\")\n",
-				"local", "exec", parent, "--", "sandbox-run", "--detach", "blender")
+			childOut, err := runCLI(`import os
+os.symlink("/var/run/secrets/sandbox-gateway/token", os.environ["RUN_OUTPUT"])
+print("BLENDER_FAIL_MARKER", flush=True)
+`, "local", "exec", parent, "--", "sandbox-run", "--detach", "blender")
 			Expect(err).NotTo(HaveOccurred())
 			childRun := strings.TrimSpace(childOut)
 			Expect(childRun).To(HavePrefix("run-"))
@@ -1310,17 +1319,16 @@ print("WORKER_CHECKS_OK", flush=True)
 
 			logs, err := runCLI("", "local", "logs", childRun)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(logs).To(ContainSubstring("BLENDER_FAIL_MARKER"))
+			Expect(logs).To(And(ContainSubstring("BLENDER_FAIL_MARKER"), ContainSubstring("expected regular file")))
 
 			_, err = runCLI("", "local", "delete", parent)
 			Expect(err).NotTo(HaveOccurred())
 			waitForWorkerRemoval(childRun)
 		})
 
-		It("grants both tools and GitHub access to detached parent runs", func() {
+		It("grants tools to detached parent runs", func() {
 			detachedScript := strings.Join([]string{
 				"set -eu",
-				fmt.Sprintf(`test "$(%s)" = "503"`, githubTokenStatus),
 				`child=$(printf 'import os\n' | sandbox-run --detach blender)`,
 				`case "${child}" in run-*) ;; *) echo "unexpected child: ${child}" >&2; exit 1 ;; esac`,
 				`sandbox-run status "${child}" | jq -e '.phase | type == "string"' >/dev/null`,
@@ -1329,7 +1337,7 @@ print("WORKER_CHECKS_OK", flush=True)
 			}, "\n")
 
 			stdout, err := runCLI("", "local", "run", "--detach", "--ttl", "5m",
-				"--repo", "example", "--tool", "blender", "--tool", "other",
+				"--tool", "blender", "--tool", "other",
 				"--", "sh", "-c", detachedScript)
 			Expect(err).NotTo(HaveOccurred())
 			claim := strings.TrimSpace(stdout)
@@ -1337,8 +1345,8 @@ print("WORKER_CHECKS_OK", flush=True)
 			deferClaimCleanup(claim)
 
 			grants := e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "sandboxclaim", claim,
-				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/github-repositories}|{.metadata.annotations.sandbox\.pandoks\.com/tools}`)
-			Expect(grants).To(Equal("example|blender,other"))
+				"-o", `jsonpath={.metadata.annotations.sandbox\.pandoks\.com/tools}`)
+			Expect(grants).To(Equal("blender,other"))
 
 			var status cliStatus
 			Eventually(func(g Gomega) error {
@@ -1365,10 +1373,8 @@ print("WORKER_CHECKS_OK", flush=True)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
-		It("renders a JS-driven PNG via sandbox tool ardia within its network and env policy", func() {
-			claimsBefore, err := claimNames()
-			Expect(err).NotTo(HaveOccurred())
-
+		It("renders a JS-driven PNG with ardia within its network and env policy", func() {
+			parent := createToolParent("ardia")
 			ardiaScript := fmt.Sprintf(`const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -1386,6 +1392,8 @@ for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
 }
 
 (async () => {
+  await assert.rejects(require('node:dns/promises').lookup('registry.npmjs.org'));
+
   const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
   try {
     const page = await browser.contexts()[0].newPage();
@@ -1412,20 +1420,17 @@ for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
 })();
 `, gatewayClusterIP, gatewayClusterIP)
 
-			pngOutput, err := runCLI(ardiaScript, "local", "tool", "ardia")
+			childOut, err := runCLI(ardiaScript, "local", "exec", parent, "--", "sandbox-run", "--detach", "ardia")
+			Expect(err).NotTo(HaveOccurred())
+			childRun := strings.TrimSpace(childOut)
+			deferClaimCleanup(childRun)
+			waitForRun(parent, childRun, "Succeeded")
+			pngOutput, err := runCLI("", "local", "exec", parent, "--", "sandbox-run", "output", childRun)
 			Expect(err).NotTo(HaveOccurred())
 			r, g, b, _ := expectPNG32(pngOutput).At(16, 16).RGBA()
 			Expect(r >> 8).To(BeNumerically("<", 16))
 			Expect(g >> 8).To(BeNumerically(">", 240))
 			Expect(b >> 8).To(BeNumerically("<", 16))
-
-			Eventually(func(g Gomega) {
-				claimsAfter, err := claimNames()
-				g.Expect(err).NotTo(HaveOccurred())
-				for _, name := range claimsAfter {
-					g.Expect(claimsBefore).To(ContainElement(name), "sandbox tool leaked claim %s", name)
-				}
-			}).WithTimeout(30 * time.Second).Should(Succeed())
 		})
 
 		DescribeTable("leaves GPU runs Unschedulable without GPUs and cleans up cleanly", func(tool string, image *string, args string) {

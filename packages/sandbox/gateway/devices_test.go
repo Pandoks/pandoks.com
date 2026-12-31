@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -14,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -330,10 +328,6 @@ func TestDeviceRegistryKeepsStateWhenStorageFails(t *testing.T) {
 	if code, _ := h.deviceReq(t, http.MethodDelete, "/api/devices/"+dev.id, aliceLogin, "", nil); code != http.StatusInternalServerError {
 		t.Fatalf("revoke without storage code=%d want 500", code)
 	}
-	if code := h.rentalPreview(t, http.MethodPut, dev, `{"maxSlots":0,"pricePerHour":100}`); code != http.StatusInternalServerError {
-		t.Fatalf("rental preview without storage code=%d want 500", code)
-	}
-	h.wantPreview(t, dev, "")
 	if _, body := h.deviceReq(t, http.MethodGet, "/api/devices", aliceLogin, "", nil); strings.Contains(body, "laptop") || !strings.Contains(body, dev.id) {
 		t.Fatalf("a failed write changed the registry: %s", body)
 	}
@@ -1238,117 +1232,4 @@ func TestRestartNeverRenewsAClaimedLease(t *testing.T) {
 	}
 	h.wantStatus(t, "ws-a", run, "Failed", "DeviceLost")
 	h.wantNoFiles(t, run)
-}
-
-func (h *runTestHarness) rentalPreview(t *testing.T, method string, dev testDevice, body string) int {
-	t.Helper()
-	code, _ := doReq(t, method, h.deviceSrv.URL+"/api/devices/"+dev.id+"/rental-preview", "", strings.NewReader(body),
-		map[string]string{identityHeader: dev.owner, "Content-Type": "application/json"})
-	return code
-}
-
-func (h *runTestHarness) wantPreview(t *testing.T, dev testDevice, want string) {
-	t.Helper()
-	_, body := h.deviceReq(t, http.MethodGet, "/api/devices", dev.owner, "", nil)
-	var list struct {
-		Devices []map[string]jsontext.Value `json:"devices"`
-	}
-	if err := json.Unmarshal([]byte(body), &list); err != nil {
-		t.Fatal(err)
-	}
-	for _, view := range list.Devices {
-		if string(view["id"]) == strconv.Quote(dev.id) {
-			if got := string(view["rentalPreview"]); got != want {
-				t.Fatalf("rental preview=%s want %s", got, want)
-			}
-			return
-		}
-	}
-	t.Fatalf("devices=%s want %s", body, dev.id)
-}
-
-func TestRentalPreviewIsTheOwnersSeparateChoice(t *testing.T) {
-	h := newRunTestHarness(t)
-	dev := h.pairPooled(t, aliceLogin, "render-box", 7, 3, "video-frame")
-	h.wantPreview(t, dev, "")
-	for name, tc := range map[string]struct {
-		dev  testDevice
-		body string
-		want int
-	}{
-		"no identity":     {testDevice{id: dev.id}, `{"maxSlots":0,"pricePerHour":1}`, 401},
-		"another owner":   {testDevice{id: dev.id, owner: bobLogin}, `{"maxSlots":0,"pricePerHour":1}`, 404},
-		"no limit":        {dev, `{"pricePerHour":1}`, 400},
-		"no price":        {dev, `{"maxSlots":0}`, 400},
-		"negative limit":  {dev, `{"maxSlots":-1,"pricePerHour":1}`, 400},
-		"limit over size": {dev, `{"maxSlots":4,"pricePerHour":1}`, 400},
-		"free":            {dev, `{"maxSlots":0,"pricePerHour":0}`, 400},
-		"excessive price": {dev, `{"maxSlots":0,"pricePerHour":1000001}`, 400},
-		"fraction":        {dev, `{"maxSlots":0.5,"pricePerHour":1}`, 400},
-		"extra field":     {dev, `{"maxSlots":0,"pricePerHour":1,"pooled":true}`, 400},
-	} {
-		if code := h.rentalPreview(t, http.MethodPut, tc.dev, tc.body); code != tc.want {
-			t.Errorf("%s: code=%d want %d", name, code, tc.want)
-		}
-	}
-	h.wantPreview(t, dev, "")
-
-	h.setPool(t, dev, false, 9)
-	if code := h.rentalPreview(t, http.MethodPut, dev, `{"maxSlots":3,"pricePerHour":1000000}`); code != http.StatusNoContent {
-		t.Fatalf("save code=%d want 204", code)
-	}
-	if code := h.rentalPreview(t, http.MethodDelete, testDevice{id: dev.id, owner: bobLogin}, ""); code != http.StatusNotFound {
-		t.Errorf("another owner's delete code=%d want 404", code)
-	}
-	h.start(t)
-	h.wantPreview(t, dev, `{"maxSlots":3,"pricePerHour":1000000,"spareSlots":0}`)
-	h.runnerReq(t, dev, http.MethodPost, "/next", "")
-	h.wantPreview(t, dev, `{"maxSlots":3,"pricePerHour":1000000,"spareSlots":2}`)
-
-	pooled := h.pairPooled(t, aliceLogin, "costlier", 10, 1, "video-frame")
-	h.wantPreview(t, pooled, "")
-	h.addOwnedWorkspace("ws-a", aliceLogin, "video-frame")
-	h.assign("ws-a", "video-frame", poolDevices)
-	h.wantTarget(t, "ws-a", h.mustSubmit(t, "ws-a", "video-frame", "clip"), pooled.id)
-
-	for range 2 {
-		if code := h.rentalPreview(t, http.MethodDelete, dev, ""); code != http.StatusNoContent {
-			t.Fatalf("delete code=%d want 204", code)
-		}
-	}
-	h.wantPreview(t, dev, "")
-	if _, body := h.deviceReq(t, http.MethodGet, "/api/devices", aliceLogin, "", nil); !strings.Contains(body, `"pooled":false,"costPerHour":9,`) {
-		t.Errorf("the preview changed the pool settings: %s", body)
-	}
-}
-
-func TestRentalPreviewLeavesTheOwnerASlot(t *testing.T) {
-	h := newRunTestHarness(t)
-	dev := h.pairPooled(t, aliceLogin, "render-box", 0, 4, "video-frame")
-	want := func(maxSlots, spare int) {
-		t.Helper()
-		if code := h.rentalPreview(t, http.MethodPut, dev, fmt.Sprintf(`{"maxSlots":%d,"pricePerHour":100}`, maxSlots)); code != http.StatusNoContent {
-			t.Fatalf("save code=%d want 204", code)
-		}
-		h.wantPreview(t, dev, fmt.Sprintf(`{"maxSlots":%d,"pricePerHour":100,"spareSlots":%d}`, maxSlots, spare))
-	}
-	want(0, 3)
-	want(1, 1)
-	want(4, 3)
-
-	for i, spare := range []int{2, 1, 0, 0} {
-		workspace := fmt.Sprintf("ws-%d", i)
-		h.addOwnedWorkspace(workspace, aliceLogin, "video-frame")
-		h.assign(workspace, "video-frame", dev.id)
-		run := h.mustSubmit(t, workspace, "video-frame", "clip")
-		want(0, 0)
-		h.mustClaim(t, dev, run, "video-frame")
-		want(0, spare)
-	}
-
-	single := h.pairPooled(t, aliceLogin, "laptop", 0, 1, "video-frame")
-	if code := h.rentalPreview(t, http.MethodPut, single, `{"maxSlots":1,"pricePerHour":100}`); code != http.StatusNoContent {
-		t.Fatalf("save code=%d want 204", code)
-	}
-	h.wantPreview(t, single, `{"maxSlots":1,"pricePerHour":100,"spareSlots":0}`)
 }

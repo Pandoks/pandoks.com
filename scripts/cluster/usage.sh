@@ -28,7 +28,7 @@ usage_k3d() {
 
   printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %bup%b [--skip-ardia]\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Create k3d cluster with 3 servers and 3 agents (agent-2 is the gVisor\n" >&2
+  printf "      Create k3d cluster with 1 server and 5 agents (agent-2 is the gVisor\n" >&2
   printf "      sandbox node; attaches to pandoks-net docker network). Builds Ardia's\n" >&2
   printf "      seccomp profile for agent-2 unless --skip-ardia is set, which leaves\n" >&2
   printf "      web workspaces and the ardia tool Pending.\n\n" >&2
@@ -78,7 +78,7 @@ usage_deploy() {
   printf "Deploy environment overlay to cluster.\n\n" >&2
   printf "This command:\n" >&2
   printf "  1. Runs kustomize build on the specified target\n" >&2
-  printf "  2. Substitutes Pulumi stack outputs and computed variables\n" >&2
+  printf "  2. Substitutes the image variables below\n" >&2
   printf "  3. Applies to the cluster with server-side apply\n" >&2
   printf "  4. Waits for CRDs to be established (bootstrap only)\n\n" >&2
 
@@ -87,20 +87,17 @@ usage_deploy() {
   printf "      Deploy to local k3d cluster with:\n" >&2
   printf "        - ImageRegistry: local-registry:5000\n" >&2
   printf "        - ImageTag: latest\n" >&2
-  printf "        - IsLocal: true\n" >&2
-  printf "        - Pulumi stack: 'dev'\n\n" >&2
+  printf "        - IsLocal: true\n\n" >&2
   printf "  %bdev%b\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Deploy to dev cloud cluster with:\n" >&2
   printf "        - ImageRegistry: ghcr.io/pandoks\n" >&2
   printf "        - ImageTag: sanitized <branch-name> (non-[A-Za-z0-9._-] runs -> '-', or 'latest' on main/master)\n" >&2
-  printf "        - IsLocal: false\n" >&2
-  printf "        - Pulumi stack: 'dev'\n\n" >&2
+  printf "        - IsLocal: false\n\n" >&2
   printf "  %bprod%b\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Deploy to production cloud cluster with:\n" >&2
   printf "        - ImageRegistry: ghcr.io/pandoks\n" >&2
   printf "        - ImageTag: latest\n" >&2
-  printf "        - IsLocal: false\n" >&2
-  printf "        - Pulumi stack: 'production'\n\n" >&2
+  printf "        - IsLocal: false\n\n" >&2
 
   printf "%bOptions:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %b--bootstrap%b\n" "${YELLOW}" "${NORMAL}" >&2
@@ -118,9 +115,7 @@ usage_deploy() {
   printf "%bTemplate Variables:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  \${ImageRegistry}     - Container registry (local or GHCR)\n" >&2
   printf "  \${ImageTag}          - Image tag (latest or sanitized branch name)\n" >&2
-  printf "  \${IsLocal}           - 'true' or 'false' for conditional logic\n" >&2
-  printf "  \${<Output>}          - Any Pulumi stack output by name\n" >&2
-  printf "  \${<Secret> | base64} - Base64 encode a secret value\n\n" >&2
+  printf "  \${IsLocal}           - 'true' or 'false' for conditional logic\n\n" >&2
 
   printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  # First-time cluster setup (bootstrap, then overlay):\n" >&2
@@ -144,14 +139,14 @@ usage_sandbox() {
   printf "  %bdev%b             Dev cluster via Tailscale (context: dev-cluster.tailb2c81d.ts.net)\n\n" "${GREEN}" "${NORMAL}" >&2
 
   printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  %bcreate%b [--ttl <dur>] [--repo <name>]... [--tool <name>]...\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bcreate%b [--ttl <dur>] [--tool <name>]...\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Create a SandboxClaim against the warm pool, wait until Ready,\n" >&2
   printf "      and print its name to stdout.\n\n" >&2
 
   printf "  %bexec%b <name> [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Run a command inside a sandbox and return its exit code.\n\n" >&2
 
-  printf "  %brun%b [--detach] [--ttl <dur>] [--repo <name>]... [--tool <name>]... [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %brun%b [--detach] [--ttl <dur>] [--tool <name>]... [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Create a sandbox, run a command or shell, and delete it on exit.\n" >&2
   printf "      Return the command's exit code, or 1 if cleanup fails after 0.\n" >&2
   printf "      With --detach, submit <command> to sandbox-run and print its name\n" >&2
@@ -187,8 +182,6 @@ usage_sandbox() {
   printf "  %b--ttl%b <dur>\n" "${YELLOW}" "${NORMAL}" >&2
   printf "      Lifetime from claim creation (<N><s|m|h>, default: 1h).\n" >&2
   printf "      Expiry deletes the sandbox.\n\n" >&2
-  printf "  %b--repo%b <name>\n" "${YELLOW}" "${NORMAL}" >&2
-  printf "      Request read-only GitHub access (repeatable, name without owner, dev only)\n\n" >&2
   printf "  %b--tool%b <name>\n" "${YELLOW}" "${NORMAL}" >&2
   printf "      Grant async worker tool access (repeatable, lowercase DNS label,\n" >&2
   printf "      not 'run', sets sandbox.pandoks.com/tools). Enabled tools are\n" >&2

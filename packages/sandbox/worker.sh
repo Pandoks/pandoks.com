@@ -24,15 +24,23 @@ Authorization: Bearer ${gateway_curl_token}
 EOF
 }
 
+work() {
+  gateway_curl -o "${RUN_INPUT}" "${GATEWAY_URL}/input" || {
+    work_status=$?
+    [ "${work_status}" -ne 22 ] || cat "${RUN_INPUT}" >&2
+    exit "${work_status}"
+  }
+  "$@"
+  if [ -L "${RUN_OUTPUT}" ] || [ ! -f "${RUN_OUTPUT}" ]; then
+    die "expected regular file at ${RUN_OUTPUT}"
+  fi
+  gateway_curl -H 'Content-Type: application/octet-stream' -T "${RUN_OUTPUT}" "${GATEWAY_URL}/output"
+}
+
 [ $# -ge 1 ] || die 'missing command' 2
 
-gateway_curl -o "${RUN_INPUT}" "${GATEWAY_URL}/input" || {
-  input_status=$?
-  [ "${input_status}" -ne 22 ] || cat "${RUN_INPUT}" >&2
-  exit "${input_status}"
-}
-"$@"
-if [ -L "${RUN_OUTPUT}" ] || [ ! -f "${RUN_OUTPUT}" ]; then
-  die "expected regular file at ${RUN_OUTPUT}"
-fi
-gateway_curl -H 'Content-Type: application/octet-stream' -T "${RUN_OUTPUT}" "${GATEWAY_URL}/output"
+# NOTE: PID 1 ignores untrapped signals, and its exit ends every other process in the container.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+work "$@" &
+wait "$!"

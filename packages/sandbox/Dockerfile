@@ -35,49 +35,32 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
     esac \
     && claude_base="https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/${CLAUDE_CODE_VERSION}" \
     && claude_sha="$(curl -fsSL "${claude_base}/manifest.json" | jq -er --arg p "${claude_platform}" '.platforms[$p].checksum')" \
-    && curl -fsSL -o /usr/local/lib/claude "${claude_base}/${claude_platform}/claude" \
-    && printf '%s  /usr/local/lib/claude\n' "${claude_sha}" | sha256sum -c - \
-    && chmod 0755 /usr/local/lib/claude \
+    && printf '%s %s\n' "${claude_sha}" "${claude_base}/${claude_platform}/claude" > /usr/local/share/claude-release \
     && ln -s ../lib/claude /usr/local/bin/claude \
     && corepack enable pnpm \
-    && git config --system credential.https://github.com.helper /usr/local/bin/sandbox-github-token \
     && groupmod -n sandbox node \
     && usermod -l sandbox -d /home/sandbox -m node \
     && install -d -o 1000 -g 1000 /workspace
 
-COPY --chmod=755 <<'SCRIPT' /usr/local/bin/sandbox-github-token
+# NOTE: keeps the Claude Code binary out of this public image; the first run downloads the pinned release.
+COPY --chmod=755 <<'SCRIPT' /usr/local/lib/claude
 #!/bin/sh
 set -eu
 
-case "${1:-}" in
-  store | erase) exit 0 ;;
-esac
+read -r checksum url < /usr/local/share/claude-release
+binary="${HOME}/.cache/claude/${checksum}/claude"
 
-# NOTE: persistent workspaces share this image without a gateway token, so let git try its other credentials.
-if [ ! -e /var/run/secrets/sandbox-gateway/token ]; then
-  [ "${1:-}" != get ] || exit 0
-  printf '%s\n' 'sandbox-github-token: only temporary sandboxes have GitHub access' >&2
-  exit 1
+if [ ! -x "${binary}" ]; then
+  mkdir -p "${binary%/*}"
+  download=$(mktemp "${binary}.XXXXXX")
+  trap 'rm -f "${download}"' EXIT
+  curl -fsSL -o "${download}" "${url}"
+  printf '%s  %s\n' "${checksum}" "${download}" | sha256sum -c - > /dev/null
+  chmod 755 "${download}"
+  mv "${download}" "${binary}"
 fi
 
-token=$(
-  curl -sS --noproxy '*' --connect-timeout 5 --max-time 20 --fail-with-body \
-    -X POST -H @- http://10.43.0.50:8080/github/token << EOF
-Authorization: Bearer $(cat /var/run/secrets/sandbox-gateway/token)
-EOF
-) || {
-  status=$?
-  if [ "${status}" -eq 22 ]; then
-    printf '%s\n' "${token}" >&2
-  fi
-  exit "${status}"
-}
-
-if [ "${1:-}" = get ]; then
-  printf 'username=x-access-token\npassword=%s\n' "${token}"
-else
-  printf '%s\n' "${token}"
-fi
+exec "${binary}" "$@"
 SCRIPT
 
 COPY --chmod=755 ./packages/sandbox/sandbox-run.sh /usr/local/bin/sandbox-run
@@ -345,7 +328,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
 
 COPY --from=workspace-coding /etc/codex /etc/codex
-COPY --from=workspace-coding /etc/gitconfig /etc/gitconfig
 COPY --from=workspace-coding /opt/agent-clis /opt/agent-clis
 COPY --from=workspace-coding /opt/t3 /opt/t3
 COPY --from=workspace-coding /usr/local /usr/local

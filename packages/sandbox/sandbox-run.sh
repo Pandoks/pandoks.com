@@ -200,17 +200,17 @@ case "${detach}:$#" in
   *) usage 1 ;;
 esac
 check_name tool "$1"
+input='-'
 if [ $# -ge 2 ]; then
   workspace_path "$2"
   input="${workspace_path_target}"
-  [ -f "${input}" ] || die "expected regular input file: $2"
+  [ -f "${input}" ] && [ -r "${input}" ] || die "expected readable regular input file: $2"
   if [ $# -eq 3 ]; then
     output_path "$3"
   fi
-  exec < "${input}"
 fi
 
-body=$(api POST "/v1/runs/$1" --fail-with-body -T - -H 'Content-Type: application/octet-stream') || {
+body=$(api POST "/v1/runs/$1" --fail-with-body -g -T "${input}" -H 'Content-Type: application/octet-stream') || {
   submit_status=$?
   [ -z "${body}" ] || printf '%s\n' "${body}" >&2 || true
   [ "${submit_status}" -ne 22 ] || exit 22

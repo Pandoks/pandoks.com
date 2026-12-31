@@ -86,14 +86,6 @@ type deviceView struct {
 	CostPerHour int      `json:"costPerHour"`
 	Slots       int      `json:"slots"`
 	Busy        int      `json:"busy"`
-
-	RentalPreview *rentalPreview `json:"rentalPreview"`
-}
-
-type rentalPreview struct {
-	MaxSlots     int `json:"maxSlots"`
-	PricePerHour int `json:"pricePerHour"`
-	SpareSlots   int `json:"spareSlots"`
 }
 
 func runLocal(name string, arguments ...string) (string, error) {
@@ -595,6 +587,16 @@ const { chromium } = require("playwright-core");
 		}
 		Expect(canConnect(sandboxNamespace, unmanaged, aliceIP, 2222)).To(BeFalse())
 		Expect(canConnect(sandboxNamespace, unmanaged, accessIP, 8080)).To(BeFalse())
+
+		// This job adopts the warm pod because the workspaces above fill the quota.
+		jobClaim := uniqueName("e2e-access-job")
+		createClaim(jobClaim, 5*time.Minute)
+		job := waitForClaimReady(jobClaim)
+		Expect(canConnect(sandboxNamespace, job, gatewayClusterIP, 3128)).To(BeTrue())
+		Expect(canConnect(sandboxNamespace, job, gatewayClusterIP, 3129)).To(BeFalse())
+		status, err := sandboxExec(job, "sh", "-c", connectStatus+"api.anthropic.com/ || true")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status).To(Equal("403"))
 	})
 
 	It("grants and revokes tools without disturbing the workspace", func() {
@@ -830,13 +832,6 @@ const { chromium } = require("playwright-core");
 		callAs(bobLogin, "PUT", "/api/devices/"+cheap.id, map[string]any{"pooled": true, "costPerHour": 1}, "404")
 		cheapView := deviceView{ID: cheap.id, Name: cheapName, Tools: tools, Slots: 2}
 		Expect(listDevices(aliceLogin)).To(ContainElement(cheapView))
-
-		previewPath := "/api/devices/" + cheap.id + "/rental-preview"
-		callAs(bobLogin, "PUT", previewPath, map[string]any{"maxSlots": 0, "pricePerHour": 100}, "404")
-		callAs(aliceLogin, "PUT", previewPath, map[string]any{"maxSlots": 0, "pricePerHour": 100}, "204")
-		cheapView.RentalPreview = &rentalPreview{PricePerHour: 100}
-		Expect(listDevices(aliceLogin)).To(ContainElement(cheapView))
-
 		setPool(cheap, true, 10)
 		setPool(costly, true, 20)
 		setPool(bobDevice, true, 0)
@@ -857,18 +852,11 @@ const { chromium } = require("playwright-core");
 		mustCallRunner(cheap, "PUT", runPath(cheap, videoRun)+"/output", "drained output", http.StatusNoContent)
 		Expect(mustSSH(aliceConfig, alice.SSH.Host, fmt.Sprintf(
 			"sandbox-run output %[1]s /workspace/drained.out && cat /workspace/drained.out && sandbox-run delete %[1]s", videoRun))).To(Equal("drained output"))
-		expectIdle(cheap)
-		cheapView.Busy, cheapView.RentalPreview.SpareSlots = 0, 1
-		Expect(listDevices(aliceLogin)).To(ContainElement(cheapView))
 
 		mustCallRunner(costly, "POST", runPath(costly, blenderRun)+"/heartbeat", "", http.StatusNoContent)
-		// The opted-out device still has a rental preview with a spare slot, which must not make it eligible.
 		_, err := submit("video-frame", "/workspace/clip.mkv")
 		Expect(err).To(And(MatchError(ContainSubstring("exit status 22")), Not(MatchError(ContainSubstring("active or retained run")))))
 		Expect(listClusterRuns()).To(BeEmpty())
-		callAs(bobLogin, "DELETE", previewPath, nil, "404")
-		callAs(aliceLogin, "DELETE", previewPath, nil, "204")
-		Expect(listDevices(aliceLogin)).To(ContainElement(And(HaveField("ID", cheap.id), HaveField("RentalPreview", BeNil()))))
 
 		routeVideo("devices-or-cluster")
 		clusterRun, err := submit("video-frame", "/workspace/clip.mkv")
@@ -1072,6 +1060,18 @@ EOF`), "\n")
 		expectViewerOnlyOverSSH(bobConfig, bob)
 	})
 
+	It("runs Claude Code in a project and offers it to T3", func() {
+		mustSSH(aliceConfig, alice.SSH.Host, `set -eu
+git init -q /workspace/claude
+cd /workspace/claude
+claude mcp add --scope project probe -- true
+jq -e .mcpServers.probe .mcp.json
+t3 serve --host 127.0.0.1 --port 3773 "${PWD}" >/tmp/t3.log 2>&1 &
+t3_pid=$!
+timeout 90 sh -c 'until jq -e .installed ~/.t3/caches/claudeAgent.json; do sleep 1; done' >/dev/null 2>&1
+kill "${t3_pid}"`)
+	})
+
 	It("replaces a key in the running pod without changing its host key", func() {
 		podUID, retiredConfig := readPodUID(alice.ID), aliceConfig
 		aliceConfig = writeSSHConfig(alice, aliceRotatedKey)
@@ -1165,11 +1165,12 @@ configMapGenerator:
       - users.txt=%s
 `, relativeOverlay, sandboxSystemNamespace, aliceLogin)), 0o600)).To(Succeed())
 
+		mustSSH(bobConfig, bob.SSH.Host, "true")
+		session := exec.Command("ssh", "-F", bobConfig+".forwarded", bob.SSH.Host, "touch /tmp/session && sleep 600")
+		Expect(session.Start()).To(Succeed())
+		DeferCleanup(func() { _ = session.Process.Kill() })
 		sessionEnded := make(chan error, 1)
-		go func() {
-			_, err := runSSH(bobConfig, bob.SSH.Host, "touch /tmp/session && sleep 600")
-			sessionEnded <- err
-		}()
+		go func() { sessionEnded <- session.Wait() }()
 		Eventually(func() error {
 			_, err := sandboxExec(bob.ID, "test", "-e", "/tmp/session")
 			return err
@@ -1220,5 +1221,16 @@ configMapGenerator:
 		Expect(err).To(MatchError(ContainSubstring("Permission denied (publickey)")))
 		Expect(mustSSH(bobConfig, bob.SSH.Host, "echo reached")).To(Equal("reached"))
 		expectDeleted(bobLogin, bob.ID, "home", "workspace", "ardia-profile")
+	})
+
+	It("runs Claude Code on the Blender image", func() {
+		key := newKey("blender")
+		private = create(aliceLogin, "e2e-blender", "blender", key, nil)
+		private = waitForState(aliceLogin, private.ID, "running")
+		config := writeSSHConfig(private, key)
+		Eventually(func() (string, error) {
+			return runSSH(config, private.SSH.Host, "echo reached")
+		}).Should(Equal("reached\n"))
+		mustSSH(config, private.SSH.Host, "claude --version")
 	})
 })

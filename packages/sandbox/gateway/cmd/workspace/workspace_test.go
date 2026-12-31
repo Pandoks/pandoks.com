@@ -67,7 +67,7 @@ var webTemplateJSON = strings.NewReplacer(
 				}]`,
 ).Replace(templateJSON)
 
-// fakeKube stores what the API writes, applies JSON merge patches, refuses stale ones and pages lists like the Kubernetes API.
+// fakeKube stores what the API writes, applies JSON merge patches, refuses stale ones and filters and pages lists like the Kubernetes API.
 type fakeKube struct {
 	mu          sync.Mutex
 	objects     map[string]map[string]any
@@ -134,9 +134,14 @@ func (fake *fakeKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.MarshalWrite(w, input)
 	case path == sandboxesPath || path == podsPath:
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		label, value, _ := strings.Cut(r.URL.Query().Get("labelSelector"), "=")
 		items, metadata, last := []any{}, map[string]any{}, ""
 		for _, key := range slices.Sorted(maps.Keys(fake.objects)) {
 			if !strings.HasPrefix(key, path+"/") || key <= r.URL.Query().Get("continue") {
+				continue
+			}
+			labels, _ := fake.objects[key]["metadata"].(map[string]any)["labels"].(map[string]any)
+			if label != "" && labels[label] != value {
 				continue
 			}
 			if limit > 0 && len(items) == limit {
@@ -275,6 +280,8 @@ func TestOwnersCannotTouchEachOther(t *testing.T) {
 	second := mustCreate(t, handler, alice, "video", aliceKey.public)
 	bobID := mustCreate(t, handler, bob, "app", bobKey.public)["id"].(string)
 
+	fake.objects[sandboxesPath+"/offline"] = map[string]any{"metadata": map[string]any{"name": "offline", "annotations": map[string]any{annotationOwner: bob}}}
+
 	path := "/api/workspaces/" + first["id"].(string)
 	before := fmt.Sprint(fake.objects)
 	for _, tc := range []struct {
@@ -287,6 +294,7 @@ func TestOwnersCannotTouchEachOther(t *testing.T) {
 		{"PUT", path + "/keys", map[string]any{"publicKeys": []string{spareKey.public}}},
 		{"PUT", path + "/tools", map[string]any{"tools": []string{"blender"}}},
 		{"DELETE", path, nil},
+		{"DELETE", "/api/workspaces/offline", nil},
 	} {
 		if status, body := call(t, handler, bob, tc.method, tc.path, tc.body); status != http.StatusNotFound {
 			t.Errorf("bob %s %s = %d %v, want 404", tc.method, tc.path, status, body)
@@ -299,9 +307,17 @@ func TestOwnersCannotTouchEachOther(t *testing.T) {
 		t.Fatalf("bob lists %v", list)
 	}
 
+	duplicate := map[string]any{"name": "app", "profile": "coding", "publicKeys": []string{aliceKey.public}}
+	if status, body := call(t, handler, alice, "POST", "/api/workspaces", duplicate); status != http.StatusConflict || body["error"] != `you already have a workspace named "app"` {
+		t.Fatalf("alice reusing a name = %d %v, want 409", status, body)
+	}
 	stolen := map[string]any{"name": "steal", "profile": "coding", "publicKeys": []string{aliceKey.normalized + " renamed"}}
 	if status, _ := call(t, handler, bob, "POST", "/api/workspaces", stolen); status != http.StatusConflict {
 		t.Fatalf("bob registering alice's key = %d, want 409", status)
+	}
+	taken := map[string]any{"publicKeys": []string{bobKey.public, aliceKey.normalized + " renamed"}}
+	if status, _ := call(t, handler, bob, "PUT", "/api/workspaces/"+bobID+"/keys", taken); status != http.StatusConflict {
+		t.Fatalf("bob adding alice's key to his own workspace = %d, want 409", status)
 	}
 
 	status, line := lookupKey(srv, aliceKey.fingerprint)
@@ -353,7 +369,10 @@ func TestManyWorkspacesDoNotLockOwnersOut(t *testing.T) {
 	padding := strings.Repeat("x", 64<<10)
 	for i := range maxAPIResponseBytes/len(padding) + 1 {
 		name := fmt.Sprintf("other-%04d", i)
-		metadata := map[string]any{"name": name, "annotations": map[string]any{annotationOwner: bob, "padding": padding}}
+		metadata := map[string]any{
+			"name": name, "labels": map[string]any{labelManagedBy: managerName},
+			"annotations": map[string]any{annotationOwner: bob, "padding": padding},
+		}
 		fake.objects[sandboxesPath+"/"+name] = map[string]any{"metadata": metadata}
 		fake.objects[podsPath+"/"+name] = map[string]any{"metadata": metadata}
 	}
@@ -446,6 +465,9 @@ func TestToolGrantsChangeWithoutTouchingThePod(t *testing.T) {
 	handler := srv.publicHandler()
 	id := mustCreate(t, handler, alice, "app", newUserKey(t).public)["id"].(string)
 	other := mustCreate(t, handler, alice, "other", newUserKey(t).public)["id"].(string)
+	if status, body := call(t, handler, alice, "POST", "/api/workspaces/"+other+"/suspend", nil); status != http.StatusOK {
+		t.Fatalf("suspend = %d %v", status, body)
+	}
 	object, path := fake.objects[sandboxesPath+"/"+id], "/api/workspaces/"+id
 	spec := fmt.Sprint(object["spec"])
 	expect := func(annotation string, tools ...any) {
@@ -513,7 +535,7 @@ func TestToolGrantsChangeWithoutTouchingThePod(t *testing.T) {
 }
 
 func TestCreateGrantsClusterToolsUnlessToldOtherwise(t *testing.T) {
-	srv, _ := newTestServer(t)
+	srv, fake := newTestServer(t)
 	handler := srv.publicHandler()
 	key := newUserKey(t).public
 	image := "ghcr.io/owner/tools@sha256:" + strings.Repeat("a", 64)
@@ -536,6 +558,7 @@ func TestCreateGrantsClusterToolsUnlessToldOtherwise(t *testing.T) {
 		if status != http.StatusCreated || !reflect.DeepEqual(view["tools"], tc.want) || !reflect.DeepEqual(view["deviceByTool"], map[string]any{}) {
 			t.Errorf("%s = %d %v, want tools %v on the cluster", name, status, view, tc.want)
 		}
+		clear(fake.objects)
 	}
 
 	optIn := map[string]any{"name": "opt-in", "profile": "coding", "publicKeys": []string{key}, "image": image, "deviceByTool": map[string]string{"blender": "devices"}}
@@ -554,28 +577,36 @@ func TestCreateRejections(t *testing.T) {
 	handler := srv.publicHandler()
 	digest := "@sha256:" + strings.Repeat("a", 64)
 	key := newUserKey(t)
+	const wrongBody = "must be a JSON object with only the documented fields and types"
 
-	for field, tc := range map[string]struct {
+	for _, tc := range []struct {
+		field string
 		value any
 		want  string
 	}{
-		"name":        {"App", "name must be"},
-		"profile":     {"../sandbox", "profile must be one of"},
-		"cpu":         {"3", "cpu must be between 500m and 2"},
-		"memory":      {"4Gi", "memory must be between 512Mi and 2Gi"},
-		"storage":     {"1Ti", "storage must be between 1Gi and 100Gi"},
-		"hardware":    {"gpu", `hardware "gpu" is not available; use standard`},
-		"image":       {"ghcr.io/owner/tools:latest", "pinned by digest"},
-		"tools":       {[]string{"blender", "blender-gpu"}, `tool "blender-gpu" is not available`},
-		"publicKeys":  {[]string{key.public, "ssh-ed25519 AAAA"}, "publicKeys[1]"},
-		"nodeName":    {"node-1", "nodeName"},
-		"saveBrowser": {true, `saveBrowser needs profile "web" without a custom image`},
+		{"name", "App", "name must be"},
+		{"name", 1, wrongBody},
+		{"profile", "../sandbox", "profile must be one of"},
+		{"cpu", "3", "cpu must be between 500m and 2"},
+		{"cpu", "100m", "cpu must be between 500m and 2"},
+		{"memory", "4Gi", "memory must be between 512Mi and 2Gi"},
+		{"memory", "256Mi", "memory must be between 512Mi and 2Gi"},
+		{"storage", "1Ti", "storage must be between 1Gi and 100Gi"},
+		{"storage", "101Gi", "storage must be between 1Gi and 100Gi"},
+		{"hardware", "gpu", `hardware "gpu" is not available; use standard`},
+		{"image", "ghcr.io/owner/tools:latest", "pinned by digest"},
+		{"tools", []string{"blender", "blender-gpu"}, `tool "blender-gpu" is not available`},
+		{"publicKeys", []string{key.public, "ssh-ed25519 AAAA"}, "publicKeys[1]"},
+		{"publicKeys", []string{}, "publicKeys needs 1 to 10 keys"},
+		{"publicKeys", slices.Repeat([]string{key.public}, 11), "publicKeys needs 1 to 10 keys"},
+		{"nodeName", "node-1", wrongBody},
+		{"saveBrowser", true, `saveBrowser needs profile "web" without a custom image`},
 	} {
 		request := map[string]any{"name": "app", "profile": "coding", "publicKeys": []string{key.public}}
-		request[field] = tc.value
+		request[tc.field] = tc.value
 		status, body := call(t, handler, alice, "POST", "/api/workspaces", request)
 		if status != http.StatusBadRequest || !strings.Contains(body["error"].(string), tc.want) {
-			t.Errorf("%s=%v = %d %v, want 400 with %q", field, tc.value, status, body, tc.want)
+			t.Errorf("%s=%v = %d %v, want 400 with %q", tc.field, tc.value, status, body, tc.want)
 		}
 	}
 	for _, image := range []string{"docker.io/library/debian" + digest, "ghcr.io.evil.example/owner/tools" + digest} {
@@ -592,6 +623,8 @@ func TestCreateRejections(t *testing.T) {
 		{`"emptyDir":{}`, `"secret":{"secretName":"shared"}`},
 		{`"emptyDir":{}`, `"projected":{"sources":[{"secret":{"name":"shared"}}]}`},
 		{`"runtimeClassName":"gvisor"`, `"runtimeClassName":"runc"`},
+		{`"automountServiceAccountToken":false`, `"automountServiceAccountToken":true`},
+		{`"automountServiceAccountToken":false,`, ``},
 	} {
 		fake.template = strings.Replace(templateJSON, change[0], change[1], 1)
 		if status, body := call(t, handler, alice, "POST", "/api/workspaces", request); status != http.StatusBadGateway {
@@ -609,6 +642,86 @@ func TestCreateRejections(t *testing.T) {
 	}
 	if len(fake.objects) != 0 {
 		t.Fatalf("rejected creates left %v", slices.Collect(maps.Keys(fake.objects)))
+	}
+}
+
+func TestOversizedBodiesAreRefused(t *testing.T) {
+	srv, fake := newTestServer(t)
+	handler := srv.publicHandler()
+	id := mustCreate(t, handler, alice, "app", newUserKey(t).public)["id"].(string)
+	before := fmt.Sprint(fake.objects)
+
+	path, name := "/api/workspaces/"+id, strings.Repeat("x", maxRequestBytes)
+	for _, tc := range []struct {
+		method, path string
+		body         map[string]any
+	}{
+		{"POST", "/api/workspaces", map[string]any{"name": name}},
+		{"POST", path + "/suspend", map[string]any{"resourceVersion": name}},
+		{"PUT", path + "/keys", map[string]any{"publicKeys": []string{name}}},
+		{"PUT", path + "/tools", map[string]any{"tools": []string{name}}},
+	} {
+		if status, body := call(t, handler, alice, tc.method, tc.path, tc.body); status != http.StatusRequestEntityTooLarge || body["error"] != "payload exceeds maximum size" {
+			t.Errorf("%s %s = %d %v, want 413", tc.method, tc.path, status, body)
+		}
+	}
+	if fmt.Sprint(fake.objects) != before {
+		t.Error("an oversized request changed stored objects")
+	}
+}
+
+func TestOwnersRunTwoWorkspacesAtOnce(t *testing.T) {
+	srv, _ := newTestServer(t)
+	handler, key := srv.publicHandler(), newUserKey(t).public
+	expect := func(user, method, path string, body any, want int) map[string]any {
+		t.Helper()
+		status, view := call(t, handler, user, method, "/api/workspaces"+path, body)
+		if status != want {
+			t.Fatalf("%s %s for %s = %d %v, want %d", method, path, user, status, view, want)
+		}
+		if message, _ := view["error"].(string); want == http.StatusConflict && !strings.Contains(message, "suspend or delete one first") {
+			t.Fatalf("%s %s error = %q", method, path, message)
+		}
+		return view
+	}
+	request := func(name string) map[string]any {
+		return map[string]any{"name": name, "profile": "coding", "publicKeys": []string{key}, "tools": []string{}}
+	}
+
+	const attempts = 5
+	statuses := make(chan int, attempts)
+	for i := range attempts {
+		go func() {
+			status, _ := call(t, handler, alice, "POST", "/api/workspaces", request(fmt.Sprintf("app-%d", i)))
+			statuses <- status
+		}()
+	}
+	counts := map[int]int{}
+	for range attempts {
+		counts[<-statuses]++
+	}
+	if want := map[int]int{http.StatusCreated: 2, http.StatusConflict: 3}; !maps.Equal(counts, want) {
+		t.Fatalf("concurrent creates = %v, want %v", counts, want)
+	}
+	mustCreate(t, handler, bob, "app", newUserKey(t).public)
+
+	workspaces := expect(alice, "GET", "", nil, http.StatusOK)["workspaces"].([]any)
+	first, second := "/"+workspaces[0].(map[string]any)["id"].(string), "/"+workspaces[1].(map[string]any)["id"].(string)
+	expect(alice, "POST", first+"/resume", nil, http.StatusOK)
+	expect(alice, "POST", first+"/suspend", nil, http.StatusOK)
+	third := "/" + expect(alice, "POST", "", request("third"), http.StatusCreated)["id"].(string)
+	expect(alice, "POST", first+"/resume", nil, http.StatusConflict)
+
+	expect(alice, "DELETE", third, nil, http.StatusNoContent)
+	expect(alice, "POST", second+"/suspend", nil, http.StatusOK)
+	mustCreate(t, handler, alice, "fourth", key)
+	go func() {
+		status, _ := call(t, handler, alice, "POST", "/api/workspaces"+second+"/resume", nil)
+		statuses <- status
+	}()
+	status, body := call(t, handler, alice, "POST", "/api/workspaces"+first+"/resume", nil)
+	if got := []int{status, <-statuses}; !slices.Contains(got, http.StatusOK) || !slices.Contains(got, http.StatusConflict) {
+		t.Fatalf("concurrent resumes = %v %v, want one 200 and one 409", got, body)
 	}
 }
 
@@ -829,7 +942,7 @@ func TestStateAndMessage(t *testing.T) {
 		map[string]any{"type": "Ready", "status": "False", "message": "Pod exists with phase: Pending", "observedGeneration": 3})
 	expect("GET", "", "starting", "0/1 nodes are available: 1 Insufficient cpu.")
 	fake.objects[podsPath+"/"+id] = map[string]any{
-		"metadata": map[string]any{"name": id},
+		"metadata": map[string]any{"name": id, "labels": map[string]any{labelManagedBy: managerName}},
 		"status": map[string]any{"containerStatuses": []any{map[string]any{
 			"state":     map[string]any{"waiting": map[string]any{"message": "back-off restarting"}},
 			"lastState": map[string]any{"terminated": map[string]any{"message": "incompatible workspace image: /usr/sbin/sshd is missing\n"}},

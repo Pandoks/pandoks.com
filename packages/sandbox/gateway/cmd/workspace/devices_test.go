@@ -83,8 +83,6 @@ func TestDeviceProxyForwardsOnlyIdentityAndCredential(t *testing.T) {
 		{"GET", "/api/devices", ""},
 		{"PUT", "/api/devices/" + aliceCPU, `{"pooled":true,"costPerHour":0}`},
 		{"DELETE", "/api/devices/" + aliceCPU, ""},
-		{"PUT", "/api/devices/" + aliceCPU + "/rental-preview", `{"maxSlots":0,"pricePerHour":100}`},
-		{"DELETE", "/api/devices/" + aliceCPU + "/rental-preview", ""},
 		{"POST", "/api/runner/register", `{"name":"render-box"}`},
 		{"POST", runner + "/next", ""},
 		{"POST", runner + "/drain", ""},
@@ -155,7 +153,6 @@ func TestDeviceProxyRefusesEverythingElse(t *testing.T) {
 	next := "/api/runner/" + aliceCPU + "/next"
 	run := "/api/runner/" + aliceCPU + "/runs/run-abc"
 	settings, jsonType := "/api/devices/"+aliceCPU, map[string]string{"Content-Type": "application/json"}
-	preview := settings + "/rental-preview"
 	submit := func(name, value string) map[string]string {
 		headers := map[string]string{"Content-Type": "application/octet-stream", "Idempotency-Key": testJobKey}
 		headers[name] = value
@@ -180,8 +177,6 @@ func TestDeviceProxyRefusesEverythingElse(t *testing.T) {
 		{"settings that are not JSON", "PUT", settings, map[string]string{"Content-Type": "text/plain"}, strings.NewReader("{}"), 415},
 		{"oversized settings", "PUT", settings, jsonType, strings.NewReader(strings.Repeat("x", maxRequestBytes+1)), 413},
 		{"settings of a malformed device", "PUT", "/api/devices/devices", jsonType, strings.NewReader("{}"), 404},
-		{"preview of a malformed device", "DELETE", "/api/devices/dev-1/rental-preview", nil, nil, 404},
-		{"reading a preview", "GET", preview, nil, nil, 405},
 		{"no credential", "POST", next, nil, nil, 401},
 		{"short credential", "POST", next, map[string]string{"Authorization": "Bearer abc"}, nil, 401},
 		{"malformed run", "GET", "/api/runner/" + aliceCPU + "/runs/devices.json/input", map[string]string{"Authorization": testBearer}, nil, 404},
