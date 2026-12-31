@@ -405,6 +405,50 @@ func TestRepeatedKeyNeverStartsAnotherJob(t *testing.T) {
 	}
 }
 
+func TestSlowRepeatNeverConfirmsADeletedJob(t *testing.T) {
+	for name, reused := range map[string]bool{"key unused": false, "key reused": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newRunTestHarness(t, "blender")
+			deleted := h.mustSubmitJob(t, aliceLogin, "blender", "same", "")
+			h.wantJobCode(t, http.StatusOK, aliceLogin, http.MethodPost, "/"+deleted+"/cancel")
+
+			reader, writer := io.Pipe()
+			defer func() { _ = writer.Close() }()
+			type response struct {
+				code int
+				body string
+			}
+			repeated := make(chan response, 1)
+			go func() {
+				code, body := h.jobReq(t, aliceLogin, http.MethodPost, "/blender", reader, map[string]string{"Idempotency-Key": jobKey("same")})
+				repeated <- response{code, body}
+			}()
+			_, _ = io.WriteString(writer, "input of ")
+			h.waitTransfers(t, 1)
+			h.wantJobCode(t, http.StatusNoContent, aliceLogin, http.MethodDelete, "/"+deleted)
+			var current string
+			if reused {
+				current = h.mustSubmitJob(t, aliceLogin, "blender", "same", "")
+			}
+
+			_, _ = io.WriteString(writer, "same")
+			_ = writer.Close()
+			if got := <-repeated; got.code != http.StatusNotFound || !strings.Contains(got.body, errJobNotFound.msg) {
+				t.Errorf("repeat of deleted %s code=%d body=%s want 404", deleted, got.code, got.body)
+			}
+			if !reused {
+				current = h.mustSubmitJob(t, aliceLogin, "blender", "same", "")
+			}
+			if code, view := h.submitJob(t, aliceLogin, "blender", "same", "", "input of same"); code != http.StatusOK || view.Name != current || current == deleted {
+				t.Errorf("repeat after reuse code=%d job=%+v want 200 and %s", code, view, current)
+			}
+			if created := h.countCreated(); created != 2 {
+				t.Errorf("two submissions created %d workers", created)
+			}
+		})
+	}
+}
+
 func TestSubmissionIsHiddenUntilKubernetesAnswers(t *testing.T) {
 	for fault, want := range map[string]int{"rejected": http.StatusBadGateway, "reply lost": http.StatusAccepted} {
 		t.Run(fault, func(t *testing.T) {

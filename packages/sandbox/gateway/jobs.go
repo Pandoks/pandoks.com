@@ -282,6 +282,9 @@ func (gw *runGateway) confirmJob(w http.ResponseWriter, r *http.Request, job *jo
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
 	gw.expireJobs()
+	if gw.jobs[job.name] != job {
+		return errJobNotFound
+	}
 	if job.Job.InputSHA256 != hex.EncodeToString(digest.Sum(nil)) {
 		return errKeyReused
 	}
