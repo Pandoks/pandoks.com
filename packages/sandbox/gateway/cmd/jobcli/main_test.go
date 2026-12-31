@@ -1,0 +1,468 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+const (
+	testRun   = "run-abc123"
+	testLogin = "alice@example.com"
+	testKey   = "0123456789abcdef0123456789abcdef"
+)
+
+// TestMain lets the test binary stand in for compute, so tests see its real exit codes and directory.
+func TestMain(m *testing.M) {
+	if os.Getenv("RUN_COMPUTE") != "" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+type result struct {
+	status         int
+	stdout, stderr string
+}
+
+func computeCommand(dir string, args ...string) *exec.Cmd {
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "RUN_COMPUTE=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	return cmd
+}
+
+func compute(t *testing.T, dir string, args ...string) result {
+	t.Helper()
+	cmd := computeCommand(dir, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	if _, exited := errors.AsType[*exec.ExitError](err); err != nil && !exited {
+		t.Fatal(err)
+	}
+	return result{cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()}
+}
+
+type request struct {
+	path   string
+	header http.Header
+	body   []byte
+}
+
+func serve(t *testing.T, handler http.HandlerFunc) (global []string, requests func() []request) {
+	t.Helper()
+	var mu sync.Mutex
+	var received []request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		received = append(received, request{r.Method + " " + r.URL.Path, r.Header, body})
+		handler(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return []string{"--server", srv.URL, "--local-login", testLogin}, func() []request {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(received)
+	}
+}
+
+func accept(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusAccepted)
+	_, _ = fmt.Fprintf(w, `{"name":%q,"phase":"Pending"}`, testRun)
+}
+
+func write(t *testing.T, dir, name, content string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %q: %v\n%s", args, err, output)
+	}
+}
+
+func untar(t *testing.T, data []byte) (names []string, contents map[string]string) {
+	t.Helper()
+	contents = map[string]string{}
+	reader := tar.NewReader(bytes.NewReader(data))
+	for {
+		header, err := reader.Next()
+		if err == io.EOF {
+			return names, contents
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Typeflag != tar.TypeReg {
+			t.Errorf("%s has type %q, want a regular file", header.Name, header.Typeflag)
+		}
+		content, err := io.ReadAll(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, header.Name)
+		contents[header.Name] = fmt.Sprintf("%o %s", header.Mode, content)
+	}
+}
+
+func TestRunSendsOnlyCommittedAndNamedFiles(t *testing.T) {
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	longName := strings.Repeat("deep/", 40) + "file.txt"
+	write(t, repo, "tool.sh", "committed")
+	write(t, repo, longName, "long")
+	write(t, repo, ".gitattributes", "*.sh filter=evil export-ignore\n")
+	git(t, repo, "add", ".")
+	git(t, repo, "update-index", "--chmod=+x", "tool.sh")
+	git(t, repo, "commit", "-qm", "first")
+	git(t, repo, "config", "filter.evil.smudge", "touch filter-ran")
+	write(t, repo, "tool.sh", "uncommitted")
+	write(t, repo, "secret.env", "untracked")
+	write(t, repo, "data/input.txt", "named")
+
+	global, requests := serve(t, accept)
+	args := append(global, "run", "--git", "HEAD", "--file", "./data/input.txt", "--timeout", "10m", "--key", testKey, "--", "node", "--test", "a b")
+	for range 2 {
+		if got := compute(t, repo, args...); got != (result{0, testRun + "\n", ""}) {
+			t.Fatalf("run = %+v, want only the job name", got)
+		}
+	}
+
+	first, second := requests()[0], requests()[1]
+	if !bytes.Equal(first.body, second.body) {
+		t.Error("repeating a key sent different bytes, which the server refuses")
+	}
+	names, contents := untar(t, first.body)
+	if names[0] != "job.json" {
+		t.Errorf("first entry = %q, want job.json", names[0])
+	}
+	want := map[string]string{
+		"job.json":             `644 {"argv":["node","--test","a b"]}`,
+		"files/tool.sh":        "755 committed",
+		"files/" + longName:    "644 long",
+		"files/.gitattributes": "644 *.sh filter=evil export-ignore\n",
+		"files/data/input.txt": "644 named",
+	}
+	if !maps.Equal(contents, want) {
+		t.Errorf("archive = %q, want %q", contents, want)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "filter-ran")); err == nil {
+		t.Error("the repository's filter command ran")
+	}
+
+	if first.path != "POST /api/jobs/command" {
+		t.Errorf("request = %q", first.path)
+	}
+	for name, value := range map[string]string{
+		"Idempotency-Key": testKey, "X-Compute-Timeout-Seconds": "600", "Content-Type": "application/octet-stream", "Tailscale-User-Login": testLogin,
+	} {
+		if got := first.header.Get(name); got != value {
+			t.Errorf("%s = %q, want %q", name, got, value)
+		}
+	}
+}
+
+func TestToolSendsFileToTarget(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "scene.blend", "scene")
+	global, requests := serve(t, accept)
+	for range 2 {
+		if got := compute(t, dir, append(global, "tool", "--target", "devices", "blender", "scene.blend")...); got != (result{0, testRun + "\n", ""}) {
+			t.Fatalf("tool = %+v", got)
+		}
+	}
+
+	first, second := requests()[0], requests()[1]
+	if first.path != "POST /api/jobs/blender" || string(first.body) != "scene" || first.header.Get("X-Compute-Target") != "devices" || first.header.Get("X-Compute-Timeout-Seconds") != "2700" {
+		t.Errorf("request = %+v", first)
+	}
+	firstKey, secondKey := first.header.Get("Idempotency-Key"), second.header.Get("Idempotency-Key")
+	if !keyRe.MatchString(firstKey) || firstKey == secondKey {
+		t.Errorf("keys = %q and %q, want a new valid key for each job", firstKey, secondKey)
+	}
+}
+
+func TestRefusedBeforeSending(t *testing.T) {
+	parent := t.TempDir()
+	repo := filepath.Join(parent, "repo")
+	write(t, repo, "real/file.txt", "content")
+	write(t, parent, "outside.txt", "outside")
+	git(t, repo, "init", "-q")
+	for link, target := range map[string]string{"link.txt": "real/file.txt", "linked": "real", "escape": ".."} {
+		if err := os.Symlink(target, filepath.Join(repo, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(t, repo, "add", "real")
+	git(t, repo, "commit", "-qm", "files")
+	git(t, repo, "tag", "files")
+	git(t, repo, "add", "link.txt")
+	git(t, repo, "commit", "-qm", "link")
+	sparse, err := os.Create(filepath.Join(repo, "large"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(sparse.Truncate(maxInputBytes+1), sparse.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	global, requests := serve(t, accept)
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"parent path", []string{"run", "--file", "../outside.txt", "--", "true"}, "inside the current directory"},
+		{"absolute path", []string{"run", "--file", filepath.Join(repo, "real/file.txt"), "--", "true"}, "inside the current directory"},
+		{"symbolic link", []string{"run", "--file", "link.txt", "--", "true"}, "not a regular file"},
+		{"linked directory", []string{"run", "--file", "linked/file.txt", "--", "true"}, "symbolic link"},
+		{"link out of the directory", []string{"run", "--file", "escape/outside.txt", "--", "true"}, "symbolic link"},
+		{"directory", []string{"run", "--file", "real", "--", "true"}, "not a regular file"},
+		{"git metadata", []string{"run", "--file", ".git/config", "--", "true"}, "not be in .git"},
+		{"file already committed", []string{"run", "--git", "files", "--file", "real/file.txt", "--", "true"}, "already included"},
+		{"committed link", []string{"run", "--git", "HEAD", "--", "true"}, "symbolic link or submodule"},
+		{"unknown commit", []string{"run", "--git", "missing", "--", "true"}, "missing"},
+		{"git option", []string{"run", "--git", "--output=x", "--", "true"}, "must be a commit"},
+		{"empty commit", []string{"run", "--git", "", "--", "true"}, "must be a commit"},
+		{"empty key", []string{"run", "--key", "", "--", "true"}, "32 lowercase hex digits"},
+		{"long timeout", []string{"run", "--timeout", "46m", "--", "true"}, "1s to 45m"},
+		{"no program", []string{"run", "--git", "files"}, "needs a program"},
+		{"large file", []string{"run", "--file", "large", "--", "true"}, "larger than 256 MiB"},
+		{"large input", []string{"tool", "blender", "large"}, "larger than 256 MiB"},
+		{"late option", []string{"tool", "blender", "real/file.txt", "--timeout", "10m"}, "options first"},
+		{"several names", []string{"delete", testRun, "run-def456"}, "exactly one job name"},
+		{"path as name", []string{"delete", "../workspaces/x"}, "not a job name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := compute(t, repo, append(slices.Clone(global), tc.args...)...)
+			if got.status != exitUnavailable || got.stdout != "" || !strings.Contains(got.stderr, tc.want) {
+				t.Errorf("compute %q = %+v, want an error with %q", tc.args, got, tc.want)
+			}
+		})
+	}
+	if len(requests()) > 0 {
+		t.Errorf("sent %d requests, want none", len(requests()))
+	}
+}
+
+func TestServerMustProtectIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--server", "http://compute.example.com"}, "must use https"},
+		{[]string{"--server", "http://localhost.example.com", "--local-login", testLogin}, "must use https"},
+		{[]string{"--server", "https://compute.example.com", "--local-login", testLogin}, "only works with http://localhost"},
+		{[]string{"--server", "https://user:password@compute.example.com"}, "without a path, query or credentials"},
+		{[]string{"--server", "http://localhost:18080"}, "needs --local-login"},
+	} {
+		if got := compute(t, t.TempDir(), append(tc.args, "list")...); got.status != exitUnavailable || !strings.Contains(got.stderr, tc.want) {
+			t.Errorf("compute %q = %+v, want an error with %q", tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestSubmitFailure(t *testing.T) {
+	keyHint := regexp.MustCompile(`--key ([0-9a-f]{32})\n$`)
+	for _, tc := range []struct {
+		name        string
+		respond     http.HandlerFunc
+		mayHaveSent bool
+	}{
+		{"no response", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
+		{"gateway error", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }, true},
+		{"cut response", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"name":"run-`) }, true},
+		{"refusal", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":"4 jobs are active"}`)
+		}, false},
+		{"redirect", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/elsewhere" {
+				accept(w, r)
+				return
+			}
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			global, requests := serve(t, tc.respond)
+			got := compute(t, t.TempDir(), append(global, "run", "--", "true")...)
+			if got.status != exitUnavailable || got.stdout != "" {
+				t.Errorf("run = %+v, want a failure without a job name", got)
+			}
+			if len(requests()) != 1 {
+				t.Fatalf("sent %d requests, want 1", len(requests()))
+			}
+			hint := keyHint.FindStringSubmatch(got.stderr)
+			if tc.mayHaveSent && (hint == nil || hint[1] != requests()[0].header.Get("Idempotency-Key")) {
+				t.Errorf("stderr = %q, want the key that was sent", got.stderr)
+			}
+			if !tc.mayHaveSent && hint != nil {
+				t.Errorf("stderr = %q, want no advice to repeat a refused job", got.stderr)
+			}
+		})
+	}
+}
+
+func TestWaitExitsWithJobStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, job string
+		status    int
+		logs      bool
+	}{
+		{"succeeded program", `{"phase":"Succeeded","exitCode":0}`, 0, true},
+		{"failed program", `{"phase":"Failed","exitCode":3}`, 3, true},
+		{"program without its result", `{"phase":"Failed","exitCode":0,"reason":"no output"}`, exitUnavailable, true},
+		{"succeeded tool", `{"phase":"Succeeded","exitCode":null}`, 0, false},
+		{"lost worker", `{"phase":"Failed","reason":"worker lost"}`, exitUnavailable, false},
+		{"canceled", `{"phase":"Canceled"}`, exitUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			global, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/logs") {
+					_, _ = io.WriteString(w, "program logs\n")
+					return
+				}
+				_, _ = io.WriteString(w, tc.job)
+			})
+			wantLogs := ""
+			if tc.logs {
+				wantLogs = "program logs\n"
+			}
+			if got := compute(t, t.TempDir(), append(global, "wait", testRun)...); got.status != tc.status || got.stdout != wantLogs {
+				t.Errorf("wait = %+v, want status %d and logs %q", got, tc.status, wantLogs)
+			}
+		})
+	}
+}
+
+func TestWaitSurvivesGatewayRestart(t *testing.T) {
+	answers := []string{"", `{"phase":"Running"}`, "", `{"phase":"Succeeded"}`}
+	global, requests := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		answer := answers[0]
+		answers = answers[1:]
+		if answer == "" {
+			w.WriteHeader(http.StatusBadGateway)
+		}
+		_, _ = io.WriteString(w, answer)
+	})
+	if got := compute(t, t.TempDir(), append(global, "wait", testRun)...); got.status != 0 || len(requests()) != 4 {
+		t.Errorf("wait = %+v after %d requests, want success after 4", got, len(requests()))
+	}
+}
+
+func TestWaitStopsWhenRefused(t *testing.T) {
+	global, requests := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"job not found"}`)
+	})
+	got := compute(t, t.TempDir(), append(global, "wait", testRun)...)
+	if got.status != exitUnavailable || !strings.Contains(got.stderr, "job not found") || len(requests()) != 1 {
+		t.Errorf("wait = %+v after %d requests, want the refusal after 1", got, len(requests()))
+	}
+}
+
+func TestWaitCanBeInterruptedDuringOutage(t *testing.T) {
+	asked := make(chan struct{}, 2)
+	global, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		asked <- struct{}{}
+	})
+	cmd := computeCommand(t.TempDir(), append(global, "wait", testRun)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+
+	for range 2 {
+		select {
+		case <-asked:
+		case err := <-exited:
+			t.Fatalf("wait gave up: %v\n%s", err, stderr.String())
+		}
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	err := <-exited
+	if status := cmd.ProcessState.ExitCode(); status != exitUnavailable || !strings.Contains(stderr.String(), "was not canceled") {
+		t.Errorf("wait = %v and %q, want exit status %d and that the job continues", err, stderr.String(), exitUnavailable)
+	}
+}
+
+func TestLogsCannotControlTerminal(t *testing.T) {
+	global, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "\x1b[31mred\x1b[0m\tcafé\r\nreal\rfake\n\x1b]0;title\x07\u009b2J\u202e\xff\n")
+	})
+	want := "red\tcafé\nreal\nfake\n\ufffd]0;title\ufffd\ufffd2J\ufffd\ufffd\n"
+	if got := compute(t, t.TempDir(), append(global, "logs", testRun)...); got != (result{0, want, ""}) {
+		t.Errorf("logs = %+v, want %q", got, want)
+	}
+}
+
+func TestOutputSavesOnlyVerifiedNewFile(t *testing.T) {
+	digest := sha256.Sum256([]byte("result"))
+	recorded := hex.EncodeToString(digest[:])
+	for _, tc := range []struct {
+		name, phase, sent, existing, want string
+	}{
+		{"verified", "Succeeded", "result", "", "result"},
+		{"corrupted", "Succeeded", "resulT", "", ""},
+		{"existing file", "Succeeded", "result", "mine", "mine"},
+		{"failed job", "Failed", "result", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.existing != "" {
+				write(t, dir, "result.bin", tc.existing)
+			}
+			global, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/output") {
+					_, _ = io.WriteString(w, tc.sent)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"phase":%q,"outputSHA256":%q}`, tc.phase, recorded)
+			})
+			got := compute(t, dir, append(global, "output", testRun, "result.bin")...)
+			if (got.status == 0) != (tc.name == "verified") {
+				t.Errorf("output = %+v", got)
+			}
+			saved, err := os.ReadFile(filepath.Join(dir, "result.bin"))
+			if string(saved) != tc.want || (tc.want == "") != os.IsNotExist(err) {
+				t.Errorf("saved %q (%v), want %q", saved, err, tc.want)
+			}
+		})
+	}
+}

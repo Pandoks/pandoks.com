@@ -21,7 +21,10 @@ const (
 	bobGPU   = "dev-cccccccccccccccc"
 )
 
-var testBearer = "Bearer " + strings.Repeat("0a", 32)
+var (
+	testBearer = "Bearer " + strings.Repeat("0a", 32)
+	testJobKey = strings.Repeat("0a", 16)
+)
 
 func newDeviceServer(t *testing.T, gateway http.HandlerFunc) (*server, *fakeKube, *httptest.Server) {
 	t.Helper()
@@ -89,10 +92,17 @@ func TestDeviceProxyForwardsOnlyIdentityAndCredential(t *testing.T) {
 		{"GET", runner + "/runs/run-abc/input", ""},
 		{"PUT", runner + "/runs/run-abc/output", "rendered"},
 		{"POST", runner + "/runs/run-abc/fail", ""},
+		{"GET", "/api/jobs", ""},
+		{"POST", "/api/jobs/command", "archive"},
+		{"GET", "/api/jobs/run-abc", ""},
+		{"GET", "/api/jobs/run-abc/logs", ""},
+		{"GET", "/api/jobs/run-abc/output", ""},
+		{"POST", "/api/jobs/run-abc/cancel", ""},
+		{"DELETE", "/api/jobs/run-abc", ""},
 	} {
 		sent := map[string]string{
 			"Cookie": "session=1", "X-Forwarded-For": "10.0.0.1", "Tailscale-User-Name": "Mallory", "Connection": identityHeader + ", Authorization",
-			"Prefer": "wait=10",
+			"Prefer": "wait=10", "Idempotency-Key": testJobKey, "X-Compute-Target": aliceCPU, "X-Compute-Timeout-Seconds": "2700",
 		}
 		want := http.Header{identityHeader: {alice}}
 		if strings.HasPrefix(tc.path, "/api/runner/") {
@@ -105,6 +115,12 @@ func TestDeviceProxyForwardsOnlyIdentityAndCredential(t *testing.T) {
 		if tc.body != "" {
 			sent["Content-Type"] = "application/json"
 			want.Set("Content-Type", "application/json")
+		}
+		if tc.path == "/api/jobs/command" {
+			sent["Content-Type"] = "application/octet-stream"
+			for _, name := range []string{"Content-Type", "Idempotency-Key", "X-Compute-Target", "X-Compute-Timeout-Seconds"} {
+				want.Set(name, sent[name])
+			}
 		}
 		var body io.Reader
 		if tc.body != "" {
@@ -140,6 +156,11 @@ func TestDeviceProxyRefusesEverythingElse(t *testing.T) {
 	run := "/api/runner/" + aliceCPU + "/runs/run-abc"
 	settings, jsonType := "/api/devices/"+aliceCPU, map[string]string{"Content-Type": "application/json"}
 	preview := settings + "/rental-preview"
+	submit := func(name, value string) map[string]string {
+		headers := map[string]string{"Content-Type": "application/octet-stream", "Idempotency-Key": testJobKey}
+		headers[name] = value
+		return headers
+	}
 	for _, tc := range []struct {
 		name, method, path string
 		headers            map[string]string
@@ -171,6 +192,20 @@ func TestDeviceProxyRefusesEverythingElse(t *testing.T) {
 		{"unknown action", "POST", run + "/exec", map[string]string{"Authorization": testBearer}, nil, 404},
 		{"worker API", "GET", "/input", nil, nil, 404},
 		{"wrong method", "POST", run + "/output", map[string]string{"Authorization": testBearer}, nil, 405},
+		{"cross-site job", "POST", "/api/jobs/command", submit("Sec-Fetch-Site", "cross-site"), strings.NewReader("x"), 403},
+		{"job for another user", "POST", "/api/jobs/command", submit(ownerHeader, bob), strings.NewReader("x"), 412},
+		{"job with a credential", "POST", "/api/jobs/command", submit("Authorization", testBearer), strings.NewReader("x"), 400},
+		{"job without a key", "POST", "/api/jobs/command", map[string]string{"Content-Type": "application/octet-stream"}, strings.NewReader("x"), 400},
+		{"job with a short key", "POST", "/api/jobs/command", submit("Idempotency-Key", testJobKey[1:]), strings.NewReader("x"), 400},
+		{"job with an uppercase key", "POST", "/api/jobs/command", submit("Idempotency-Key", strings.ToUpper(testJobKey)), strings.NewReader("x"), 400},
+		{"job on an unknown target", "POST", "/api/jobs/command", submit("X-Compute-Target", "dev-1"), strings.NewReader("x"), 400},
+		{"job without time", "POST", "/api/jobs/command", submit("X-Compute-Timeout-Seconds", "0"), strings.NewReader("x"), 400},
+		{"job with too much time", "POST", "/api/jobs/command", submit("X-Compute-Timeout-Seconds", "2701"), strings.NewReader("x"), 400},
+		{"job with a signed time", "POST", "/api/jobs/command", submit("X-Compute-Timeout-Seconds", "+60"), strings.NewReader("x"), 400},
+		{"job that is not binary", "POST", "/api/jobs/command", submit("Content-Type", "application/json"), strings.NewReader("{}"), 415},
+		{"job for a malformed tool", "POST", "/api/jobs/Command", submit("Content-Type", "application/octet-stream"), strings.NewReader("x"), 404},
+		{"malformed job", "GET", "/api/jobs/devices.json/output", nil, nil, 404},
+		{"cancel with a body", "POST", "/api/jobs/run-abc/cancel", nil, strings.NewReader("{}"), 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if status, _, body := send(t, access, tc.method, tc.path, tc.headers, tc.body); status != tc.want {
@@ -191,6 +226,50 @@ func TestDeviceProxyLimitsUploads(t *testing.T) {
 		status, _, result := send(t, access, "POST", "/api/runner/register", map[string]string{"Authorization": testBearer}, body)
 		if status != http.StatusRequestEntityTooLarge || result != `{"error":"payload exceeds maximum size"}` {
 			t.Errorf("%s = %d %s", name, status, result)
+		}
+	}
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func TestJobProxyLimitsInputs(t *testing.T) {
+	_, _, access := newDeviceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		size, err := io.Copy(io.Discard, r.Body)
+		if err == nil {
+			_, _ = fmt.Fprint(w, size)
+		}
+	})
+	headers := map[string]string{"Content-Type": "application/octet-stream", "Idempotency-Key": testJobKey}
+	for size, want := range map[int64]string{
+		256 << 20:   "200 268435456",
+		256<<20 + 1: `413 {"error":"payload exceeds maximum size"}`,
+	} {
+		status, _, body := send(t, access, "POST", "/api/jobs/command", headers, io.LimitReader(zeroReader{}, size))
+		if got := fmt.Sprintf("%d %s", status, body); got != want {
+			t.Errorf("%d bytes = %s, want %s", size, got, want)
+		}
+	}
+}
+
+func TestJobResultsNeverRenderInTheBrowser(t *testing.T) {
+	_, _, access := newDeviceServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Disposition", "inline")
+		_, _ = io.WriteString(w, "<script>alert(1)</script>")
+	})
+	for path, want := range map[string][2]string{
+		"/api/jobs/run-abc/output": {"application/octet-stream", "attachment"},
+		"/api/jobs/run-abc/logs":   {"text/plain; charset=utf-8", ""},
+	} {
+		status, header, _ := send(t, access, "GET", path, nil, nil)
+		got := [2]string{header.Get("Content-Type"), header.Get("Content-Disposition")}
+		if status != http.StatusOK || got != want || header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s = %d %v, want %v with nosniff", path, status, header, want)
 		}
 	}
 }
@@ -416,28 +495,29 @@ func TestToolsShareTheOwnersDevices(t *testing.T) {
 	}
 }
 
-func TestRunnerDownloadsStayInTheirDirectory(t *testing.T) {
+func TestDownloadsStayInTheirDirectory(t *testing.T) {
 	srv, _, access := newDeviceServer(t, func(http.ResponseWriter, *http.Request) {})
 	dir := t.TempDir()
-	runners := filepath.Join(dir, "runners")
-	if err := os.Mkdir(runners, 0o700); err != nil {
+	downloads := filepath.Join(dir, "downloads")
+	if err := os.Mkdir(downloads, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	names := []string{
 		"workspace-runner-linux-amd64", "workspace-runner-linux-arm64", "workspace-runner-darwin-amd64", "workspace-runner-darwin-arm64",
 		"workspace-runner-windows-amd64.exe", "workspace-runner-windows-arm64.exe",
+		"compute-linux-amd64", "compute-linux-arm64", "compute-darwin-amd64", "compute-darwin-arm64", "compute-windows-amd64.exe", "compute-windows-arm64.exe",
 	}
 	for _, path := range append([]string{"../secret", "notes.txt"}, names...) {
-		if err := os.WriteFile(filepath.Join(runners, path), []byte("binary "+path), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(downloads, path), []byte("binary "+path), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	root, err := os.OpenRoot(runners)
+	root, err := os.OpenRoot(downloads)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	srv.runners = root.FS()
+	srv.downloads = root.FS()
 
 	for _, name := range names {
 		status, header, body := send(t, access, "GET", "/api/downloads/"+name, nil, nil)

@@ -26,10 +26,19 @@ const (
 	transferTimeout        = 10 * time.Minute
 	maxTransferBytes       = 256 << 20
 	maxDeviceResponseBytes = 1 << 20
-	runnersDir             = "/opt/runners"
+	maxJobSeconds          = 2700
+	downloadsDir           = "/opt/downloads"
 	nextRunPattern         = "POST /api/runner/{id}/next"
 	nextRunPreference      = "wait=10"
+	submitJobPattern       = "POST /api/jobs/{tool}"
+	jobLogsPattern         = "GET /api/jobs/{name}/logs"
+	jobOutputPattern       = "GET /api/jobs/{name}/output"
 
+	idempotencyKeyHeader = "Idempotency-Key"
+	jobTargetHeader      = "X-Compute-Target"
+	jobTimeoutHeader     = "X-Compute-Timeout-Seconds"
+
+	routeCluster          = "cluster"
 	routeDevices          = "devices"
 	routeDevicesOrCluster = "devices-or-cluster"
 )
@@ -38,11 +47,18 @@ var (
 	deviceIDRe     = regexp.MustCompile(`^dev-[a-z0-9]{16}$`)
 	runNameRe      = regexp.MustCompile(`^run-[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?$`)
 	runnerBearerRe = regexp.MustCompile(`^Bearer [0-9a-f]{64}$`)
+	jobKeyRe       = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 	// NOTE: must match deviceTools in sandbox-gateway, which refuses to register any other tool.
 	deviceTools = []string{"blender", "blender-gpu", "js-check", "video-frame"}
 
-	runnerFiles = []string{
+	downloadFiles = []string{
+		"compute-linux-amd64",
+		"compute-linux-arm64",
+		"compute-darwin-amd64",
+		"compute-darwin-arm64",
+		"compute-windows-amd64.exe",
+		"compute-windows-arm64.exe",
 		"workspace-runner-linux-amd64",
 		"workspace-runner-linux-arm64",
 		"workspace-runner-darwin-amd64",
@@ -79,6 +95,13 @@ var gatewayRoutes = []gatewayRoute{
 	{"GET /api/runner/{id}/runs/{name}/input", true, 0, transferTimeout},
 	{"PUT /api/runner/{id}/runs/{name}/output", true, maxTransferBytes, transferTimeout},
 	{"POST /api/runner/{id}/runs/{name}/fail", true, 0, gatewayCallTimeout},
+	{"GET /api/jobs", false, 0, gatewayCallTimeout},
+	{submitJobPattern, false, maxTransferBytes, transferTimeout},
+	{"GET /api/jobs/{name}", false, 0, gatewayCallTimeout},
+	{jobLogsPattern, false, 0, gatewayCallTimeout},
+	{jobOutputPattern, false, 0, transferTimeout},
+	{"POST /api/jobs/{name}/cancel", false, 0, gatewayCallTimeout},
+	{"DELETE /api/jobs/{name}", false, 0, gatewayCallTimeout},
 }
 
 func newGatewayTransport() *http.Transport {
@@ -87,19 +110,26 @@ func newGatewayTransport() *http.Transport {
 
 func (route *gatewayRoute) check(r *http.Request) error {
 	id, name := r.PathValue("id"), r.PathValue("name")
+	contentType := "application/json"
+	if route.pattern == submitJobPattern {
+		contentType = "application/octet-stream"
+	}
+
 	switch {
 	case strings.Contains(route.pattern, "{id}") && !deviceIDRe.MatchString(id):
 		return httpError{http.StatusNotFound, "device not found"}
 	case strings.Contains(route.pattern, "{name}") && !runNameRe.MatchString(name):
 		return httpError{http.StatusNotFound, "run not found"}
+	case route.pattern == submitJobPattern && !toolRe.MatchString(r.PathValue("tool")):
+		return httpError{http.StatusNotFound, "tool not found"}
 	case r.URL.RawQuery != "":
 		return errQuery
 	case route.bodyLimit == 0 && r.ContentLength != 0:
 		return httpError{http.StatusBadRequest, "a request body is not allowed"}
 	case r.ContentLength > route.bodyLimit:
 		return httpError{http.StatusRequestEntityTooLarge, "payload exceeds maximum size"}
-	case !route.runner && route.bodyLimit > 0 && !isJSON(r.Header.Get("Content-Type")):
-		return httpError{http.StatusUnsupportedMediaType, "Content-Type must be application/json"}
+	case !route.runner && route.bodyLimit > 0 && !hasMediaType(r.Header, contentType):
+		return httpError{http.StatusUnsupportedMediaType, "Content-Type must be " + contentType}
 	}
 
 	authorization := r.Header.Values("Authorization")
@@ -108,13 +138,34 @@ func (route *gatewayRoute) check(r *http.Request) error {
 		return httpError{http.StatusBadRequest, "an Authorization header is not allowed"}
 	case route.runner && (len(authorization) != 1 || !runnerBearerRe.MatchString(authorization[0])):
 		return httpError{http.StatusUnauthorized, "a runner bearer secret is required"}
+	case route.pattern == submitJobPattern:
+		return checkJobHeaders(r.Header)
 	}
 	return nil
 }
 
-func isJSON(contentType string) bool {
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	return err == nil && mediaType == "application/json"
+func checkJobHeaders(header http.Header) error {
+	if keys := header.Values(idempotencyKeyHeader); len(keys) != 1 || !jobKeyRe.MatchString(keys[0]) {
+		return httpError{http.StatusBadRequest, idempotencyKeyHeader + " must be 32 lowercase hexadecimal characters"}
+	}
+	if targets := header.Values(jobTargetHeader); len(targets) > 0 {
+		isRoute := slices.Contains([]string{routeCluster, routeDevices, routeDevicesOrCluster}, targets[0])
+		if len(targets) > 1 || (!isRoute && !deviceIDRe.MatchString(targets[0])) {
+			return httpError{http.StatusBadRequest, fmt.Sprintf("%s must be %s, %s, %s or a device ID", jobTargetHeader, routeCluster, routeDevices, routeDevicesOrCluster)}
+		}
+	}
+	if timeouts := header.Values(jobTimeoutHeader); len(timeouts) > 0 {
+		seconds, err := strconv.Atoi(timeouts[0])
+		if len(timeouts) > 1 || err != nil || strconv.Itoa(seconds) != timeouts[0] || seconds < 1 || seconds > maxJobSeconds {
+			return httpError{http.StatusBadRequest, fmt.Sprintf("%s must be a whole number from 1 to %d", jobTimeoutHeader, maxJobSeconds)}
+		}
+	}
+	return nil
+}
+
+func hasMediaType(header http.Header, want string) bool {
+	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
+	return err == nil && mediaType == want
 }
 
 func (srv *server) proxyToGateway(route gatewayRoute) http.Handler {
@@ -123,7 +174,11 @@ func (srv *server) proxyToGateway(route gatewayRoute) http.Handler {
 		Rewrite: func(proxied *httputil.ProxyRequest) {
 			proxied.SetURL(srv.gateway)
 			proxied.Out.Header = http.Header{identityHeader: {proxied.In.Header.Get(identityHeader)}}
-			for _, name := range []string{"Authorization", "Content-Type"} {
+			forwarded := []string{"Authorization", "Content-Type"}
+			if route.pattern == submitJobPattern {
+				forwarded = append(forwarded, idempotencyKeyHeader, jobTargetHeader, jobTimeoutHeader)
+			}
+			for _, name := range forwarded {
 				if value := proxied.In.Header.Get(name); value != "" {
 					proxied.Out.Header.Set(name, value)
 				}
@@ -132,7 +187,19 @@ func (srv *server) proxyToGateway(route gatewayRoute) http.Handler {
 				proxied.Out.Header.Set("Prefer", nextRunPreference)
 			}
 		},
-		ModifyResponse: normalizeGatewayResponse,
+		ModifyResponse: func(resp *http.Response) error {
+			if err := normalizeGatewayResponse(resp); err != nil || resp.StatusCode >= 300 {
+				return err
+			}
+			switch route.pattern {
+			case jobLogsPattern:
+				resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
+			case jobOutputPattern:
+				resp.Header.Set("Content-Type", "application/octet-stream")
+				resp.Header.Set("Content-Disposition", "attachment")
+			}
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
@@ -183,7 +250,7 @@ func normalizeGatewayResponse(resp *http.Response) error {
 		return fmt.Errorf("sandbox-gateway returned status %d", resp.StatusCode)
 	}
 
-	if isJSON(contentType) {
+	if hasMediaType(resp.Header, "application/json") {
 		return nil
 	}
 	message, err := io.ReadAll(io.LimitReader(resp.Body, maxRequestBytes))
@@ -272,11 +339,11 @@ func (srv *server) checkPins(ctx context.Context, owner string, pins map[string]
 	return nil
 }
 
-func (srv *server) handleRunnerDownload(w http.ResponseWriter, r *http.Request) {
-	index := slices.Index(runnerFiles, r.PathValue("filename"))
+func (srv *server) handleDownload(w http.ResponseWriter, r *http.Request) {
+	index := slices.Index(downloadFiles, r.PathValue("filename"))
 	switch {
 	case index < 0:
-		writeError(w, httpError{http.StatusNotFound, "unknown runner download"})
+		writeError(w, httpError{http.StatusNotFound, "unknown download"})
 		return
 	case r.URL.RawQuery != "":
 		writeError(w, errQuery)
@@ -286,9 +353,9 @@ func (srv *server) handleRunnerDownload(w http.ResponseWriter, r *http.Request) 
 		writeError(w, err)
 		return
 	}
-	filename := runnerFiles[index]
-	log.Printf("workspace-access: runner download %s by %s", filename, r.Header.Get(identityHeader)) // #nosec G706 -- both values are allowlisted
+	filename := downloadFiles[index]
+	log.Printf("workspace-access: download %s by %s", filename, r.Header.Get(identityHeader)) // #nosec G706 -- both values are allowlisted
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
-	http.ServeFileFS(w, r, srv.runners, filename)
+	http.ServeFileFS(w, r, srv.downloads, filename)
 }

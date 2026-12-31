@@ -95,7 +95,7 @@ func (srv *server) publicHandler() http.Handler {
 	mux.Handle("PUT /api/workspaces/{id}/tools", apiHandler(srv.handleTools))
 	mux.Handle("POST /api/workspaces/{id}/suspend", srv.handleMode("Suspended"))
 	mux.Handle("POST /api/workspaces/{id}/resume", srv.handleMode("Running"))
-	mux.HandleFunc("GET /api/downloads/{filename}", srv.handleRunnerDownload)
+	mux.HandleFunc("GET /api/downloads/{filename}", srv.handleDownload)
 	for _, route := range gatewayRoutes {
 		mux.Handle(route.pattern, srv.proxyToGateway(route))
 	}

@@ -50,7 +50,7 @@ type server struct {
 	relayKey         string
 	gateway          *url.URL
 	gatewayTransport *http.Transport
-	runners          fs.FS
+	downloads        fs.FS
 	// NOTE: serializes checks for duplicate names and keys, which only works with a single replica.
 	mu sync.Mutex
 }

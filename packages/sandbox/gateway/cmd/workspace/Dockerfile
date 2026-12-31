@@ -10,7 +10,9 @@ RUN set -eu; \
       for arch in amd64 arm64; do \
         extension="$(GOOS="${os}" go env GOEXE)"; \
         CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags="-s -w" \
-          -o "/out/runners/workspace-runner-${os}-${arch}${extension}" ./cmd/runner; \
+          -o "/out/downloads/workspace-runner-${os}-${arch}${extension}" ./cmd/runner; \
+        CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags="-s -w" \
+          -o "/out/downloads/compute-${os}-${arch}${extension}" ./cmd/jobcli; \
       done; \
     done
 
@@ -24,7 +26,7 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     && useradd -u 65532 -g 65532 -M -d /nonexistent -s /usr/sbin/nologin jump
 
 COPY --from=builder /out/workspace-access /usr/local/bin/workspace-access
-COPY --from=builder /out/runners /opt/runners
+COPY --from=builder /out/downloads /opt/downloads
 COPY packages/sandbox/gateway/cmd/workspace/relay_sshd_config /etc/ssh/relay_sshd_config
 
 USER 65532:65532
