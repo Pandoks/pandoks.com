@@ -11,6 +11,9 @@ AuthorizedKeysFile /etc/workspace/authorized_keys
 StrictModes no
 ClientAliveInterval 60
 
+# NOTE: OpenSSH starts refusing at 10 pending logins, which one agent opening many sessions at once exceeds.
+MaxStartups 30:30:100
+
 AllowTcpForwarding local
 AllowStreamLocalForwarding local
 AllowAgentForwarding no

@@ -15,6 +15,9 @@ ClientAliveInterval 60
 # NOTE: Every user arrives from the Tailscale proxy pod's address, so one user's failures would lock out all.
 PerSourcePenalties no
 
+# NOTE: OpenSSH starts refusing at 10 pending logins, which one agent opening many sessions at once exceeds.
+MaxStartups 30:30:100
+
 MaxSessions 0
 AllowTcpForwarding local
 AllowStreamLocalForwarding no

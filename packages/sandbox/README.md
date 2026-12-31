@@ -102,8 +102,8 @@ restrictions.
 
 A custom image needs an allowed registry and digest (`ghcr.io/owner/name@sha256:<64 hex digits>`),
 user `sandbox` (UID/GID 1000, home `/home/sandbox`, executable login shell), `/usr/sbin/sshd`,
-`/bin/sh`, `env`, `grep`, and `tr`. To call workers, include a compatible `sandbox-run`, `curl`, and
-`jq`. **Never sign in to accounts in an unreviewed image.** Code in the workspace can read saved
+`/bin/sh`, `env -0`, `grep`, and `tr`. To call workers, include a compatible `sandbox-run`, `curl`,
+and `jq`. **Never sign in to accounts in an unreviewed image.** Code in the workspace can read saved
 credentials and send them to allowed hosts.
 
 `GET /api/workspaces` returns your `workspaces` array. For a workspace at `/api/workspaces/{id}`:

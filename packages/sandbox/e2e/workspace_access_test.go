@@ -349,7 +349,7 @@ Host *
 			Expect(view.DeviceByTool).To(BeEmpty())
 		}
 		Expect(mustSSH(aliceConfig, alice.SSH.Host, "codex mcp get compute --json")).To(ContainSubstring("/usr/local/bin/compute-mcp"))
-		Expect(mustSSH(aliceConfig, alice.SSH.Host, "claude mcp get compute")).To(ContainSubstring("Connected"))
+		Expect(mustSSH(aliceConfig, alice.SSH.Host, "claude mcp get compute")).To(MatchRegexp(`(?m)^\s*Status: ✔ Connected$`))
 		Eventually(func() (string, error) {
 			return runSSH(aliceConfig, alice.SSH.Host, "opencode mcp list 2>&1")
 		}).WithTimeout(30 * time.Second).Should(MatchRegexp(`compute\s+connected`))

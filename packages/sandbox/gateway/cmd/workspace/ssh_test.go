@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -200,7 +201,7 @@ func startWorkspace(t *testing.T, fake *fakeKube, id string) (port string, refre
 	passwd := writeFile(t, filepath.Join(dir, "passwd"), "sandbox:x:1000:1000::/home/sandbox:/bin/sh\n")
 	script := strings.NewReplacer(configDir, dir, "/etc/passwd", passwd).Replace(workspaceStart)
 	cmd := exec.Command("/bin/sh", "-euc", script)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/home/sandbox", "HTTPS_PROXY=http://10.43.0.50:3129", "NO_PROXY=localhost,127.0.0.1,::1"}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/home/sandbox", "HTTPS_PROXY=http://10.43.0.50:3129", "NO_PROXY=localhost,127.0.0.1,::1", "NOTES=first line\nINJECTED=yes"}
 	startSSHD(t, port, cmd)
 	return port, refresh
 }
@@ -261,10 +262,37 @@ func TestSSHThroughRelay(t *testing.T) {
 		"/etc/workspace-users/users.txt", usersPath,
 		"AuthorizedKeysCommandUser jump", "AuthorizedKeysCommandUser "+account.Username,
 	).Replace(string(relayConfig)))
+	// The relay image has a newer OpenSSH, but Ubuntu 24.04 runs these tests with 9.6, which rejects this option.
+	if output, _ := exec.Command("/usr/sbin/sshd", "-t", "-f", relayConfigPath).CombinedOutput(); strings.Contains(string(output), "Bad configuration option: PerSourcePenalties") {
+		config, err := os.ReadFile(relayConfigPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, relayConfigPath, strings.Replace(string(config), "PerSourcePenalties no\n", "", 1))
+	}
 	startRelay := func() (stop func()) {
 		return startSSHD(t, srv.relayPort, exec.Command("/usr/sbin/sshd", "-D", "-e", "-f", relayConfigPath))
 	}
 	stopRelay := startRelay()
+
+	for hop, port := range map[string]string{"relay": srv.relayPort, "workspace": alicePort} {
+		pending := make([]net.Conn, 24)
+		for i := range pending {
+			if pending[i], err = net.Dial("tcp4", "127.0.0.1:"+port); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, conn := range pending {
+			_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			greeting := make([]byte, len("SSH-2.0-"))
+			if _, err := io.ReadFull(conn, greeting); err != nil || string(greeting) != "SSH-2.0-" {
+				t.Errorf("%s with 24 pending logins, connection %d = %q, %v", hop, i, greeting, err)
+			}
+		}
+		for _, conn := range pending {
+			_ = conn.Close()
+		}
+	}
 
 	// The views were made before the relay key and port were known.
 	configFor := func(name, user, id string, keys ...userKey) string {
@@ -303,8 +331,8 @@ Host *
 	const relay, target = "pandoks-workspace-relay", "workspace-app"
 
 	for name, config := range map[string]string{"alice": aliceConfig, "bob": bobConfig} {
-		output, err := run(config, "", target, `printf '%s|%s|%s' "$HOME" "$HTTPS_PROXY" "$NO_PROXY"`)
-		if err != nil || output != "/home/sandbox|http://10.43.0.50:3129|localhost,127.0.0.1,::1" {
+		output, err := run(config, "", target, `printf '%s|%s|%s|%s' "$HOME" "$HTTPS_PROXY" "$NO_PROXY" "${INJECTED-unset}"`)
+		if err != nil || output != "/home/sandbox|http://10.43.0.50:3129|localhost,127.0.0.1,::1|unset" {
 			t.Errorf("%s session = %q, %v", name, output, err)
 		}
 	}

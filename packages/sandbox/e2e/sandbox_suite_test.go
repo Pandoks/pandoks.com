@@ -36,11 +36,25 @@ func TestSandbox(t *testing.T) {
 
 var _ = SynchronizedBeforeSuite(func() {
 	e2e.MustRun("", "kubectl", "apply", "--server-side", "-k", "../../../k3s/bootstrap/sandbox")
-	for _, crdName := range []string{
+	crdNames := []string{
+		"sandboxes.agents.x-k8s.io",
+		"sandboxclaims.extensions.agents.x-k8s.io",
 		"sandboxtemplates.extensions.agents.x-k8s.io",
 		"sandboxwarmpools.extensions.agents.x-k8s.io",
-	} {
+	}
+	for _, crdName := range crdNames {
 		e2e.MustRun("", "kubectl", "wait", "--for=condition=Established", "crd/"+crdName, "--timeout=180s")
+	}
+
+	// Every API server refuses its own first unpaged LIST of a new CRD, and k3d's load balancer hides which one answers.
+	serverNodes := strings.Fields(e2e.MustRun("", "kubectl", "get", "nodes",
+		"-l", "node-role.kubernetes.io/control-plane", "-o", "jsonpath={.items[*].metadata.name}"))
+	Expect(serverNodes).NotTo(BeEmpty())
+	for _, serverNode := range serverNodes {
+		Eventually(func() error {
+			_, err := runLocal("docker", "exec", serverNode, "kubectl", "get", strings.Join(crdNames, ","), "--all-namespaces", "--chunk-size=0")
+			return err
+		}).WithTimeout(3 * time.Minute).Should(Succeed())
 	}
 
 	renderedSandbox := e2e.MustRun("", "kubectl", "kustomize", "../../../k3s/overlays/sandbox")

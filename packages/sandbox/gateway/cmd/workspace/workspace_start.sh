@@ -9,7 +9,8 @@ account=$(grep '^sandbox:[^:]*:1000:1000:[^:]*:/home/sandbox:' /etc/passwd) \
 [ -x /usr/sbin/sshd ] || fail "/usr/sbin/sshd is missing"
 
 # NOTE: sshd drops the container environment, so pass it on; SetEnv cannot carry whitespace or quotes.
-session_env=$(env | grep -E '^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]"'\''\\]+$' \
+# NOTE: a newline inside a value becomes a quote, so the filter drops that variable instead of reading its lines as more.
+session_env=$(env -0 | tr '\n\0' '"\n' | grep -E '^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]"'\''\\]+$' \
   | grep -Ev '^(PWD|OLDPWD|SHLVL|HOSTNAME|KUBERNETES_[A-Z0-9_]*|_)=' | tr '\n' ' ')
 set -- -D -e -f /etc/workspace/sshd_config -o "SetEnv ${session_env}"
 
