@@ -37,6 +37,7 @@ const (
 	deviceLease             = 30 * time.Second
 	deviceRunDeadline       = 45 * time.Minute
 	deviceRunExpiryInterval = 5 * time.Second
+	reportCheckTimeout      = 5 * time.Second // the runner and workspace-access wait 15 seconds for a reply
 	nextRunWait             = 10 * time.Second
 	preferNextRunWait       = "wait=10"
 
@@ -252,7 +253,21 @@ func (gw *runGateway) authenticateDeviceRun(r *http.Request) (*deviceRun, error)
 	if !active {
 		return nil, errDeviceRunInactive
 	}
-	return run, gw.checkDeviceRun(r.Context(), run)
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return run, gw.checkDeviceRun(r.Context(), run)
+	}
+
+	// Heartbeats, outputs and failures give the device nothing new, so only a confirmed denial refuses them.
+	ctx, cancel := context.WithTimeout(r.Context(), reportCheckTimeout)
+	defer cancel()
+	err = gw.checkDeviceRun(ctx, run)
+	if isDenied(err) {
+		return nil, err
+	}
+	if err != nil {
+		log.Printf("device run report accepted without a grant check name=%q device=%q: %v", run.name, deviceID, err) // #nosec G706 -- names are generated or validated and quoted
+	}
+	return run, nil
 }
 
 func (gw *runGateway) checkDeviceRun(ctx context.Context, run *deviceRun) error {

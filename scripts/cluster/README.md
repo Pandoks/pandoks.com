@@ -162,8 +162,8 @@ profile. Sign in again after restoring to a new workspace.
 | `list`                                  | List snapshots with their ID, time, SSH alias (`Host`), and size.                    |
 | `restore <snapshot-id> <new-ssh-alias>` | Copy a snapshot into a new workspace. It refuses a workspace that already has files. |
 
-Use macOS, Linux, or Windows through WSL, with OpenSSH and
-[restic](https://restic.readthedocs.io/en/stable/020_installation.html) 0.19 or newer. Custom
+Use OpenSSH on macOS, Linux, or Windows through WSL. Run `mise install` in the repo to install
+restic. If you run the script without mise, put restic 0.19 or newer on your `PATH`. Custom
 workspace images also need GNU `find` and GNU `tar`.
 
 Run `init` once and copy `~/.pandoks/workspace-recovery/password` to your password manager. Then

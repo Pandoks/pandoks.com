@@ -47,17 +47,18 @@ cmd_workspace_init() {
   mkdir -p "${HOME}/.pandoks"
   # NOTE: restic can't resume a partial init, so stage it. Moving by parent fails if another init won.
   cmd_workspace_init_staging=$(mktemp -d "${WORKSPACE_RECOVERY_DIR}.XXXXXX")
-  cmd_workspace_init_dir="${cmd_workspace_init_staging}/${WORKSPACE_RECOVERY_DIR##*/}"
-  mkdir -m 700 "${cmd_workspace_init_dir}"
   (
+    trap 'rm -rf "${cmd_workspace_init_staging}"' EXIT
+    trap 'exit 130' HUP INT TERM
     umask 077
+    cmd_workspace_init_dir="${cmd_workspace_init_staging}/${WORKSPACE_RECOVERY_DIR##*/}"
+    mkdir "${cmd_workspace_init_dir}"
     dd if=/dev/urandom bs=32 count=1 2> /dev/null | od -An -tx1 | tr -d '[:space:]' \
       > "${cmd_workspace_init_dir}/password"
+    restic --repo "${cmd_workspace_init_dir}/repository" \
+      --password-file "${cmd_workspace_init_dir}/password" --no-cache --quiet init
+    mv "${cmd_workspace_init_dir}" "${HOME}/.pandoks/"
   )
-  restic --repo "${cmd_workspace_init_dir}/repository" \
-    --password-file "${cmd_workspace_init_dir}/password" --no-cache --quiet init
-  mv "${cmd_workspace_init_dir}" "${HOME}/.pandoks/"
-  rmdir "${cmd_workspace_init_staging}"
   log_ok "Created ${WORKSPACE_RECOVERY_DIR}"
   log_warn "Copy ${WORKSPACE_RECOVERY_DIR}/password to your password manager. Snapshots can't be read without it."
 }
@@ -83,6 +84,7 @@ cmd_workspace_watch() {
 
 cmd_workspace_list() {
   [ $# -eq 0 ] || usage_workspace 1
+  [ -e "${WORKSPACE_RECOVERY_DIR}" ] || die "No snapshot repository yet. Run 'workspace init' first."
   workspace_restic snapshots
 }
 
@@ -110,6 +112,9 @@ cmd_workspace() {
       usage_workspace 1
       ;;
   esac
-  command -v restic > /dev/null 2>&1 || die "restic is required: https://restic.readthedocs.io/en/stable/020_installation.html"
+  case "${1:-}" in
+    help | --help | -h) usage_workspace ;;
+  esac
+  command -v restic > /dev/null 2>&1 || die "restic is required. Run 'mise install' in the repo to install it."
   "cmd_workspace_${cmd}" "$@"
 }

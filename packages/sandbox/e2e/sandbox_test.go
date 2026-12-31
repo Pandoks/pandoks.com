@@ -367,14 +367,22 @@ spec:
 
 		It("reserves capacity for tool workers and enforces shared disk limits at admission", func() {
 			for _, test := range []struct {
-				priority, cpu, request, limit, message string
+				priority                 string
+				containers, computeLimit int
+				request, limit, message  string
 			}{
-				{"", "250m", "256Mi", "5Gi", "maximum ephemeral-storage usage per Container is 4Gi"},
-				{"", "250m", "3Gi", "3Gi", "exceeded quota: sandbox-quota"},
-				// The warm sandbox uses some workspace CPU, leaving only the tool quota with two CPUs free.
-				{"", "1", "256Mi", "256Mi", "exceeded quota: sandbox-workspaces"},
-				{"sandbox-tool", "1", "256Mi", "256Mi", ""},
+				{"", 2, 2, "256Mi", "5Gi", "maximum ephemeral-storage usage per Container is 4Gi"},
+				{"", 2, 2, "3Gi", "3Gi", "exceeded quota: sandbox-quota"},
+				// The warm sandbox uses some workspace limits, leaving only the tool quota with room for 16 CPUs.
+				{"", 8, 2, "256Mi", "256Mi", "exceeded quota: sandbox-workspaces"},
+				{"sandbox-tool", 8, 2, "256Mi", "256Mi", ""},
+				// Beside the warm sandbox, these requests use the whole workspace quota.
+				{"", 8, 1, "256Mi", "256Mi", ""},
 			} {
+				var helpers strings.Builder
+				for i := range test.containers - 1 {
+					fmt.Fprintf(&helpers, "    - <<: *worker\n      name: helper-%d\n", i)
+				}
 				manifest := fmt.Sprintf(`apiVersion: v1
 kind: Pod
 metadata:
@@ -398,16 +406,14 @@ spec:
           drop: [ALL]
       resources:
         requests:
-          cpu: "%s"
+          cpu: 250m
           memory: 256Mi
           ephemeral-storage: %s
         limits:
-          cpu: '2'
-          memory: 2Gi
+          cpu: '%d'
+          memory: %dGi
           ephemeral-storage: %s
-    - <<: *worker
-      name: helper
-`, uniqueName("resources"), sandboxNamespace, test.priority, sandboxImage, test.cpu, test.request, test.limit)
+%s`, uniqueName("resources"), sandboxNamespace, test.priority, sandboxImage, test.request, test.computeLimit, test.computeLimit, test.limit, helpers.String())
 				_, err := e2e.Run(manifest, "kubectl", "create", "--dry-run=server", "-f", "-")
 				if test.message == "" {
 					Expect(err).NotTo(HaveOccurred())

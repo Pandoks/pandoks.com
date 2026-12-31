@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -187,13 +188,12 @@ func newTestServer(t *testing.T) (*server, *fakeKube) {
 	}, fake
 }
 
-func call(t *testing.T, handler http.Handler, user, method, path string, body any) (int, map[string]any) {
-	t.Helper()
+func tryCall(handler http.Handler, user, method, path string, body any) (int, map[string]any, error) {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
-			t.Fatal(err)
+			return 0, nil, err
 		}
 		reader = bytes.NewReader(data)
 	}
@@ -206,10 +206,19 @@ func call(t *testing.T, handler http.Handler, user, method, path string, body an
 	var result map[string]any
 	if recorder.Body.Len() > 0 {
 		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
-			t.Fatalf("%s %s returned %q: %v", method, path, recorder.Body, err)
+			return 0, nil, fmt.Errorf("%s %s returned %q: %w", method, path, recorder.Body, err)
 		}
 	}
-	return recorder.Code, result
+	return recorder.Code, result, nil
+}
+
+func call(t *testing.T, handler http.Handler, user, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	status, result, err := tryCall(handler, user, method, path, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status, result
 }
 
 func mustCreate(t *testing.T, handler http.Handler, user, name, key string) map[string]any {
@@ -671,7 +680,7 @@ func TestOversizedBodiesAreRefused(t *testing.T) {
 }
 
 func TestOwnersRunTwoWorkspacesAtOnce(t *testing.T) {
-	srv, _ := newTestServer(t)
+	srv, fake := newTestServer(t)
 	handler, key := srv.publicHandler(), newUserKey(t).public
 	expect := func(user, method, path string, body any, want int) map[string]any {
 		t.Helper()
@@ -688,21 +697,29 @@ func TestOwnersRunTwoWorkspacesAtOnce(t *testing.T) {
 		return map[string]any{"name": name, "profile": "coding", "publicKeys": []string{key}, "tools": []string{}}
 	}
 
-	const attempts = 5
-	statuses := make(chan int, attempts)
-	for i := range attempts {
-		go func() {
-			status, _ := call(t, handler, alice, "POST", "/api/workspaces", request(fmt.Sprintf("app-%d", i)))
-			statuses <- status
-		}()
+	expectConcurrent := func(attempts int, post func(i int) (int, map[string]any, error), want map[int]int) {
+		t.Helper()
+		statuses, errs := make([]int, attempts), make([]error, attempts)
+		var group sync.WaitGroup
+		for i := range attempts {
+			group.Go(func() { statuses[i], _, errs[i] = post(i) })
+		}
+		group.Wait()
+		if err := errors.Join(errs...); err != nil {
+			t.Fatal(err)
+		}
+		counts := map[int]int{}
+		for _, status := range statuses {
+			counts[status]++
+		}
+		if !maps.Equal(counts, want) {
+			t.Fatalf("concurrent requests = %v, want %v", counts, want)
+		}
 	}
-	counts := map[int]int{}
-	for range attempts {
-		counts[<-statuses]++
-	}
-	if want := map[int]int{http.StatusCreated: 2, http.StatusConflict: 3}; !maps.Equal(counts, want) {
-		t.Fatalf("concurrent creates = %v, want %v", counts, want)
-	}
+
+	expectConcurrent(5, func(i int) (int, map[string]any, error) {
+		return tryCall(handler, alice, "POST", "/api/workspaces", request(fmt.Sprintf("app-%d", i)))
+	}, map[int]int{http.StatusCreated: 2, http.StatusConflict: 3})
 	mustCreate(t, handler, bob, "app", newUserKey(t).public)
 
 	workspaces := expect(alice, "GET", "", nil, http.StatusOK)["workspaces"].([]any)
@@ -712,17 +729,16 @@ func TestOwnersRunTwoWorkspacesAtOnce(t *testing.T) {
 	third := "/" + expect(alice, "POST", "", request("third"), http.StatusCreated)["id"].(string)
 	expect(alice, "POST", first+"/resume", nil, http.StatusConflict)
 
+	fake.objects[sandboxesPath+third]["metadata"].(map[string]any)["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+	expect(alice, "POST", first+"/resume", nil, http.StatusOK)
+	expect(alice, "POST", first+"/suspend", nil, http.StatusOK)
+
 	expect(alice, "DELETE", third, nil, http.StatusNoContent)
 	expect(alice, "POST", second+"/suspend", nil, http.StatusOK)
 	mustCreate(t, handler, alice, "fourth", key)
-	go func() {
-		status, _ := call(t, handler, alice, "POST", "/api/workspaces"+second+"/resume", nil)
-		statuses <- status
-	}()
-	status, body := call(t, handler, alice, "POST", "/api/workspaces"+first+"/resume", nil)
-	if got := []int{status, <-statuses}; !slices.Contains(got, http.StatusOK) || !slices.Contains(got, http.StatusConflict) {
-		t.Fatalf("concurrent resumes = %v %v, want one 200 and one 409", got, body)
-	}
+	expectConcurrent(2, func(i int) (int, map[string]any, error) {
+		return tryCall(handler, alice, "POST", "/api/workspaces"+[]string{first, second}[i]+"/resume", nil)
+	}, map[int]int{http.StatusOK: 1, http.StatusConflict: 1})
 }
 
 func TestFailedCreateLeavesNoOrphan(t *testing.T) {

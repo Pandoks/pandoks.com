@@ -31,8 +31,8 @@ spec:
           - sandbox-tool
   hard:
     pods: '8'
-    requests.cpu: '2'
-    requests.memory: 2Gi
+    requests.cpu: 2250m
+    requests.memory: 2304Mi
     limits.cpu: '16'
     limits.memory: 16Gi
 ---
