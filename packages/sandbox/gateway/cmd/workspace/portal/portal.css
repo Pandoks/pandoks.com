@@ -295,21 +295,25 @@ pre {
 }
 
 [data-state='running'] .icon,
-[data-state='online'] .icon {
+[data-state='online'] .icon,
+[data-state='succeeded'] .icon {
   color: var(--running);
 }
 
 [data-state='starting'] .icon,
+[data-state='pending'] .icon,
 [data-state='suspending'] .icon {
   color: var(--changing);
 }
 
 [data-state='suspended'] .icon,
-[data-state='offline'] .icon {
+[data-state='offline'] .icon,
+[data-state='canceled'] .icon {
   color: var(--muted);
 }
 
-[data-state='deleting'] .icon {
+[data-state='deleting'] .icon,
+[data-state='failed'] .icon {
   color: var(--danger);
 }
 
@@ -566,6 +570,79 @@ pre {
 
 .steps .button:not(.quiet) {
   justify-self: start;
+}
+
+/* Jobs */
+
+#jobs {
+  display: grid;
+  gap: 2rem;
+  max-width: 44rem;
+}
+
+#jobs h1 + p {
+  margin-top: -1rem;
+}
+
+#job-form,
+#jobs section {
+  display: grid;
+  gap: 1rem;
+}
+
+#job-form-status:empty,
+#jobs-status:empty {
+  display: none;
+}
+
+#job-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+  gap: 1rem;
+}
+
+#job-fields[inert] {
+  opacity: 0.5;
+}
+
+#job-list:not(:empty) {
+  border-top: 1px solid var(--border);
+}
+
+#job-list li {
+  border-bottom: 1px solid var(--border);
+}
+
+#job-list summary {
+  padding: 0.75rem 0;
+  cursor: pointer;
+}
+
+.job-title {
+  display: inline-grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 0.5rem;
+  align-items: center;
+  width: calc(100% - 1.5rem);
+  vertical-align: top;
+}
+
+.job-body {
+  display: grid;
+  gap: 1rem;
+  padding-bottom: 1rem;
+}
+
+.job-body .facts dd {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.job-logs {
+  max-height: 24rem;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Forms */
