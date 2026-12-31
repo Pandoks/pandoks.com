@@ -3,6 +3,7 @@ kind: Kustomization
 resources:
   - ../shared
   - ../../bootstrap/dev
+  - ../sandbox
 patches:
   - path: dev-patch.yaml
   - path: ../../../apps/example/kube/dev-patch.yaml

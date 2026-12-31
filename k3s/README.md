@@ -26,6 +26,7 @@ base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 | `k3s/base/apps/`        | Register apps that run in local, dev and prod.                                                                                                     |
 | `k3s/base/monitoring/`  | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
 | `k3s/overlays/local/`   | Add k3d settings to the base, including the fake secret store, Docker address range and local etcd endpoints.                                      |
+| `k3s/overlays/sandbox/` | Add the gVisor RuntimeClass that local and dev share.                                                                                              |
 | `k3s/overlays/shared/`  | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
 | `k3s/overlays/dev/`     | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags.                                                                             |
 | `k3s/overlays/prod/`    | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main`.                                                  |
