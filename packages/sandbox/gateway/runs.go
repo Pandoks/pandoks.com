@@ -91,6 +91,7 @@ type runGateway struct {
 
 	devices    map[string]*device
 	deviceRuns map[string]*deviceRun
+	downloads  map[*ownedRun]context.CancelFunc // of cluster outputs
 }
 
 // runRecord is stored beside a run's files, but for a temporary sandbox only until its claim is known to exist.
@@ -149,6 +150,7 @@ func newRunGateway(kube *kubeClient, dataDir string, tools map[string]struct{}) 
 		writing:    make(map[string]string),
 		devices:    make(map[string]*device),
 		deviceRuns: make(map[string]*deviceRun),
+		downloads:  make(map[*ownedRun]context.CancelFunc),
 	}
 	if err := gw.loadDevices(); err != nil {
 		return nil, fmt.Errorf("load devices: %w", err)
@@ -239,11 +241,26 @@ func (gw *runGateway) gcOnce(ctx context.Context) {
 	active := slices.Collect(maps.Values(gw.inFlight))
 	active = slices.AppendSeq(active, maps.Keys(gw.deviceRuns))
 	deviceRuns := slices.Collect(maps.Values(gw.deviceRuns))
+	downloads := maps.Clone(gw.downloads)
 	gw.mu.Unlock()
 
 	for _, run := range deviceRuns {
 		if err := gw.verifyDeviceRun(ctx, run); err != nil && !isDenied(err) {
 			log.Printf("run gc: check workspace of device run=%q: %v", run.name, err)
+		}
+	}
+	for run, cancel := range downloads {
+		if run.Parent.Kind != "Sandbox" {
+			continue
+		}
+		parent, err := gw.getWorkspaceParent(ctx, run.Parent.Name, run.Parent.UID)
+		if err == nil {
+			err = gw.checkRun(parent, run.runRecord)
+		}
+		if isDenied(err) {
+			cancel()
+		} else if err != nil {
+			log.Printf("run gc: check workspace of downloading run=%q: %v", run.name, err)
 		}
 	}
 
@@ -280,7 +297,7 @@ func (gw *runGateway) gcOnce(ctx context.Context) {
 	}
 }
 
-// removeOrphan spares an output that is still uploading or was stored after hadOutput was read.
+// removeOrphan spares an output that is still being transferred or was stored after hadOutput was read.
 func (gw *runGateway) removeOrphan(name string, hadOutput bool) error {
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
@@ -288,6 +305,11 @@ func (gw *runGateway) removeOrphan(name string, hadOutput bool) error {
 	stored, err := gw.hasOutput(name)
 	if err != nil || uploading || stored != hadOutput {
 		return err
+	}
+	for run := range gw.downloads {
+		if run.name == name {
+			return nil
+		}
 	}
 	if err := gw.root.RemoveAll(name); err != nil {
 		return err
@@ -708,27 +730,13 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 		record.DeviceID = route
 	}
 	gw.mu.Lock()
-	gw.expireDeviceRuns()
-	var conflict error
-	if _, submitting := gw.inFlight[slot]; submitting {
-		conflict = errSubmitting
-	}
-	for name, run := range gw.deviceRuns {
-		if run.Parent.UID != caller.ref.UID || run.Tool != tool || run.status.Phase == phaseSucceeded {
-			continue
-		}
-		if run.SuspensionID != record.SuspensionID {
-			gw.dropDeviceRun(name)
-			continue
-		}
-		conflict = errBusy(name, run.runRecord)
-	}
-	if conflict == nil {
+	_, submitting := gw.inFlight[slot]
+	if !submitting {
 		gw.inFlight[slot] = runName
 	}
 	gw.mu.Unlock()
-	if conflict != nil {
-		return conflict
+	if submitting {
+		return errSubmitting
 	}
 	cleanup := true
 	defer func() {
@@ -740,6 +748,34 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 		delete(gw.inFlight, slot)
 		gw.mu.Unlock()
 	}()
+
+	// While the slot is held no newer run can be admitted, so any other suspension ID below is an older one.
+	if caller.isWorkspace() {
+		current, err := gw.getWorkspaceParent(r.Context(), caller.ref.Name, caller.ref.UID)
+		if err != nil {
+			return err
+		}
+		if current.annotations[annotationSuspensionID] != record.SuspensionID {
+			return errSuspended
+		}
+	}
+	gw.mu.Lock()
+	gw.expireDeviceRuns()
+	var conflict error
+	for name, run := range gw.deviceRuns {
+		if run.Parent.UID != caller.ref.UID || run.Tool != tool || run.status.Phase == phaseSucceeded {
+			continue
+		}
+		if run.SuspensionID != record.SuspensionID {
+			gw.dropDeviceRun(name)
+			continue
+		}
+		conflict = errBusy(name, run.runRecord)
+	}
+	gw.mu.Unlock()
+	if conflict != nil {
+		return conflict
+	}
 
 	existing, err := gw.kube.listClaims(r.Context(), labelParentUID+"="+caller.ref.UID)
 	if err != nil {
@@ -902,9 +938,33 @@ func (gw *runGateway) handleGetOutput(w http.ResponseWriter, r *http.Request, ca
 		return httpError{http.StatusConflict, "run output is only available after success"}
 	}
 	if run.deviceRun != nil {
-		r = r.WithContext(run.resultCtx)
+		return gw.serveRunFile(w, r.WithContext(run.resultCtx), run.name, "output")
 	}
-	return gw.serveRunFile(w, r, run.name, "output")
+	return gw.serveClusterOutput(w, r, run)
+}
+
+// serveClusterOutput lets gc and stopDownloads end the download, which would otherwise keep a deleted output on disk.
+func (gw *runGateway) serveClusterOutput(w http.ResponseWriter, r *http.Request, run *ownedRun) error {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	gw.mu.Lock()
+	gw.downloads[run] = cancel
+	gw.mu.Unlock()
+	defer func() {
+		gw.mu.Lock()
+		defer gw.mu.Unlock()
+		delete(gw.downloads, run)
+	}()
+	return gw.serveRunFile(w, r.WithContext(ctx), run.name, "output")
+}
+
+// stopDownloads requires gw.mu to be held and the run's files to be gone, so that no later download can open them.
+func (gw *runGateway) stopDownloads(name string) {
+	for run, cancel := range gw.downloads {
+		if run.name == name {
+			cancel()
+		}
+	}
 }
 
 func (gw *runGateway) handleDeleteRun(w http.ResponseWriter, r *http.Request, caller *runParent) error {
@@ -935,6 +995,9 @@ func (gw *runGateway) handleDeleteRun(w http.ResponseWriter, r *http.Request, ca
 	if err := gw.root.RemoveAll(run.name); err != nil {
 		return err
 	}
+	gw.mu.Lock()
+	gw.stopDownloads(run.name)
+	gw.mu.Unlock()
 	log.Printf("run deleted name=%q owner=%q", run.name, caller.ref.Name) // #nosec G706 -- name is validated DNS label and quoted
 	w.WriteHeader(http.StatusNoContent)
 	return nil
@@ -974,34 +1037,46 @@ func (gw *runGateway) runStatus(ctx context.Context, caller *runParent, run *own
 	if run.deviceRun != nil {
 		return run.deviceStatus, nil
 	}
-	stored, err := gw.hasOutput(run.name)
-	if err != nil {
-		return runStatusResponse{}, err
-	}
 	completed := runStatusResponse{Phase: phaseSucceeded, ExitCode: new(int), Reason: "Completed"}
-	if stored && run.Parent.Kind == "Sandbox" {
-		return completed, nil
+	if run.Parent.Kind == "Sandbox" {
+		if stored, err := gw.hasOutput(run.name); err != nil || stored {
+			return completed, err
+		}
 	}
 	claim := run.claim
 	if claim == nil {
+		var err error
 		claim, err = gw.kube.getClaim(ctx, run.name)
 		if errors.Is(err, errNotFound) {
 			settling, err := gw.isSettling(run.name)
-			if err == nil && (stored || !settling || run.SuspensionID != caller.annotations[annotationSuspensionID]) {
-				err = errRunNotFound
+			if err != nil {
+				return runStatusResponse{}, err
 			}
-			return runStatusResponse{Phase: phasePending}, err
+			// Read last, because the worker may store its output, which also ends settling, during the lookup.
+			stored, err := gw.hasOutput(run.name)
+			switch {
+			case err != nil:
+				return runStatusResponse{}, err
+			case stored && run.Parent.Kind == "Sandbox":
+				return completed, nil
+			case stored || !settling || run.SuspensionID != caller.annotations[annotationSuspensionID]:
+				return runStatusResponse{}, errRunNotFound
+			}
+			return runStatusResponse{Phase: phasePending}, nil
 		}
 		if err != nil {
 			return runStatusResponse{}, err
 		}
 	}
 	status, err := gw.claimStatus(ctx, claim)
-	// A worker that lost the reply to its upload fails after its output was stored.
-	if err == nil && stored && (status.Phase == phaseFailed || (status.ExitCode != nil && *status.ExitCode != 0)) {
-		return completed, nil
+	if err != nil || (status.Phase != phaseFailed && (status.ExitCode == nil || *status.ExitCode == 0)) {
+		return status, err
 	}
-	return status, err
+	// A worker that lost the reply to its upload fails after its output was stored, maybe during the lookup.
+	if stored, err := gw.hasOutput(run.name); err != nil || stored {
+		return completed, err
+	}
+	return status, nil
 }
 
 func (gw *runGateway) claimStatus(ctx context.Context, claim *sandboxClaim) (runStatusResponse, error) {
