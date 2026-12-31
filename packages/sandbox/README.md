@@ -6,11 +6,14 @@ named targets. `gateway/Dockerfile` builds `sandbox-gateway`. The API and SSH re
 `workspace-access` image from `gateway/cmd/workspace/Dockerfile`. Both browser workloads use the
 `workspace-ardia` sidecar image from `ardia/Dockerfile`.
 
-`pnpm` is a Corepack shim that needs registry egress on first use to fetch the version named in the
-repository's `packageManager` field. `claude` works the same way: its first run in each home
-directory downloads the pinned release (about 300 MB) through the gateway and checks its SHA-256, so
-the public images do not contain the binary. Manage sandboxes with
-[`pnpm cluster sandbox`](../../scripts/cluster/README.md#sandbox).
+Corepack provides `pnpm` and, in workspace images, `npm` and `npx`. First use can require registry
+access to download the version specified by the project's `packageManager` field. Offline, use
+Node's built-in `node --run test` to run a project's `test` script if its dependencies are
+available.
+
+The first `claude` run in each home directory downloads the pinned release (about 300 MB) through
+the gateway and checks its SHA-256, so the public images do not contain the binary. Manage sandboxes
+with [`pnpm cluster sandbox`](../../scripts/cluster/README.md#sandbox).
 
 ```sh
 pnpm --filter @pandoks.com/sandbox local:build
@@ -40,7 +43,9 @@ delete one first. Workspaces being suspended or deleted no longer count.
 Each profile has an on-demand pool with zero idle pods. `workspace-coding` includes Git, `gh`,
 Node.js, T3 Code (`t3`), Claude Code (`claude`), Codex (`codex`), and OpenCode (`opencode`). The
 other profiles add Blender (`workspace-blender`), FFmpeg and ffprobe (`workspace-video`), or
-Playwright Core (`workspace-web`).
+Playwright Core (`workspace-web`). The Blender workspace and worker use the pinned official build on
+amd64 and Ubuntu's Blender package on arm64. Check `blender --version` before switching
+architectures.
 
 The `web` profile starts Ardia in a separate container. It shares the workspace's loopback network
 but has its own display and no mounts for the agent's home, project or SSH keys. Connect over the
@@ -49,10 +54,9 @@ Chrome DevTools Protocol (CDP) at `http://127.0.0.1:9222`. In the workspace shel
 local app on `127.0.0.1`. Managed workspaces use the [workspace proxy](#gateway) on `:3129` for
 allowlisted public HTTPS. Offline claims have no external access.
 
-If you already have a `web` workspace or used the optional `ardia` profile or `workspace-ardia`
-template, save your work and create a new `web` workspace after upgrading. Resuming an older
-workspace keeps its original containers. Replace `firefox` tool grants with `ardia` in **Edit
-tools** or recreate temporary claims with `--tool ardia`.
+Managed workspaces keep the pod template and image references from creation. On resume, a tag can
+point to a newer build. If a workspace uses a branch tag, save a snapshot before deleting the
+branch. Once cleanup removes the image, the workspace may fail to resume.
 
 Agent CLIs can run concurrently in separate Git worktrees and share the pod's resources. Codex's
 command sandbox cannot create a nested user namespace under this gVisor configuration.
@@ -73,7 +77,8 @@ Sign in to Tailscale with your [invited account](../../k3s/README.md#workspace-a
 launch with your SSH public key and follow the SSH and desktop app instructions. Keep the private
 key local. Direct port forwarding doesn't supply the Tailscale identity the portal requires.
 
-You can also create a workspace through the API.
+You can also create a workspace through the API. Workspace requests accept JSON bodies up to 64 KiB
+(`413` if larger) and reject unknown fields (`400`).
 
 ```sh
 api=https://dev-workspaces.tailb2c81d.ts.net/api
@@ -116,8 +121,9 @@ credentials and send them to allowed hosts.
 
 - `POST` to `/suspend` or `/resume` under that path to stop or restart the pod.
 - `PUT` to `/keys` with `{"publicKeys":["ssh-ed25519 …"]}` replaces all keys (1–10, no sharing
-  between owners). The pod sees changes after the kubelet refreshes its Downward API volume. Suspend
-  to end existing sessions.
+  between owners). A running workspace can briefly report `starting` without restarting the pod. The
+  pod sees changes after the kubelet refreshes its Downward API volume. Suspend to end existing
+  sessions.
 - **`DELETE` the workspace itself to remove all its volumes and its SSH host key** (`204`).
 
 To prevent stale edits, include the `resourceVersion` from `GET /api/workspaces/{id}` in the JSON
@@ -510,7 +516,7 @@ alphabetical order, for example `{"tools":["ardia","video-frame"]}`.
 ```sh
 sandbox-run <tool> <input-path> <output-path>
 sandbox-run --detach <tool> [<input-path>]
-sandbox-run <tool> <input >output
+sandbox-run video-frame <clip.mp4 >first.png
 sandbox-run runs
 sandbox-run output <run-name> [<output-path>]
 sandbox-run <status|delete> <run-name>
