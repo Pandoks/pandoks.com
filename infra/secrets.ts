@@ -1,5 +1,4 @@
 import * as pulumi from '@pulumi/pulumi';
-import { isDev } from '@pandoks.com/infra/stack';
 
 const config = new pulumi.Config();
 
@@ -55,13 +54,6 @@ export const secrets = {
     },
     // NOTE: the key behind the CSR in infra/vps, generated once with vps.openssl.conf.
     HetznerOriginTlsKey: config.requireSecret('HetznerOriginTlsKey'),
-    sandboxGithub: isDev
-      ? {
-          AppId: config.require('SandboxGithubAppId'),
-          InstallationId: config.require('SandboxGithubInstallationId'),
-          PrivateKey: config.requireSecret('SandboxGithubPrivateKey')
-        }
-      : undefined,
     main: {
       // namespace
       // NOTE: names are <namespace><db-name><resource><var>, like MainMainPostgresSuperuserPassword

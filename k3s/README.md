@@ -29,7 +29,7 @@ base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 | `k3s/overlays/local/`    | Add k3d settings to the base, including the fake secret store, Docker address range, local etcd endpoints and one warm sandbox.                    |
 | `k3s/overlays/sandbox/`  | Add the sandbox platform that local and dev share: gVisor RuntimeClass, guardrails, gateway, templates and pools.                                  |
 | `k3s/overlays/shared/`   | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
-| `k3s/overlays/dev/`      | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags, and the sandbox gateway's LLM upstream and GitHub App.                      |
+| `k3s/overlays/dev/`      | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags, and the sandbox gateway's LLM upstream.                                     |
 | `k3s/overlays/prod/`     | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main`.                                                  |
 | `apps/<app>/kube/`       | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                    |
 
@@ -155,19 +155,6 @@ For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. 
 right after each package’s first publish on `main`. `maintenance.yaml` pulls every package
 anonymously, the sandbox e2e suite defaults to each package’s `:latest` image without its image
 flag, and dev pulls both without a pull secret.
-
-Only the `dev` stack requires `SandboxGithubAppId`, `SandboxGithubInstallationId` and the secret
-`SandboxGithubPrivateKey` (PEM). Install a GitHub App with read-only Contents permission on the
-chosen repositories, set the values, commit `Pulumi.dev.yaml`, and run `pulumi up --stack dev`
-before `deploy dev`. Pulumi publishes them for the `sandbox-github` ExternalSecret, and the gateway
-does not start until it has synced. After changing one, restart `sandbox-gateway`.
-
-```sh
-mise exec -- pulumi config set --stack dev SandboxGithubAppId '<app-id>'
-mise exec -- pulumi config set --stack dev SandboxGithubInstallationId '<installation-id>'
-mise exec -- pulumi config set --secret --raw --stack dev SandboxGithubPrivateKey < /path/to/private-key.pem
-mise exec -- pulumi up --stack dev
-```
 
 ### ArgoCD (prod)
 

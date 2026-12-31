@@ -6,7 +6,6 @@ readonly SANDBOX_DEFAULT_TTL='1h'
 SANDBOX_CONTEXT=''
 SANDBOX_CLEANUP_CLAIM=''
 SANDBOX_CHILD_PID=''
-SANDBOX_REPOSITORIES=''
 
 sandbox_kubectl() {
   kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" "$@"
@@ -31,14 +30,6 @@ sandbox_parse_duration() {
       die "Invalid --ttl '${sandbox_parse_duration_raw}' (use <N><s|m|h>, e.g. 30m, 1h)"
       ;;
   esac
-}
-
-sandbox_add_repository() {
-  [ $# -ge 2 ] || die "Missing value for --repo"
-  case "$2" in
-    '' | *[!A-Za-z0-9._-]*) die "Invalid --repo '$2' (use a repository name without the owner)" ;;
-  esac
-  SANDBOX_REPOSITORIES="${SANDBOX_REPOSITORIES:+${SANDBOX_REPOSITORIES},}$2"
 }
 
 sandbox_cleanup_on_exit() {
@@ -70,16 +61,12 @@ sandbox_submit_claim() {
   jq -n \
     --arg name "${SANDBOX_CLEANUP_CLAIM}" \
     --argjson ttl "${sandbox_submit_claim_ttl_s}" \
-    --arg repos "${SANDBOX_REPOSITORIES}" \
     --args '
       (($ARGS.positional | length) > 0) as $detach |
       {
         apiVersion: "extensions.agents.x-k8s.io/v1beta1",
         kind: "SandboxClaim",
-        metadata: (
-          { name: $name }
-          + (if $repos != "" then { annotations: { "sandbox.pandoks.com/github-repositories": $repos } } else {} end)
-        ),
+        metadata: { name: $name },
         spec: (
           {
             warmPoolRef: { name: (if $detach then "sandbox-run" else "sandbox" end) },
@@ -133,10 +120,6 @@ cmd_sandbox_create() {
       --ttl)
         [ $# -ge 2 ] || die "Missing value for --ttl"
         cmd_sandbox_create_ttl="$2"
-        shift 2
-        ;;
-      --repo)
-        sandbox_add_repository "$@"
         shift 2
         ;;
       help | --help | -h) usage_sandbox ;;
@@ -209,10 +192,6 @@ cmd_sandbox_run() {
       --ttl)
         [ $# -ge 2 ] || die "Missing value for --ttl"
         cmd_sandbox_run_ttl="$2"
-        shift 2
-        ;;
-      --repo)
-        sandbox_add_repository "$@"
         shift 2
         ;;
       help | --help | -h) usage_sandbox ;;

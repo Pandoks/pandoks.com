@@ -40,12 +40,7 @@ for (const [name, value] of Object.entries({
   MainMainValkeyAdminPassword: secrets.k8s.main.mainValkey.AdminPassword,
   MainMainValkeyClientPassword: secrets.k8s.main.mainValkey.ClientPassword,
   MainMainClickhouseAdminPassword: secrets.k8s.main.mainClickhouse.AdminPassword,
-  MainMainClickhouseClientPassword: secrets.k8s.main.mainClickhouse.ClientPassword,
-  ...(secrets.k8s.sandboxGithub && {
-    SandboxGithubAppId: secrets.k8s.sandboxGithub.AppId,
-    SandboxGithubInstallationId: secrets.k8s.sandboxGithub.InstallationId,
-    SandboxGithubPrivateKey: secrets.k8s.sandboxGithub.PrivateKey
-  })
+  MainMainClickhouseClientPassword: secrets.k8s.main.mainClickhouse.ClientPassword
 })) {
   createClusterSecret({ name, value });
 }

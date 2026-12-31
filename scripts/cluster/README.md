@@ -75,7 +75,7 @@ stack or AWS, since External Secrets Operator syncs every secret
 | Variable           | Description                                  |
 | ------------------ | -------------------------------------------- |
 | `${ImageRegistry}` | Container registry (local-registry or GHCR). |
-| `${ImageTag}`      | Image tag (latest or branch name).           |
+| `${ImageTag}`      | Image tag (latest or sanitized branch name). |
 | `${IsLocal}`       | `'true'` or `'false'` for conditional logic. |
 
 ## sandbox
@@ -102,11 +102,6 @@ gVisor sandboxes via `SandboxClaim`s in the `sandbox` namespace. It refuses `pro
 | `--detach`      | `run`           | Submit `<command>` to the cold `sandbox-run` pool without waiting.                                |
 | `--follow`/`-f` | `logs`          | Stream logs until the container exits.                                                            |
 | `--ttl`         | `create`, `run` | Absolute lifetime from claim creation (`<N><s\|m\|h>`, default `1h`). Expiry deletes the sandbox. |
-| `--repo`        | `create`, `run` | GitHub repository name without the owner. Repeat for each repository.                             |
-
-On dev, `--repo` grants every process in the sandbox read access to the named repositories in the
-GitHub App installation. Git over HTTPS uses the [gateway](../../packages/sandbox/README.md#gateway)
-automatically. Local records the names but has no GitHub App.
 
 `exec` and attached `run` always forward stdin. They allocate a TTY only when stdin and stdout are
 both terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal
@@ -127,7 +122,6 @@ inside the sandbox keeps running until the sandbox is deleted.
 
 ```sh
 ./scripts/cluster/main.sh sandbox local run --ttl 15m -- sh -c 'uname -a && git clone --depth 1 https://github.com/octocat/Hello-World.git /workspace/hello && ls /workspace/hello'
-./scripts/cluster/main.sh sandbox dev run --repo example -- git clone https://github.com/OWNER/example.git
 
 claim=$(./scripts/cluster/main.sh sandbox local run --detach --ttl 10m -- sh -c 'echo hello && uname -a')
 ./scripts/cluster/main.sh sandbox local logs "${claim}" --follow
