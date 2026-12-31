@@ -63,7 +63,20 @@ func fakeDocker(logPath string, args []string) int {
 			time.Sleep(slowProbe)
 		}
 		slots, _ := filepath.Glob(slotFile('*'))
-		_, _ = os.Stdout.WriteString(strings.Join(slots, "\n"))
+		filter := args[slices.Index(args, "--filter")+1]
+		for _, slot := range slots {
+			data, err := os.ReadFile(slot)
+			if err != nil {
+				continue
+			}
+			name, label, _ := strings.Cut(string(data), "\n")
+			switch {
+			case strings.HasPrefix(filter, "name=") && strings.HasPrefix(name, strings.TrimPrefix(filter, "name=")):
+				fmt.Println(name)
+			case filter == "label="+label:
+				fmt.Println(strings.Repeat(slot[len(slot)-1:], 64))
+			}
+		}
 		return 0
 	case "context":
 		if os.Getenv("FAKE_DOCKER") == "context-fail" {
@@ -78,12 +91,19 @@ func fakeDocker(logPath string, args []string) int {
 		}
 		name := args[slices.Index(args, "--name")+1]
 		slot := name[len(name)-1]
-		file, err := os.OpenFile(slotFile(slot), os.O_CREATE|os.O_EXCL, 0o600)
+		if strings.HasSuffix(name, "-gpu") {
+			slot = 'a'
+		}
+		file, err := os.OpenFile(slotFile(slot), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "Conflict. The container name %q is already in use by container\n", name)
 			return 1
 		}
+		_, _ = file.WriteString(name + "\n" + args[slices.Index(args, "--label")+1])
 		_ = file.Close()
+		if os.Getenv("FAKE_DOCKER") == "lost-create" {
+			return 1
+		}
 		_, _ = os.Stdout.WriteString(strings.Repeat(string(slot), 64) + "\n")
 		return 0
 	case "rm":
@@ -169,7 +189,7 @@ func TestRunJob(t *testing.T) {
 		{name: "container failure", tool: "video-frame", input: "clip", docker: "fail", wantError: "exit status 1", wantCalls: "create start rm"},
 		{name: "failed cleanup", tool: "video-frame", input: "clip", docker: "stuck", wantError: "removal of container is already in progress", wantCalls: "create start rm"},
 		{name: "lost lease stops the container", tool: "video-frame", input: "clip", docker: "hang", heartbeatStatus: http.StatusConflict, wantError: "heartbeat: HTTP 409", wantCalls: "create start rm"},
-		{name: "failed create removes nothing", tool: "video-frame", input: "clip", docker: "create-fail", wantError: "docker create", wantCalls: "create"},
+		{name: "failed create removes nothing", tool: "video-frame", input: "clip", docker: "create-fail", wantError: "docker create", wantCalls: "create ps"},
 		{name: "oversized output", tool: "video-frame", input: "clip", docker: "flood", wantError: "too large", wantCalls: "create start rm"},
 		{name: "truncated input", tool: "video-frame", input: "clip", truncateInput: true, wantError: "unexpected EOF", wantCalls: "create start rm"},
 		{name: "blender refuses scripts", tool: "blender", input: "import os", wantError: "not a .blend", wantCalls: "create rm"},
@@ -246,7 +266,7 @@ func TestRunJob(t *testing.T) {
 				name, rest, _ := strings.Cut(pinned, " ")
 				if name == "create" {
 					checkIsolation(t, test.tool, rest)
-				} else if !strings.HasSuffix(rest, testContainer) {
+				} else if name != "ps" && !strings.HasSuffix(rest, testContainer) {
 					t.Errorf("%s used something other than the created container: %q", name, call)
 				}
 				calls = append(calls, name)
@@ -256,6 +276,75 @@ func TestRunJob(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLostCreateReplyReleasesOnlyItsOwnSlot(t *testing.T) {
+	installFakeDocker(t, "")
+	docker, err := findDocker(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := newTestRunner(t, nil).cfg
+	cfg.Slots = 2
+	if _, err := docker.createContainer(t.Context(), cfg, "video-frame"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_DOCKER", "lost-create")
+	if _, err := docker.createContainer(t.Context(), cfg, "video-frame"); err == nil {
+		t.Fatal("accepted a missing create reply")
+	}
+	if err := docker.checkSlots(t.Context(), cfg, cfg.Slots-1); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Slots = 1
+	if err := docker.checkSlots(t.Context(), cfg, cfg.Slots-1); err == nil {
+		t.Fatal("removed the other job's container")
+	}
+}
+
+func TestGPUCanUseTheSlotFreedFirst(t *testing.T) {
+	installFakeDocker(t, "")
+	docker, err := findDocker(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := newTestRunner(t, nil).cfg
+	cfg.Slots, cfg.GPU = 2, true
+	first, err := docker.createContainer(t.Context(), cfg, "video-frame")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := docker.createContainer(t.Context(), cfg, "video-frame"); err != nil {
+		t.Fatal(err)
+	}
+	if err := docker.removeContainer(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		gpu, err := docker.createContainer(ctx, cfg, "blender-gpu")
+		if err != nil {
+			t.Fatal(err)
+		}
+		third := make(chan error, 1)
+		go func() {
+			_, err := docker.createContainer(ctx, cfg, "video-frame")
+			third <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-third:
+			t.Fatalf("third job returned before a slot opened: %v", err)
+		default:
+		}
+		if err := docker.removeContainer(ctx, gpu); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-third; err != nil {
+			t.Fatalf("third job after a slot opened: %v", err)
+		}
+	})
 }
 
 func TestGPUJobWaitsForCleanup(t *testing.T) {
@@ -308,7 +397,7 @@ func TestGPUJobWaitsForCleanup(t *testing.T) {
 
 	var calls []string
 	for _, call := range readCalls()[1:] {
-		if name := strings.Fields(call)[2]; name != "create" {
+		if name := strings.Fields(call)[2]; name != "create" && name != "ps" {
 			calls = append(calls, name)
 		}
 	}
@@ -337,7 +426,10 @@ func TestAbandonedContainerHoldsSlot(t *testing.T) {
 		}
 
 		polls := 0
-		r.http.Transport = transport(func(*http.Request) (int, string, error) {
+		r.http.Transport = transport(func(req *http.Request) (int, string, error) {
+			if path.Base(req.URL.Path) == "drain" {
+				return http.StatusNoContent, "", nil
+			}
 			polls++
 			return http.StatusForbidden, "", nil
 		})
@@ -483,6 +575,23 @@ func TestFullDiskStopsContainer(t *testing.T) {
 	}
 }
 
+func TestRegisterSendsCapacity(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, err := io.ReadAll(req.Body)
+		if err != nil || !bytes.Contains(body, []byte(`"slots":2`)) {
+			t.Errorf("registration = %s, %v, want two slots", body, err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"id":%q}`, testDevice)
+	}))
+	defer server.Close()
+	r := newTestRunner(t, server)
+	r.cfg.Slots = 2
+	if _, err := r.register(t.Context(), "render-box"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRedirectKeepsSecret(t *testing.T) {
 	redirected := false
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected = true }))
@@ -614,6 +723,9 @@ func TestPollRunsJobsInSlots(t *testing.T) {
 					case strings.HasSuffix(req.URL.Path, "/fail"):
 						failed++
 					case strings.HasSuffix(req.URL.Path, "/drain"):
+						if err := req.Context().Err(); err != nil {
+							t.Errorf("offline notice was already cancelled: %v", err)
+						}
 						drains++
 					}
 					return http.StatusNoContent, "", nil
@@ -651,8 +763,8 @@ func TestPollRunsJobsInSlots(t *testing.T) {
 				if err := <-stopped; isRefused(err) != test.wantRefuse || (err != nil) != test.wantRefuse {
 					t.Errorf("poll error = %v, want a refusal: %t", err, test.wantRefuse)
 				}
-				if (drains == 1) == test.wantCancel {
-					t.Errorf("announced %d drains, want one only for a graceful stop", drains)
+				if (test.wantRefuse && drains != 0) || (!test.wantRefuse && drains != 1) {
+					t.Errorf("announced %d drains, want one unless refused", drains)
 				}
 				if (canceled == 2) != test.wantCancel {
 					t.Errorf("canceled %d of the 2 running jobs, want all: %t", canceled, test.wantCancel)
@@ -724,13 +836,19 @@ func TestSlowSlotProbe(t *testing.T) {
 }
 
 func TestDrainRunsJobClaimedMeanwhile(t *testing.T) {
+	for _, after := range []time.Duration{time.Second, 3 * time.Second} {
+		t.Run(after.String(), func(t *testing.T) { testDrainDuringClaimOrJob(t, after) })
+	}
+}
+
+func testDrainDuringClaimOrJob(t *testing.T, after time.Duration) {
 	installFakeDocker(t, "")
 	docker, err := findDocker(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	synctest.Test(t, func(t *testing.T) {
-		accepting, drain := context.WithTimeout(t.Context(), time.Second)
+		accepting, drain := context.WithTimeout(t.Context(), after)
 		defer drain()
 		polls, ended := 0, false
 		drained := make(chan struct{})
@@ -848,6 +966,7 @@ func TestValidate(t *testing.T) {
 		{"image tag", config{Server: "https://example.com", VideoImage: "workspace-video:latest"}, false},
 		{"image flag", config{Server: "https://example.com", BlenderImage: "--privileged"}, false},
 		{"GPU without blender", config{Server: "https://example.com", VideoImage: testImage, GPU: true}, false},
+		{"GPU with blender", config{Server: "https://example.com", BlenderImage: testImage, GPU: true}, runtime.GOOS != "darwin"},
 		{"other runtime", config{Server: "https://example.com", VideoImage: testImage, Runtime: "runc"}, false},
 		{"only a coding image", config{Server: "https://example.com", CodingImage: testImage}, true},
 		{"coding image tag", config{Server: "https://example.com", CodingImage: "workspace-coding:latest"}, false},
@@ -874,7 +993,7 @@ func TestRunNeedsWritableOutputDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config{Server: "https://example.com", ID: testDevice, Secret: newSecret(), VideoImage: testImage, Slots: 1}
+	cfg := &config{Server: "https://runner.invalid", ID: testDevice, Secret: newSecret(), VideoImage: testImage, Slots: 1}
 	if err := errors.Join(cfg.save(file, path), os.Chmod(filepath.Dir(path), 0o500)); err != nil {
 		t.Fatal(err)
 	}
@@ -924,8 +1043,8 @@ func TestSavedPairing(t *testing.T) {
 	if err := os.WriteFile(path, withoutSlots, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := loadConfig(path); err != nil || got.Slots != 1 {
-		t.Fatalf("a pairing from before slots existed = %v, %v, want 1 slot", got, err)
+	if _, err := loadConfig(path); err == nil {
+		t.Fatal("accepted a pairing without a slot count")
 	}
 
 	if runtime.GOOS == "windows" {

@@ -103,7 +103,7 @@ func loadConfig(path string) (*config, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := &config{Slots: 1}
+	cfg := &config{}
 	if err := json.Unmarshal(data, cfg, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("%s is not a valid pairing; delete it and pair again: %w", path, err)
 	}

@@ -303,11 +303,13 @@ func TestDeviceRegistryStoresOnlyHashesAndSurvivesRestart(t *testing.T) {
 		t.Fatalf("revoked device after restart code=%d want 403", code)
 	}
 
-	if err := os.WriteFile(filepath.Join(h.dataDir, devicesFile), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := newRunGateway(h.gw.kube, h.dataDir, nil); err == nil {
-		t.Fatal("a corrupt registry must stop the gateway")
+	for _, invalid := range []string{"{", `{"dev-0123456789abcdef":{"name":"render-box"}}`} {
+		if err := os.WriteFile(filepath.Join(h.dataDir, devicesFile), []byte(invalid), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := newRunGateway(h.gw.kube, h.dataDir, nil); err == nil {
+			t.Fatalf("accepted invalid registry %s", invalid)
+		}
 	}
 }
 

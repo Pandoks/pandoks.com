@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +49,7 @@ bpy.context.scene.render.resolution_percentage = 5`
 )
 
 var (
+	errSlotsFull  = errors.New("all slots are occupied")
 	containerIDRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	localPipeRe   = regexp.MustCompile(`^npipe:////\./pipe/[^/\\]+$`)
 )
@@ -182,54 +184,90 @@ func (d docker) checkGPU(ctx context.Context, cfg *config) error {
 	return err
 }
 
-// checkSlots keeps the runner from claiming jobs while containers of a crashed or second runner hold every slot.
-func (d docker) checkSlots(ctx context.Context, cfg *config) error {
+// Count containers across processes, including those left by a crashed runner.
+func (d docker) checkSlots(ctx context.Context, cfg *config, maxOccupied int) error {
 	output, err := d.query(ctx, "ps", "--all", "--filter", "name="+cfg.containerName(""), "--format", "{{.Names}}")
 	if err != nil {
 		return err
 	}
-	if names := strings.Fields(string(output)); len(names) >= cfg.Slots {
-		return fmt.Errorf("containers %q hold every slot; if no other workspace-runner is running, remove them with docker rm --force", names)
+	if names := strings.Fields(string(output)); len(names) > maxOccupied {
+		return fmt.Errorf("%w by containers %q", errSlotsFull, names)
 	}
 	return nil
 }
 
 // createContainer waits for a free slot.
 func (d docker) createContainer(ctx context.Context, cfg *config, tool string) (string, error) {
-	slots := cfg.Slots
-	if tool == "blender-gpu" || tool == gpuCheck {
-		slots = 1 // the only GPU slot, which other tools take last
-	}
+	separateGPU := cfg.GPU && cfg.Slots > 1
+	gpu := separateGPU && (tool == "blender-gpu" || tool == gpuCheck)
 	for waiting := false; ; waiting = true {
+		if waiting {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(slotInterval):
+			}
+			if separateGPU {
+				if err := d.checkSlots(ctx, cfg, cfg.Slots-1); errors.Is(err, errSlotsFull) {
+					continue
+				} else if err != nil {
+					return "", err
+				}
+			}
+		}
+
 		var taken error
-		for slot := slots; slot > 0; slot-- {
-			container, err := d.createNamed(ctx, cfg, tool, cfg.containerName(strconv.Itoa(slot)))
-			if err == nil || !strings.Contains(err.Error(), "is already in use") {
-				return container, err
+		for slot := cfg.Slots; slot > 0; slot-- {
+			suffix := strconv.Itoa(slot)
+			if gpu {
+				suffix = "gpu"
+			}
+			container, err := d.createNamed(ctx, cfg, tool, cfg.containerName(suffix))
+			// The GPU name enforces exclusivity but must still count towards the shared limit.
+			if err == nil && separateGPU {
+				if taken = d.checkSlots(ctx, cfg, cfg.Slots); taken != nil {
+					if cleanup := d.removeContainer(ctx, container); cleanup != nil || !errors.Is(taken, errSlotsFull) {
+						return "", errors.Join(taken, cleanup)
+					}
+					break
+				}
+			}
+			if err == nil {
+				return container, nil
+			}
+			if !strings.Contains(err.Error(), "is already in use") {
+				return "", err
 			}
 			taken = err
+			if gpu {
+				break
+			}
 		}
 		if !waiting {
-			log.Printf("%s waits for a slot; if no other workspace-runner is running, remove the container with docker rm --force: %v", tool, taken)
-		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(slotInterval):
+			log.Printf("%s waits for a slot: %v", tool, taken)
 		}
 	}
 }
 
 func (d docker) createNamed(ctx context.Context, cfg *config, tool, name string) (string, error) {
-	output, err := d.output(ctx, slices.Insert(cfg.createArgs(tool), 1, "--name", name)...)
-	if err != nil {
+	label := "workspace-runner.create=" + rand.Text()
+	output, err := d.output(ctx, slices.Insert(cfg.createArgs(tool), 1, "--name", name, "--label", label)...)
+	container := strings.TrimSpace(string(output))
+	if err == nil && containerIDRe.MatchString(container) {
+		return container, nil
+	}
+	if err == nil {
+		err = fmt.Errorf("docker create returned an invalid container ID %q", container)
+	} else if strings.Contains(err.Error(), "is already in use") {
 		return "", err
 	}
-	container := strings.TrimSpace(string(output))
-	if !containerIDRe.MatchString(container) {
-		return "", fmt.Errorf("docker create returned an invalid container ID %q", container)
+
+	// A lost reply can leave a container behind. The slot name alone might now belong to another job.
+	found, lookupErr := d.output(ctx, "ps", "--all", "--quiet", "--no-trunc", "--filter", "label="+label)
+	if id := strings.TrimSpace(string(found)); lookupErr == nil && containerIDRe.MatchString(id) {
+		return "", errors.Join(err, d.removeContainer(ctx, id))
 	}
-	return container, nil
+	return "", errors.Join(err, lookupErr)
 }
 
 func (d docker) removeContainer(ctx context.Context, container string) error {
