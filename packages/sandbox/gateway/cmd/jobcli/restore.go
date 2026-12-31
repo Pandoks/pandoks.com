@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -180,7 +181,9 @@ func checkManifest(ctx context.Context, name string) (files int, err error) {
 		return 0, err
 	}
 	defer func() { _ = manifest.Close() }()
-	root, err := os.OpenRoot(filepath.Dir(name))
+	// NOTE: filepath.Dir would clean "link/.." into a directory other than the manifest's.
+	directory, _ := filepath.Split(name)
+	root, err := os.OpenRoot(cmp.Or(directory, "."))
 	if err != nil {
 		return 0, err
 	}

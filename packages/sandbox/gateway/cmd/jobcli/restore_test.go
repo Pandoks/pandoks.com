@@ -37,16 +37,21 @@ func TestRestoreChecksLocalFilesFirst(t *testing.T) {
 	write(t, dir, "library.sql", "CREATE TABLE photos ();")
 	write(t, dir, "blank.sql", " \n")
 	write(t, dir, "photos/one.jpg", "original")
+	write(t, dir, "one.jpg", "original")
+	write(t, dir, "backup/one.jpg", "changed")
+	write(t, dir, "backup/children/two.jpg", "original")
 	for link, target := range map[string]string{
 		"photos/link.jpg": "one.jpg",
 		"album":           "photos",
 		"outside":         outside,
+		"view":            "backup/children",
 	} {
 		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	original := fmt.Sprintf("%x", sha256.Sum256([]byte("original")))
+	write(t, dir, "backup/SHA256SUMS", original+"  one.jpg\n")
 	t.Setenv("PATH", "")
 
 	for _, test := range []struct {
@@ -67,6 +72,7 @@ func TestRestoreChecksLocalFilesFirst(t *testing.T) {
 		{name: "trailing dot", manifest: original + "  photos/one.jpg/.\n", want: "not a plain file path"},
 		{name: "malformed line", manifest: original + "  photos/one.jpg\nphotos/listed-name-sentinel.jpg\n", want: "line 2 is not sha256sum output"},
 		{name: "empty manifest", manifest: "\n", want: "line 1 is not sha256sum output"},
+		{name: "manifest path through a link's parent", options: []string{"--manifest", filepath.Join(dir, "view") + "/../SHA256SUMS"}, want: "1 of 1 files failed, first line 1: the SHA-256 differs"},
 		{name: "blank SQL check", options: []string{"--check", filepath.Join(dir, "blank.sql")}, want: "--check is empty"},
 		{name: "unset SQL check", options: []string{"--check", ""}, want: "must not be empty"},
 		{name: "image tag", options: []string{"--image", "postgres:16-alpine"}, want: "--image must be"},
