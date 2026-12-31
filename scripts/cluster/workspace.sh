@@ -20,35 +20,45 @@ workspace_save() {
   # shellcheck disable=SC2016 # expands in the workspace
   workspace_restic backup --host "$1" --stdin-filename "${WORKSPACE_ARCHIVE}" --stdin-from-command -- \
     ssh -T -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 "$1" '
-      cd / && entries=$(find workspace home/sandbox -mindepth 1 -maxdepth 1) || exit 1
-      [ -n "${entries}" ] || { echo "Workspace has no files to save" >&2; exit 1; }
-      find workspace home/sandbox -mindepth 1 -maxdepth 1 -print0 | tar --null -T - -cf -
+      cd / || exit 1
+      [ -n "$(find workspace home/sandbox ! -type d ! -type s -print -quit)" ] \
+        || { echo "Workspace has no files to save" >&2; exit 1; }
+      tar -cf - workspace home/sandbox
       [ $? -le 1 ]'
 }
 
 workspace_restore() {
+  # NOTE: the workspace user can't chmod the two mount points, so tar skips their own entries.
   # NOTE: a dropped connection kills restic before it can unlock, and a stale lock blocks pruning.
   # shellcheck disable=SC2016 # expands in the workspace
   workspace_restore_dump_status=$({
     {
       if workspace_restic dump --no-lock "$1" "${WORKSPACE_ARCHIVE}"; then echo 0 >&3; else echo 1 >&3; fi
-    } | ssh -T -o ServerAliveInterval=15 "$2" '
+    } | ssh -T -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 "$2" '
       cd / && entries=$(find workspace home/sandbox -mindepth 1 -maxdepth 1) || exit 1
       [ -z "${entries}" ] || { echo "Workspace already has files" >&2; exit 1; }
-      tar -xpf -' >&2
+      tar -xpkf - --anchored --no-recursion --exclude=workspace --exclude=home/sandbox' >&2
   } 3>&1) && [ "${workspace_restore_dump_status}" = 0 ]
 }
 
 cmd_workspace_init() {
   [ $# -eq 0 ] || usage_workspace 1
+  [ ! -e "${WORKSPACE_RECOVERY_DIR}" ] || die "${WORKSPACE_RECOVERY_DIR} already exists"
   mkdir -p "${HOME}/.pandoks"
-  mkdir -m 700 "${WORKSPACE_RECOVERY_DIR}"
+  # NOTE: restic can't resume a partial init, so stage it. Moving by parent fails if another init won.
+  cmd_workspace_init_staging=$(mktemp -d "${WORKSPACE_RECOVERY_DIR}.XXXXXX")
+  cmd_workspace_init_dir="${cmd_workspace_init_staging}/${WORKSPACE_RECOVERY_DIR##*/}"
+  mkdir -m 700 "${cmd_workspace_init_dir}"
   (
     umask 077
     dd if=/dev/urandom bs=32 count=1 2> /dev/null | od -An -tx1 | tr -d '[:space:]' \
-      > "${WORKSPACE_RECOVERY_DIR}/password"
+      > "${cmd_workspace_init_dir}/password"
   )
-  workspace_restic init
+  restic --repo "${cmd_workspace_init_dir}/repository" \
+    --password-file "${cmd_workspace_init_dir}/password" --no-cache --quiet init
+  mv "${cmd_workspace_init_dir}" "${HOME}/.pandoks/"
+  rmdir "${cmd_workspace_init_staging}"
+  log_ok "Created ${WORKSPACE_RECOVERY_DIR}"
   log_warn "Copy ${WORKSPACE_RECOVERY_DIR}/password to your password manager. Snapshots can't be read without it."
 }
 
@@ -61,6 +71,8 @@ cmd_workspace_save() {
 cmd_workspace_watch() {
   [ $# -eq 1 ] || usage_workspace 1
   workspace_check_alias "$1"
+  workspace_restic cat config --no-lock > /dev/null \
+    || die "Can't open the snapshot repository. If you haven't created it, run 'workspace init'."
   # NOTE: restic handles Ctrl-C and exits normally, so without a trap the loop would keep going.
   trap 'exit 130' INT
   while :; do

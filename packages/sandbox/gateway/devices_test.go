@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -167,6 +168,40 @@ func (h *runTestHarness) waitTransfers(t *testing.T, want int) {
 		if time.Now().After(deadline) {
 			t.Fatalf("transfer slots in use=%d want %d", len(h.gw.sem), want)
 		}
+	}
+}
+
+// interceptLookups must precede any request; each call of holdNext makes one workspace lookup wait for release, after closing held.
+func (h *runTestHarness) interceptLookups(t *testing.T) (holdNext func() (held <-chan struct{}, release func())) {
+	t.Helper()
+	type hold struct{ held, released chan struct{} }
+	holds := make(chan hold, 1)
+	h.kubeSrv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, sandboxesPath) {
+			select {
+			case next := <-holds:
+				close(next.held)
+				<-next.released
+			default:
+			}
+		}
+		h.serveKube(w, r)
+	})
+	return func() (<-chan struct{}, func()) {
+		next := hold{make(chan struct{}), make(chan struct{})}
+		release := sync.OnceFunc(func() { close(next.released) })
+		t.Cleanup(release)
+		holds <- next
+		return next.held, release
+	}
+}
+
+func waitFor(t *testing.T, event <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-event:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the workspace lookup never started")
 	}
 }
 
@@ -704,6 +739,157 @@ func TestStalledTransfersEndWithTheRun(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRunEndingDuringPublicationLeavesTheSharedConnectionUsable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end      func(*testing.T, *runTestHarness, testDevice, string)
+		wantCode int
+	}{
+		"lease expired": {func(_ *testing.T, h *runTestHarness, _ testDevice, run string) {
+			h.age(func() {
+				h.gw.deviceRuns[run].leaseUntil = time.Now()
+				h.gw.expireDeviceRuns()
+			})
+		}, http.StatusConflict},
+		"revoked": {func(t *testing.T, h *runTestHarness, dev testDevice, _ string) {
+			if code, _ := h.deviceReq(t, http.MethodDelete, "/api/devices/"+dev.id, aliceLogin, "", nil); code != http.StatusNoContent {
+				t.Fatalf("revoke code=%d want 204", code)
+			}
+		}, http.StatusForbidden},
+	} {
+		for _, output := range []string{"png", ""} {
+			t.Run(fmt.Sprintf("%s with %d bytes", name, len(output)), func(t *testing.T) {
+				h := newRunTestHarness(t, "blender")
+				holdNextLookup := h.interceptLookups(t)
+				claim := func(workspace, owner string) (testDevice, string) {
+					dev := h.pairOnline(t, owner, "render-box", "blender")
+					h.addOwnedWorkspace(workspace, owner, "blender")
+					h.assign(workspace, "blender", dev.id)
+					run := h.mustSubmit(t, workspace, "blender", "scene")
+					h.mustClaim(t, dev, run, "blender")
+					return dev, run
+				}
+				alice, aliceRun := claim("ws-a", aliceLogin)
+				bob, bobRun := claim("ws-b", bobLogin)
+
+				authenticating, authenticate := holdNextLookup()
+				uploaded := make(chan int, 1)
+				go func() {
+					code, _ := h.runnerReq(t, alice, http.MethodPut, "/runs/"+aliceRun+"/output", output)
+					uploaded <- code
+				}()
+				waitFor(t, authenticating)
+				publishing, publish := holdNextLookup()
+				authenticate()
+				waitFor(t, publishing)
+				tc.end(t, h, alice, aliceRun)
+				h.wantNoFiles(t, aliceRun)
+				publish()
+				if code := <-uploaded; code != tc.wantCode {
+					t.Errorf("output of an ended run code=%d want %d", code, tc.wantCode)
+				}
+				h.wantNoFiles(t, aliceRun)
+
+				for range 2 {
+					if code, body := h.runnerReq(t, bob, http.MethodPost, "/runs/"+bobRun+"/heartbeat", ""); code != http.StatusNoContent {
+						t.Errorf("another user's heartbeat on the shared connection code=%d body=%s want 204", code, body)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRejectedDuplicateNeverReplacesAnUnverifiedOutput(t *testing.T) {
+	h := newRunTestHarness(t, "blender")
+	holdNextLookup := h.interceptLookups(t)
+	dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
+	h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
+	h.assign("ws-a", "blender", dev.id)
+	run := h.mustSubmit(t, "ws-a", "blender", "scene")
+	h.mustClaim(t, dev, run, "blender")
+	setAPI := func(failPath string) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.failPath = failPath
+	}
+	upload := func(body io.Reader) <-chan int {
+		uploaded := make(chan int, 1)
+		go func() {
+			code, _ := h.deviceReq(t, http.MethodPut, "/api/runner/"+dev.id+"/runs/"+run+"/output", dev.owner, dev.token, body)
+			uploaded <- code
+		}()
+		return uploaded
+	}
+
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	first := upload(reader)
+	_, _ = writer.Write([]byte("first"))
+	h.waitTransfers(t, 1)
+	authenticating, authenticate := holdNextLookup()
+	duplicate := upload(strings.NewReader("duplicate"))
+	waitFor(t, authenticating)
+	setAPI(sandboxesPath)
+	_ = writer.Close()
+	if code := <-first; code != http.StatusNoContent {
+		t.Fatalf("output during an API outage code=%d want 204", code)
+	}
+	setAPI("")
+	authenticate()
+	if code := <-duplicate; code != http.StatusConflict {
+		t.Errorf("duplicate output code=%d want 409", code)
+	}
+
+	h.start(t, "blender")
+	h.wantStatus(t, "ws-a", run, "Running", "VerifyingOutput")
+	h.gw.gcOnce(context.Background())
+	h.wantOutput(t, "ws-a", run, "first")
+	h.start(t, "blender")
+	h.wantOutput(t, "ws-a", run, "first")
+}
+
+func TestCheckFromBeforeSuccessKeepsAResultDownload(t *testing.T) {
+	const size = 32 << 20
+	h := newRunTestHarness(t, "blender")
+	holdNextLookup := h.interceptLookups(t)
+	dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
+	h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
+	h.assign("ws-a", "blender", dev.id)
+	run := h.mustSubmit(t, "ws-a", "blender", "scene")
+	h.mustClaim(t, dev, run, "blender")
+
+	checking, check := holdNextLookup()
+	heartbeat := make(chan int, 1)
+	go func() {
+		code, _ := h.runnerReq(t, dev, http.MethodPost, "/runs/"+run+"/heartbeat", "")
+		heartbeat <- code
+	}()
+	waitFor(t, checking)
+	if code, _ := h.deviceReq(t, http.MethodPut, "/api/runner/"+dev.id+"/runs/"+run+"/output", dev.owner, dev.token, &zeroReader{remaining: size}); code != http.StatusNoContent {
+		t.Fatalf("output code=%d want 204", code)
+	}
+	h.annotate("ws-a", annotationSuspensionID, "after-success")
+
+	req, err := http.NewRequest(http.MethodGet, h.workspaceSrv.URL+"/v1/runs/"+run+"/output", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer runs-ws-a")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	h.waitTransfers(t, 1)
+	check()
+	if code := <-heartbeat; code != http.StatusConflict {
+		t.Errorf("heartbeat of a finished run code=%d want 409", code)
+	}
+	if read, err := io.Copy(io.Discard, resp.Body); err != nil || read != size {
+		t.Errorf("download got %d of %d bytes, err=%v", read, size, err)
 	}
 }
 

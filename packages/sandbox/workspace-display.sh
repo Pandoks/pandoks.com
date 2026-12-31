@@ -14,7 +14,8 @@ die() {
 
 server_pid() {
   read -r server_pid_value 2> /dev/null < "${PID_FILE}" || return 1
-  [ "$(readlink "/proc/${server_pid_value}/exe")" = "$(command -v Xtigervnc)" ] || return 1
+  server_pid_exe=$(readlink "/proc/${server_pid_value}/exe") || return 1
+  [ "${server_pid_exe}" = "$(readlink -f "$(command -v Xtigervnc)")" ] || return 1
   grep -Fqxz -- "${VNC_SOCKET}" "/proc/${server_pid_value}/cmdline" 2> /dev/null || return 1
   printf '%s\n' "${server_pid_value}"
 }
@@ -52,7 +53,7 @@ if [ "$1" = start ]; then
   # Openbox exits by itself when one already manages the display.
   setsid openbox >> "${DISPLAY_DIR}/openbox.log" 2>&1 < /dev/null 9>&- &
 elif pid=$(server_pid); then
-  kill "${pid}"
+  kill "${pid}" 2> /dev/null || ! server_pid > /dev/null || die "cannot stop Xtigervnc ${pid}"
   while server_pid > /dev/null; do
     sleep 0.1
   done

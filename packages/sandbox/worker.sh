@@ -17,7 +17,7 @@ gateway_curl() {
   gateway_curl_token=$(cat "${TOKEN_FILE}")
   [ -n "${gateway_curl_token}" ] || die 'empty gateway token'
 
-  curl -fsS --noproxy '*' --proto =http --connect-timeout 5 \
+  curl -sS --fail-with-body --noproxy '*' --proto =http --connect-timeout 5 \
     --retry 5 --retry-connrefused --retry-max-time 30 \
     -H @/dev/fd/3 "$@" 3<< EOF
 Authorization: Bearer ${gateway_curl_token}
@@ -26,7 +26,11 @@ EOF
 
 [ $# -ge 1 ] || die 'missing command' 2
 
-gateway_curl -o "${RUN_INPUT}" "${GATEWAY_URL}/input"
+gateway_curl -o "${RUN_INPUT}" "${GATEWAY_URL}/input" || {
+  input_status=$?
+  [ "${input_status}" -ne 22 ] || cat "${RUN_INPUT}" >&2
+  exit "${input_status}"
+}
 "$@"
 if [ -L "${RUN_OUTPUT}" ] || [ ! -f "${RUN_OUTPUT}" ]; then
   die "expected regular file at ${RUN_OUTPUT}"
