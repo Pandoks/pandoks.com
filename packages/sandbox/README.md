@@ -280,9 +280,10 @@ HTTPS access, can keep running until terminated. `sandbox-run delete <run-name>`
 access is revoked.
 
 Each workspace can have one active or failed run **per tool**. Successful results free that slot.
-Cluster workers have a [separate quota](../../k3s/overlays/sandbox/quota.yaml) from workspaces,
-temporary agents and their warm pods. Each group can request up to 2 CPUs and 2 GiB across eight
-pods. Both share ephemeral storage. Grants reserve no capacity.
+Cluster workers can request up to 2 CPUs and 2 GiB in total. Workspaces, temporary agents and their
+warm pods can request up to 2.25 CPUs and 2.25 GiB in total. Each group has its own
+[eight-pod quota](../../k3s/overlays/sandbox/quota.yaml). Both share ephemeral storage. Grants
+reserve no capacity.
 
 The gateway keeps successful outputs without a time limit. It returns `507` if a new run would
 exceed 64 stored runs or 2 GiB across your workspaces, or the shared 3.5 GiB budget. Admission
@@ -405,9 +406,12 @@ then add the new ID to your pool or update your pins.
 A running job keeps its original deadline across a gateway restart if its next heartbeat reaches the
 gateway before its 30-second lease expires. A restart can interrupt an input download or output
 upload and fail the job. Queued jobs allow 30 seconds for the device to reconnect. A restart also
-loses failure reports and submissions the gateway has yet to accept. If status shows
-`VerifyingOutput`, the gateway has the file and needs to recheck the grant. Wait for `Succeeded`
-before suspending.
+loses failure reports and submissions the gateway has yet to accept.
+
+While Kubernetes grant checks are unavailable, the gateway accepts heartbeats, failure reports and
+output uploads for claimed jobs but blocks new claims, input downloads and result access. If status
+shows `VerifyingOutput`, the gateway has the file and needs to recheck the grant. Wait for
+`Succeeded` before suspending.
 
 A machine owner can inspect the jobs on that machine, so the gateway sends each device only its
 owner's work.
