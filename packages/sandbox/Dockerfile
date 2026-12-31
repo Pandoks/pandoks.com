@@ -1,7 +1,7 @@
 FROM node:24.22.2-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9
 
 # renovate: datasource=github-releases depName=cli/cli
-ARG GH_VERSION=v2.107.0
+ARG GH_VERSION=v2.108.0
 
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
 ARG CLAUDE_CODE_VERSION=2.1.346
