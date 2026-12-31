@@ -34,7 +34,7 @@ jobs:
         env:
           PACKAGE: ${{ matrix.package }}
         run: |
-          git rev-parse "HEAD:packages/${PACKAGE}" "HEAD:k3s/base/core/${PACKAGE}.yaml" HEAD:packages/e2e \
+          git rev-parse "HEAD:packages/${PACKAGE}" HEAD:k3s HEAD:packages/e2e \
             HEAD:scripts/cluster HEAD:scripts/lib HEAD:.github/workflows/e2e.yaml HEAD:.github/actions/setup-mise \
             HEAD:docker-compose.yaml HEAD:go.work HEAD:go.work.sum HEAD:mise.toml > "${RUNNER_TEMP}/suite-inputs"
           echo "${ImageOS} ${ImageVersion}" >> "${RUNNER_TEMP}/suite-inputs"

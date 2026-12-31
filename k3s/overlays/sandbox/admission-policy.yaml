@@ -1,0 +1,53 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: require-sandbox-gvisor
+spec:
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: has(object.spec.runtimeClassName) && object.spec.runtimeClassName == 'gvisor'
+      message: pods in the sandbox namespace must set spec.runtimeClassName to gvisor
+    - expression: has(object.spec.automountServiceAccountToken) && object.spec.automountServiceAccountToken == false
+      message: pods in the sandbox namespace must set spec.automountServiceAccountToken to false
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: require-sandbox-gvisor
+spec:
+  policyName: require-sandbox-gvisor
+  validationActions:
+    - Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: sandbox
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: require-sandbox-unmanaged-network
+spec:
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [extensions.agents.x-k8s.io]
+        apiVersions: ['*']
+        operations: [CREATE, UPDATE]
+        resources: [sandboxtemplates]
+  validations:
+    - expression: object.spec.networkPolicyManagement == 'Unmanaged'
+      message: SandboxTemplate must set spec.networkPolicyManagement to Unmanaged
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: require-sandbox-unmanaged-network
+spec:
+  policyName: require-sandbox-unmanaged-network
+  validationActions:
+    - Deny

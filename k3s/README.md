@@ -16,21 +16,22 @@ overlay includes that bootstrap configuration again, plus the resources that use
 `k3s/base/` holds resources common to all environments. Under `k3s/overlays/`, local imports the
 base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 
-| Path from the repo root | What goes here                                                                                                                                     |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `k3s/bootstrap/core/`   | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress.    |
-| `k3s/bootstrap/local/`  | Add k3d prerequisites. Currently imports only the shared controllers.                                                                              |
-| `k3s/bootstrap/dev/`    | Add dev prerequisites, including the system upgrade CRDs.                                                                                          |
-| `k3s/bootstrap/prod/`   | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                      |
-| `k3s/base/core/`        | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
-| `k3s/base/apps/`        | Register apps that run in local, dev and prod.                                                                                                     |
-| `k3s/base/monitoring/`  | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
-| `k3s/overlays/local/`   | Add k3d settings to the base, including the fake secret store, Docker address range and local etcd endpoints.                                      |
-| `k3s/overlays/sandbox/` | Add the gVisor RuntimeClass that local and dev share.                                                                                              |
-| `k3s/overlays/shared/`  | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
-| `k3s/overlays/dev/`     | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags.                                                                             |
-| `k3s/overlays/prod/`    | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main`.                                                  |
-| `apps/<app>/kube/`      | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                    |
+| Path from the repo root  | What goes here                                                                                                                                     |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `k3s/bootstrap/core/`    | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress.    |
+| `k3s/bootstrap/local/`   | Add k3d prerequisites: the shared controllers and `k3s/bootstrap/sandbox/`.                                                                        |
+| `k3s/bootstrap/dev/`     | Add dev prerequisites, including the system upgrade CRDs and `k3s/bootstrap/sandbox/`.                                                             |
+| `k3s/bootstrap/sandbox/` | Install the agent-sandbox controller for local and dev.                                                                                            |
+| `k3s/bootstrap/prod/`    | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                      |
+| `k3s/base/core/`         | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
+| `k3s/base/apps/`         | Register apps that run in local, dev and prod.                                                                                                     |
+| `k3s/base/monitoring/`   | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
+| `k3s/overlays/local/`    | Add k3d settings to the base, including the fake secret store, Docker address range, local etcd endpoints and one warm sandbox (`sandbox/`).       |
+| `k3s/overlays/sandbox/`  | Add the sandbox platform that local and dev share: gVisor RuntimeClass, guardrails, gateway, templates and pools.                                  |
+| `k3s/overlays/shared/`   | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
+| `k3s/overlays/dev/`      | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags, and the sandbox gateway's LLM upstream.                                     |
+| `k3s/overlays/prod/`     | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main`.                                                  |
+| `apps/<app>/kube/`       | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                    |
 
 To add an app, list its manifests in `apps/<app>/kube/kustomization.yaml` and register the directory
 once in [k3s/base/apps/kustomization.yaml](base/apps/kustomization.yaml).
@@ -149,7 +150,17 @@ kubectl --context <tailscale-context> get pods
 ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first.
+For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Make
+`ghcr.io/pandoks/sandbox` and `ghcr.io/pandoks/sandbox-gateway` public in GitHub Packages settings
+right after each package’s first publish on `main`. `maintenance.yaml` pulls every package
+anonymously, the sandbox e2e suite defaults to each package’s `:latest` image without its image
+flag, and dev pulls both without a pull secret.
+
+On dev, sandbox pods stay `Pending` until a node is labeled and tainted `role=sandbox`. That host
+also needs the `runsc` containerd runtime and a firewall equivalent to the k3d hook in
+[scripts/cluster/k3d.sh](../scripts/cluster/k3d.sh), which drops IPv6 and ICMP from `cni0`.
+`infra/vps` doesn't provision one yet; [#359](https://github.com/Pandoks/pandoks.com/pull/359) adds
+that hardware separately.
 
 ### ArgoCD (prod)
 

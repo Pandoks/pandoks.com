@@ -12,3 +12,8 @@ misconfigurations:
     paths:
       - base/core/postgres.yaml
     statement: Patroni endpoint-DCS leader election requires endpoints write
+  # KSV-0108: Tailscale operator egress requires an ExternalName Service whose externalName the operator overwrites with its headless proxy Service.
+  - id: AVD-KSV-0108
+    paths:
+      - overlays/dev/sandbox-gateway.yaml
+    statement: Tailscale Kubernetes Operator egress Service requires type ExternalName

@@ -10,16 +10,17 @@ scripts—no Bash-specific features are required.
 ./scripts/cluster/main.sh <command> [subcommand] [options]
 ```
 
-Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, or `deploy` to view
-detailed options. Package scripts in `package.json` are wired directly to
+Use `help`, `--help`, or `-h` at the top level or with `k3d`, `k3d deps`, `deploy`, or `sandbox` to
+view detailed options. Package scripts in `package.json` are wired directly to
 `./scripts/cluster/main.sh`, so you can invoke everything via `pnpm` as well.
 
 ## Top-Level Commands
 
-| Command  | Description                                       |
-| -------- | ------------------------------------------------- |
-| `k3d`    | Manage the local k3d cluster and dependencies.    |
-| `deploy` | Deploy environment overlay (local, dev, or prod). |
+| Command   | Description                                       |
+| --------- | ------------------------------------------------- |
+| `k3d`     | Manage the local k3d cluster and dependencies.    |
+| `deploy`  | Deploy environment overlay (local, dev, or prod). |
+| `sandbox` | Manage isolated gVisor sandboxes (local or dev).  |
 
 ## k3d Subcommands
 
@@ -74,10 +75,59 @@ stack or AWS, since External Secrets Operator syncs every secret
 | Variable           | Description                                  |
 | ------------------ | -------------------------------------------- |
 | `${ImageRegistry}` | Container registry (local-registry or GHCR). |
-| `${ImageTag}`      | Image tag (latest or branch name).           |
+| `${ImageTag}`      | Image tag (latest or sanitized branch name). |
 | `${IsLocal}`       | `'true'` or `'false'` for conditional logic. |
 
+## sandbox
+
+`sandbox` creates, executes commands in, inspects, streams logs from, lists, and deletes isolated
+gVisor sandboxes via `SandboxClaim`s in the `sandbox` namespace. It refuses `prod`.
+
+```sh
+./scripts/cluster/main.sh sandbox <local|dev> <subcommand> [options] [args...]
+```
+
+| Subcommand | Description                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `create`   | Claim a sandbox from the warm pool, wait until Ready, and print only its name to stdout.                          |
+| `exec`     | Run a command in a sandbox and return its exit code.                                                              |
+| `run`      | Run a command or shell in a new sandbox and delete it on exit, or submit with `--detach` and print only its name. |
+| `status`   | Print JSON status (`name`, `pod`, `phase`, `exitCode`, `reason`, `message`, `expiresAt`).                         |
+| `logs`     | Print or `--follow` container logs for a sandbox.                                                                 |
+| `list`     | Print active claims (`NAME`, `READY`, `CREATED`, `EXPIRES`).                                                      |
+| `delete`   | Delete a claim and wait until its backing pod is gone.                                                            |
+
+| Option          | Subcommands     | Description                                                                                       |
+| --------------- | --------------- | ------------------------------------------------------------------------------------------------- |
+| `--detach`      | `run`           | Submit `<command>` to the cold `sandbox-run` pool without waiting.                                |
+| `--follow`/`-f` | `logs`          | Stream logs until the container exits.                                                            |
+| `--ttl`         | `create`, `run` | Absolute lifetime from claim creation (`<N><s\|m\|h>`, default `1h`). Expiry deletes the sandbox. |
+
+`exec` and attached `run` always forward stdin. They allocate a TTY only when stdin and stdout are
+both terminals. Otherwise stdout and stderr stay separate. With no command, both require a terminal
+and open `/bin/bash`.
+
+`run --detach` requires a command and passes argv in `SANDBOX_ARGV` on the `SandboxClaim` (executed
+directly without shell evaluation). **Do not pass secrets in argv**, since claim and pod specs are
+readable in Kubernetes. Pods cap runtime at 55m. Logs and status stay available for 5m after exit or
+until the claim expires, whichever comes first.
+
+An interrupt within about 1 ms of a step finishing can leave a waiting `kubectl` or a sandbox that
+is deleted when its `--ttl` expires. A signal to `exec` stops the local `kubectl`; the command
+inside the sandbox keeps running until the sandbox is deleted.
+
 ## Examples
+
+### One-Shot and Detached Sandboxes
+
+```sh
+./scripts/cluster/main.sh sandbox local run --ttl 15m -- sh -c 'uname -a && git clone --depth 1 https://github.com/octocat/Hello-World.git /workspace/hello && ls /workspace/hello'
+
+claim=$(./scripts/cluster/main.sh sandbox local run --detach --ttl 10m -- sh -c 'echo hello && uname -a')
+./scripts/cluster/main.sh sandbox local logs "${claim}" --follow
+./scripts/cluster/main.sh sandbox local status "${claim}"
+./scripts/cluster/main.sh sandbox local delete "${claim}"
+```
 
 ### Local k3d Cluster
 
@@ -98,8 +148,16 @@ pnpm local:build && pnpm local:push
 ./scripts/cluster/main.sh k3d deps destroy
 ```
 
-`k3d up` caches gVisor in `~/.pandoks/gvisor` and bind-mounts it into `agent-2`. If that directory
-is deleted, recreate the cluster with `k3d down` and `k3d up`.
+`k3d up` caches gVisor in `~/.pandoks/gvisor` and bind-mounts it into `agent-2`. On Linux, unpacking
+it needs `bzip2`. If that directory is deleted, recreate the cluster with `k3d down` and `k3d up`.
+
+`k3d up` skips an existing cluster, so one created before the sandbox firewall hook never gets it.
+Save any data you need from its volumes, since `k3d down` deletes them, then recreate it:
+
+```sh
+pnpm cluster k3d down
+pnpm local:init
+```
 
 ### Cloud Cluster (Hetzner via Tailscale)
 

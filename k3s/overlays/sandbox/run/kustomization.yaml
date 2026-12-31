@@ -1,0 +1,41 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../template
+  - warm-pool.yaml
+patches:
+  - target:
+      group: extensions.agents.x-k8s.io
+      version: v1beta1
+      kind: SandboxTemplate
+      name: sandbox
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: sandbox-run
+      - op: add
+        path: /spec/envVarsInjectionPolicy
+        value: Allowed
+      - op: add
+        path: /spec/failedPodPolicy
+        value: Retain
+      - op: add
+        path: /spec/podTemplate/spec/restartPolicy
+        value: Never
+      # NOTE: 5m under the 1h default --ttl so runtime timeouts retain logs via ttlSecondsAfterFinished
+      - op: add
+        path: /spec/podTemplate/spec/activeDeadlineSeconds
+        value: 3300
+      - op: add
+        path: /spec/podTemplate/spec/containers/0/command
+        value:
+          - /bin/bash
+          - -euo
+          - pipefail
+          - -c
+          - |
+            mapfile -d '' -t argv < <(printf '%s' "${SANDBOX_ARGV:?}" | jq -Rj '@base64d | fromjson[] | . + "\u0000"')
+            wait "$!"
+            unset SANDBOX_ARGV
+            [ "${#argv[@]}" -gt 0 ] || exit 2
+            exec -- "${argv[@]}"

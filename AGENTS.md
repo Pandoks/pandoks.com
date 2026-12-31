@@ -105,7 +105,7 @@ checkout.
 - `pnpm lint <js|go|helm|docker|shell|actions|all>`.
 - `pnpm check` type-checks every package and `infra/`.
 - Tests: `pnpm --filter "...<package>" test:unit` for `web`, `svelte`, `desktop`, and `mobile`;
-  `pnpm --filter <package> test` for `prettier` and `valkey`;
+  `pnpm --filter <package> test` for `prettier`, `sandbox`, and `valkey`;
   `go tool ginkgo -p ./packages/<pkg>/e2e` for a package's e2e suite on local k3d
   (`packages/e2e/README.md`).
 - Scoped: `pnpm exec prettier --check <files>`, `pnpm exec eslint [--fix] <files>`, `shellcheck`,
@@ -118,6 +118,8 @@ checkout.
   `pnpm local:build && pnpm local:push`, then hazard 4's deploy, once with `--bootstrap` on a fresh
   cluster and again without. `pnpm local:destroy` tears it down. See `scripts/cluster/README.md` and
   `k3s/README.md`.
+- Sandboxes: `pnpm cluster sandbox <local|dev> <create|exec|run|status|logs|list|delete>` (see
+  `scripts/cluster/README.md`).
 
 ## Verifying
 
@@ -126,7 +128,9 @@ checkout.
     and exercise it, including the failure paths you touched. k3d has no ArgoCD and skips
     `k3s/overlays/shared` (AWS secret store, Tailscale operator, upgrade controller); for those,
     render the `dev` and `prod` overlays and build the image instead of forcing them onto k3d. Run a
-    changed chart's e2e suite if it has one.
+    changed chart's e2e suite if it has one, and `packages/sandbox/e2e` for `packages/sandbox`,
+    `k3s/overlays/sandbox`, `k3s/overlays/local/sandbox`, `k3s/bootstrap/sandbox`, or the k3d
+    sandbox hook.
   - `scripts/`: run the real CLI for each result and failure path you touched, argument errors
     included.
   - `infra/`, `packages/infra/`, or `Pulumi.yaml`: full `pnpm check` plus scoped lint after the last
@@ -253,9 +257,10 @@ that can't happen, or for compatibility code for old data or deploy order during
   `tailscale.com/install.sh` and `shadcn-svelte@latest`. Also a version bump missing one of its
   synced copies, like a `Chart.yaml` bump without the `apps/*/kube` manifests using it. Safe path: a
   native Renovate manager (`helm-values` updates image strings under any `values.yaml` key ending in
-  `image`, `kubernetes` those in `apps/*/kube` and chart templates; none matches raw manifests in
-  `k3s/`) or a `# renovate:` comment a `renovate.json` custom manager matches; checksums Renovate
-  can't compute are bumped by hand with their version.
+  `image`, `kubernetes` those in `apps/*/kube` and chart templates, `kustomize` `images:` with
+  `newTag: tag@digest` for images from a release YAML; none matches raw manifests in `k3s/`) or a
+  `# renovate:` comment a `renovate.json` custom manager matches; checksums Renovate can't compute
+  are bumped by hand with their version.
 - An attacker-controlled `${{ }}` value, like a branch name or PR title, in `run:` instead of
   `env:`.
 - A real secret value in code, manifests, values, logs, or workflow output. References like

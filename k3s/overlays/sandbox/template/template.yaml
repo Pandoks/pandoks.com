@@ -1,0 +1,83 @@
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: sandbox
+  namespace: sandbox
+spec:
+  networkPolicyManagement: Unmanaged
+  podTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sandbox
+        app.kubernetes.io/part-of: sandbox
+    spec:
+      runtimeClassName: gvisor
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      dnsPolicy: None
+      # NOTE: Kubernetes requires at least one nameserver when dnsPolicy is None; loopback refuses DNS locally.
+      dnsConfig:
+        nameservers:
+          - 127.0.0.1
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sandbox
+          image: ${ImageRegistry}/sandbox:${ImageTag}
+          imagePullPolicy: Always
+          env:
+            - name: HOME
+              value: /home/sandbox
+            - name: HTTPS_PROXY
+              value: http://10.43.0.50:3128
+            - name: NO_PROXY
+              value: 10.43.0.50,127.0.0.1,localhost
+            - name: ANTHROPIC_BASE_URL
+              value: http://10.43.0.50:8080
+            - name: ANTHROPIC_API_KEY
+              value: sandbox-placeholder
+            - name: ANTHROPIC_DEFAULT_FABLE_MODEL
+              value: api/claude-fable-5-2
+            - name: ANTHROPIC_DEFAULT_OPUS_MODEL
+              value: api/claude-opus-5-5
+            - name: ANTHROPIC_DEFAULT_SONNET_MODEL
+              value: api/claude-sonnet-5-5
+            - name: ANTHROPIC_DEFAULT_HAIKU_MODEL
+              value: api/claude-haiku-5-5
+            - name: OPENAI_BASE_URL
+              value: http://10.43.0.50:8080/v1
+            - name: OPENAI_API_KEY
+              value: sandbox-placeholder
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: '2'
+              memory: 2Gi
+              ephemeral-storage: 4Gi
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+            - name: home
+              mountPath: /home/sandbox
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: workspace
+          emptyDir: {}
+        - name: home
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
