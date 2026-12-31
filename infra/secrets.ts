@@ -39,6 +39,9 @@ export const secrets = {
   hetzner: {
     ApiKey: config.requireSecret('HetznerApiKey')
   },
+  digitalocean: {
+    ApiKey: config.getSecret('DigitalOceanApiKey')
+  },
   ovh: {
     ApplicationSecret: config.requireSecret('OvhApplicationSecret'),
     ConsumerKey: config.requireSecret('OvhConsumerKey')

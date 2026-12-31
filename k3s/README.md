@@ -134,13 +134,13 @@ pnpm local:build && pnpm local:push
 
 Pulumi provisions dev and prod nodes from independent stage blocks in `CLUSTERS`
 (`infra/vps/vps.ts`), and `infra/vps/cloud-config.yaml` installs k3s and Tailscale. Clusters default
-to a routed private network (`network: { cidr }`) across OVHcloud, Hetzner Cloud, and AWS EC2, with
-legacy `network: 'tailnet'` and standalone `ovh.vrack` still supported. Empty clusters create no
-resources, and `CLUSTERS` ships with independent dev and prod counts at `0` (`10.64.0.0/12` in prod
-and `10.80.0.0/12` in dev). On `dev`, slot `2` in the `control-plane` pool of `cluster` is
-`dev-cluster-control-plane-2` (hostname, Kubernetes node, Tailscale device), using a private IP in
-its site CIDR (such as `10.80.1.2` on `10.80.0.0/16`), `<prefix>.1.2` on standalone `ovh.vrack`, or
-its `tailscale ip -4` address on `'tailnet'`.
+to a routed private network (`network: { cidr }`) across OVHcloud, Hetzner Cloud, AWS EC2, and
+DigitalOcean, with legacy `network: 'tailnet'` and standalone `ovh.vrack` still supported. Empty
+clusters create no resources, and `CLUSTERS` ships with independent dev and prod counts at `0`
+(`10.64.0.0/12` in prod and `10.80.0.0/12` in dev). On `dev`, slot `2` in the `control-plane` pool
+of `cluster` is `dev-cluster-control-plane-2` (hostname, Kubernetes node, Tailscale device), using a
+private IP in its site CIDR (such as `10.80.1.2` on `10.80.0.0/16`), `<prefix>.1.2` on standalone
+`ovh.vrack`, or its `tailscale ip -4` address on `'tailnet'`.
 
 Count `control-plane` machines across all pools and rows. One server is enough for dev if downtime
 is acceptable. For [high availability](https://docs.k3s.io/datastore/ha-embedded), start with 3
@@ -161,9 +161,9 @@ servers and 7 workers, and 30 as 3 servers and 27 workers.
   (secrets stay encrypted). Growth picks the lowest free slots from 2 to 99 (98-node limit per
   cluster), and active, retiring, and released slots stay reserved until deletion finishes. On
   `ovh.vrack` and `hetzner.network`, slots set `.1.<slot>` (MetalLB owns `.100-.200` on standalone
-  vRack). On EC2 the VPC assigns private IPs, and on `'tailnet'` Tailscale assigns IPs
-  independently. Shrinking trims unfinished reservations first, then retires the highest slots in
-  that row (counts cannot target an individual host). Node identities stay bound to their slot
+  vRack). On EC2 and DigitalOcean the VPC assigns private IPs, and on `'tailnet'` Tailscale assigns
+  IPs independently. Shrinking trims unfinished reservations first, then retires the highest slots
+  in that row (counts cannot target an individual host). Node identities stay bound to their slot
   regardless of row order, and duplicate rows are rejected only when the same machine and site
   repeat in one pool (same machine on `'tailnet'` or standalone `ovh.vrack`). On a new cluster,
   Pulumi auto-bootstraps the lowest control-plane slot. It never auto-bootstraps while any
@@ -216,6 +216,9 @@ servers and 7 workers, and 30 as 3 servers and 27 workers.
     and non-empty `securityGroupIds` permitting public IPv4/IPv6 UDP `41641`, outbound egress, and
     on routed sites UDP `51820` plus TCP `2379-2381`, `6443`, `9100`, `10250`, `30080`, `30443` from
     the native site and any linked CIDRs)
+  - `digitalocean.vm({ size, region })` and `digitalocean.vpc({ cidr, vpcUuid, links })` (Ubuntu
+    24.04 Droplet, existing VPC matching `cidr` in `region` or the region's default VPC when
+    `vpcUuid` is omitted, and optional `links`)
 
   ```ts
   const ovhSite = ovh.vrack({
@@ -235,6 +238,10 @@ servers and 7 workers, and 30 as 3 servers and 27 workers.
   });
 
   const ec2Site = ec2.vpc({ cidr: '10.66.0.0/16', vpcId: 'vpc-123' });
+  const doSite = digitalocean.vpc({
+    cidr: '10.67.0.0/20',
+    vpcUuid: '00000000-0000-4000-8000-000000000003'
+  });
 
   const CLUSTERS: Record<string, Cluster<Provider>> = {
     cluster: {
@@ -261,6 +268,11 @@ servers and 7 workers, and 30 as 3 servers and 27 workers.
               }),
               site: ec2Site,
               count: 1
+            },
+            {
+              machine: digitalocean.vm({ size: 's-2vcpu-4gb', region: 'nyc3' }),
+              site: doSite,
+              count: 1
             }
           ]
         }
@@ -271,9 +283,9 @@ servers and 7 workers, and 30 as 3 servers and 27 workers.
 
   Existing clusters cannot change `network` in place. Every row sharing a `site.cidr` must use the
   exact same `site` definition, and an occupied site CIDR rejects edits to its `site` settings or
-  `links` (including its security-group and host link rules) until all nodes on that site are
-  removed. Change a cluster's network only by draining to zero counts or starting a new cluster key.
-  K3s does not support embedded etcd in
+  `links` (including its security-group, firewall, and host link rules) until all nodes on that site
+  are removed. Change a cluster's network only by draining to zero counts or starting a new cluster
+  key. K3s does not support embedded etcd in
   [distributed multicloud deployments](https://docs.k3s.io/networking/distributed-multicloud), so
   keep all embedded-etcd `control-plane` servers colocated on one low-latency private network (one
   site). Workers may span sites and providers, though losing the servers' provider still loses etcd
@@ -350,16 +362,29 @@ plain `'tailnet'` can omit the OVHcloud project. For production, only the owner 
 pulumi config set --stack dev OvhCloudProjectId <project-id>
 ```
 
+Before a stack's first DigitalOcean node, ensure `main` has deployed `tag:digitalocean` in the
+Tailscale ACL and set `DigitalOceanApiKey` (for production, only the owner sets it on `production`
+before merging). The token must manage Droplets, tags, and firewalls, and read VPCs for routed
+`digitalocean.vpc` sites. Use a dedicated team for production because DigitalOcean token scopes are
+team-wide and DigitalOcean has no provider deletion lock. `DigitalOceanApiKey` is optional (the
+explicit provider is created only when set, and `Pulumi.yaml` disables the default provider so
+ambient credentials are never used). Keep it set until the last DigitalOcean resource is deleted.
+
+```sh
+pulumi config set --secret --stack dev DigitalOceanApiKey
+```
+
 Active machines, Tailscale keys, vRack attachments, Pulumi-created OVHcloud private networks and
-subnets, shared OVHcloud security groups, Hetzner firewalls, and Pulumi-created Hetzner networks and
-subnets keep `protect` and `retainOnDelete` until their last active node retires (see below for
-interrupted creates). Routed `DeviceSubnetRoutes` stay unprotected with `retainOnDelete` so retiring
-nodes keep their `/32` routes through drain until `beforeDelete` deletes the Tailscale device.
-Pulumi keeps separate `Stash` records for slot assignments (node name, machine, site, role and
-network), dedicated hardware ownership, and each routed node's device ID and private address. A
-refresh can forget a deleted device's route. The independent record prevents another device with the
-same name from inheriting the approval on retry. These records reject updates even in preview and
-stay unprotected for cleanup after a partial deploy.
+subnets, shared OVHcloud security groups, Hetzner firewalls, Pulumi-created Hetzner networks and
+subnets, and DigitalOcean tags and firewalls keep `protect` and `retainOnDelete` until their last
+active node retires (see below for interrupted creates). Routed `DeviceSubnetRoutes` stay
+unprotected with `retainOnDelete` so retiring nodes keep their `/32` routes through drain until
+`beforeDelete` deletes the Tailscale device. Pulumi keeps separate `Stash` records for slot
+assignments (node name, machine, site, role and network), dedicated hardware ownership, and each
+routed node's device ID and private address. A refresh can forget a deleted device's route. The
+independent record prevents another device with the same name from inheriting the approval on retry.
+These records reject updates even in preview and stay unprotected for cleanup after a partial
+deploy.
 
 To scale down or replace nodes, edit `CLUSTERS`. In dev, `pnpm cluster scale dev` prompts for Pulumi
 approval on each pass. In production, merging to `main` runs both passes automatically when removals
@@ -372,10 +397,10 @@ production Pulumi deploys before the External Secrets key sync and Argo refresh.
 
 1. Pass 1 provisions any additions first (leaving existing machines protected if an addition fails).
    For each retiring slot, it clears `protect` and `retainOnDelete` on machines, Tailscale keys, and
-   vRack attachments, plus shared firewalls, security groups, and Pulumi-created OVHcloud or Hetzner
-   networks and subnets when their last active node retires. It blocks creates/replacements with
-   `beforeCreate`, attaches `beforeDelete` to retiring machines, records `Release` receipts once
-   updates finish, and exports `VpsPendingRetirements`.
+   vRack attachments, plus shared firewalls, tags, security groups, and Pulumi-created OVHcloud or
+   Hetzner networks and subnets when their last active node retires. It blocks creates/replacements
+   with `beforeCreate`, attaches `beforeDelete` to retiring machines, records `Release` receipts
+   once updates finish, and exports `VpsPendingRetirements`.
 2. Pass 2 omits released nodes so Pulumi runs each machine's `beforeDelete` hook before provider
    deletion. Through the cluster API proxy, the hook checks every planned survivor, including both
    existing nodes and replacements. Surviving control-plane nodes must carry both
@@ -490,17 +515,21 @@ in `overlays/prod/argocd.yaml`) and the post-deploy External Secrets key sync sh
 All provider firewalls and host nftables permit incoming public IPv4 and IPv6 UDP `41641` for
 Tailscale. OVHcloud VMs use an explicit security group adding native site and linked CIDRs on
 `ovh.vrack` (bare metal uses host nftables). Hetzner Cloud VMs use a per-cluster cloud firewall for
-UDP `41641` while host nftables filters private traffic. AWS EC2 VMs require explicit
-`securityGroupIds` (public IPv4/IPv6 UDP `41641`, outbound egress, and on routed sites UDP `51820`
-plus TCP `2379-2381`, `6443`, `9100`, `10250`, `30080`, `30443` from native site and linked CIDRs)
-with encrypted root disks and IMDSv2. Host nftables accepts nothing new on the public interface
-except UDP `41641` and ICMPv6 (NodePorts included), restricts routed private-interface ingress to
-native site and linked CIDRs, and drops forwarded pod and non-root IPv4/IPv6 access to cloud
-instance metadata. The cluster API stays reachable on private networks and the shared tailnet
-(`<stage>-cluster` is the supported login path). Workers get only the K3s agent token. Control-plane
-servers add the server token and R2 backup keys. Only the bootstrap server gets
-`external-secrets-aws` and Tailscale operator OAuth keys. Root `hostNetwork` pods (such as the
-MetalLB speaker) can read that node's VM user data, including its role-scoped secrets.
+UDP `41641` while host nftables filters private traffic. DigitalOcean Droplets use a per-site cloud
+firewall targeted by a DigitalOcean tag (per-cluster on `'tailnet'`) allowing public IPv4/IPv6 UDP
+`41641`, outbound TCP/UDP/ICMP, and on routed sites UDP `51820` plus TCP `2379-2381`, `6443`,
+`9100`, `10250`, `30080`, `30443` only from native site and linked CIDRs (created before the
+30-minute Tailscale key). AWS EC2 VMs require explicit `securityGroupIds` (public IPv4/IPv6 UDP
+`41641`, outbound egress, and on routed sites UDP `51820` plus TCP `2379-2381`, `6443`, `9100`,
+`10250`, `30080`, `30443` from native site and linked CIDRs) with encrypted root disks and IMDSv2.
+Host nftables accepts nothing new on the public interface except UDP `41641` and ICMPv6 (NodePorts
+included), restricts routed private-interface ingress to native site and linked CIDRs, and drops
+forwarded pod and non-root IPv4/IPv6 access to cloud instance metadata. The cluster API stays
+reachable on private networks and the shared tailnet (`<stage>-cluster` is the supported login
+path). Workers get only the K3s agent token. Control-plane servers add the server token and R2
+backup keys. Only the bootstrap server gets `external-secrets-aws` and Tailscale operator OAuth
+keys. Root `hostNetwork` pods (such as the MetalLB speaker) can read that node's VM user data,
+including its role-scoped secrets.
 
 ```sh
 # Connect via tailscale (cluster appears as <stage>-cluster in your tailnet)

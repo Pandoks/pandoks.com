@@ -1,10 +1,11 @@
 # Pandoks.com
 
 Personal monorepo. Pulumi (`Pulumi.yaml`, `infra/`) manages all infrastructure: AWS and Cloudflare
-for what needs high availability, rented machines (OVHcloud, Hetzner, and EC2 in `infra/vps/`) for
-raw compute; the cluster is K3s with Kustomize and ArgoCD. `templates/` holds starters that are
-never deployed; `apps/example` is an example app whose `kube/` is in every overlay, prod included.
-Apps import `packages/svelte` by package name (`@pandoks.com/svelte/...`); inside it, use `#lib`.
+for what needs high availability, rented machines (OVHcloud, Hetzner, EC2, and DigitalOcean in
+`infra/vps/`) for raw compute; the cluster is K3s with Kustomize and ArgoCD. `templates/` holds
+starters that are never deployed; `apps/example` is an example app whose `kube/` is in every
+overlay, prod included. Apps import `packages/svelte` by package name (`@pandoks.com/svelte/...`);
+inside it, use `#lib`.
 
 ## Principles
 
@@ -56,9 +57,9 @@ Apps import `packages/svelte` by package name (`@pandoks.com/svelte/...`); insid
 5. **Leaking secrets.** `--show-secrets` output, `pulumi config get` of a secret, SSM `/pulumi/`,
    `/kubernetes/`, and `/device-login/` values, and cluster `Secret`s are real credentials: never
    print, commit, or paste them, and inspect manifests with `kustomize build`. New secrets go in
-   `infra/secrets.ts`; a missing value fails every preview and deploy of its stack, so set yours
-   with `pulumi config set --secret --raw --stack <stack> <Name> < <file>` and ask me for
-   production's.
+   `infra/secrets.ts`; a missing required secret fails every preview and deploy of its stack
+   (optional ones fail only when used), so set yours with
+   `pulumi config set --secret --raw --stack <stack> <Name> < <file>` and ask me for production's.
 
 ## How changes ship
 

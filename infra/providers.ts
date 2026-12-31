@@ -1,5 +1,6 @@
 import * as pulumi from '@pulumi/pulumi';
 import * as cloudflare from '@pulumi/cloudflare';
+import * as digitalocean from '@pulumi/digitalocean';
 import * as github from '@pulumi/github';
 import * as hcloud from '@pulumi/hcloud';
 import * as ovh from '@ovhcloud/pulumi-ovh';
@@ -23,6 +24,13 @@ const providers: Record<string, pulumi.ProviderResource> = {
     oauthClientSecret: secrets.tailscale.OauthClientSecret
   })
 };
+
+if (secrets.digitalocean.ApiKey) {
+  providers.digitalocean = new digitalocean.Provider('DigitalOcean', {
+    apiEndpoint: 'https://api.digitalocean.com',
+    token: secrets.digitalocean.ApiKey
+  });
+}
 
 pulumi.runtime.registerResourceTransform(({ type, props, opts }) => ({
   props,

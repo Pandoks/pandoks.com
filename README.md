@@ -57,7 +57,7 @@ Ask an admin for repo access and `pandoks-dev` AWS SSO, then run setup.
 > [!NOTE]
 > **`Setup complete` confirms Pulumi access and you're ready for local work.**
 >
-> No personal stack or production, Cloudflare, OVH, or Hetzner credentials required.
+> No personal stack or production, Cloudflare, OVH, Hetzner, or DigitalOcean credentials required.
 
 | Common task                            | Command                       |
 | :------------------------------------- | :---------------------------- |
@@ -82,16 +82,16 @@ Ask an admin for repo access and `pandoks-dev` AWS SSO, then run setup.
 
 ## Repository Layout
 
-| Directory                             | Contents                                                                                        |
-| :------------------------------------ | :---------------------------------------------------------------------------------------------- |
-| [`apps/web`](./apps/web/)             | SvelteKit site and blog on Cloudflare Pages                                                     |
-| [`apps/functions`](./apps/functions/) | AWS Lambda for Notion webhooks and scheduled SMS                                                |
-| [`apps/example`](./apps/example/)     | Example app deployed to local, dev, and prod K3s                                                |
-| [`packages/`](./packages/)            | Svelte UI, Pulumi helpers, Helm charts, images, and tests                                       |
-| [`infra/`](./infra/)                  | [Pulumi](https://www.pulumi.com/docs/) for AWS, Cloudflare, GitHub, Tailscale, OVH, and Hetzner |
-| [`k3s/`](./k3s/)                      | [Kustomize overlays and Argo CD](./k3s/README.md) for local, dev, and prod                      |
-| [`scripts/`](./scripts/)              | Setup, bootstrap, [cluster CLI](./scripts/cluster/README.md), lint, and formatting              |
-| [`templates/`](./templates/)          | Desktop and mobile starters, never deployed                                                     |
+| Directory                             | Contents                                                                                               |
+| :------------------------------------ | :----------------------------------------------------------------------------------------------------- |
+| [`apps/web`](./apps/web/)             | SvelteKit site and blog on Cloudflare Pages                                                            |
+| [`apps/functions`](./apps/functions/) | AWS Lambda for Notion webhooks and scheduled SMS                                                       |
+| [`apps/example`](./apps/example/)     | Example app deployed to local, dev, and prod K3s                                                       |
+| [`packages/`](./packages/)            | Svelte UI, Pulumi helpers, Helm charts, images, and tests                                              |
+| [`infra/`](./infra/)                  | [Pulumi](https://www.pulumi.com/docs/): AWS, Cloudflare, GitHub, Tailscale, OVH, Hetzner, DigitalOcean |
+| [`k3s/`](./k3s/)                      | [Kustomize overlays and Argo CD](./k3s/README.md) for local, dev, and prod                             |
+| [`scripts/`](./scripts/)              | Setup, bootstrap, [cluster CLI](./scripts/cluster/README.md), lint, and formatting                     |
+| [`templates/`](./templates/)          | Desktop and mobile starters, never deployed                                                            |
 
 - **On push** — GitHub Actions checks affected packages and publishes branch images and charts to
   GHCR.
@@ -130,11 +130,11 @@ Related guides: [Cluster CLI](./scripts/cluster/README.md) · [K3s](./k3s/README
 
 ## Infrastructure
 
-| Stack        | Deployment                                                              |
-| :----------- | :---------------------------------------------------------------------- |
-| Personal     | Developer · isolated per-stack app API                                  |
-| `dev`        | Admin · shared K3s, runners, backups, device login                      |
-| `production` | CI on `main` only · site, prod API, Tailscale ACL, GitHub, OVH, Hetzner |
+| Stack        | Deployment                                                                            |
+| :----------- | :------------------------------------------------------------------------------------ |
+| Personal     | Developer · isolated per-stack app API                                                |
+| `dev`        | Admin · shared K3s, runners, backups, device login                                    |
+| `production` | CI on `main` only · site, prod API, Tailscale ACL, GitHub, OVH, Hetzner, DigitalOcean |
 
 - **AWS accounts** — Personal and `dev` use `pandoks-dev`; `production` uses `pandoks-production`.
 - **APIs** — `api.<name>.pandoks.com` (personal), `api.dev.pandoks.com`, and `api.pandoks.com`.
@@ -472,7 +472,8 @@ Once live, [enroll hosts](#device-login) or bring up cloud clusters below.
 
 #### Switching provider accounts
 
-Release or rename conflicting S3 buckets, API domains, and Cloudflare/OVH/Hetzner resources first.
+Release or rename conflicting S3 buckets, API domains, and Cloudflare/OVH/Hetzner/DigitalOcean
+resources first.
 
 | Provider   | Update before switching accounts            |
 | :--------- | :------------------------------------------ |

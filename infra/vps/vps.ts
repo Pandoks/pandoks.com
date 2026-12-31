@@ -5,6 +5,7 @@ import { secrets } from '../secrets.ts';
 import { backupBucket, s3Endpoint } from '../storage.ts';
 import { kubernetesOperatorOauthClient, tailscaleAcl, TAILNET_DNS_NAME } from '../tailscale.ts';
 import type { Cluster } from './cluster.ts';
+import * as digitalocean from './digitalocean.ts';
 import * as ec2 from './ec2.ts';
 import * as hetzner from './hetzner.ts';
 import { createClusters, type Providers } from './nodes.ts';
@@ -12,8 +13,8 @@ import * as ovh from './ovh.ts';
 import { retireNode } from './retire.ts';
 import { readInventory } from './state.ts';
 
-type Provider = ovh.Ovh | hetzner.Hetzner | ec2.Ec2;
-const PROVIDERS: Providers<Provider> = { ovh, hetzner, ec2 };
+type Provider = ovh.Ovh | hetzner.Hetzner | ec2.Ec2 | digitalocean.DigitalOcean;
+const PROVIDERS: Providers<Provider> = { ovh, hetzner, ec2, digitalocean };
 
 const PRIMARY_SITE = isProduction
   ? ovh.vrack({ cidr: '10.64.0.0/16', vlan: 10, region: 'US-WEST-OR-1' })

@@ -29,6 +29,9 @@ importers:
       '@pulumi/cloudflare':
         specifier: 6.15.0
         version: 6.15.0(supports-color@7.2.0)(typescript@6.0.3)
+      '@pulumi/digitalocean':
+        specifier: 4.90.0
+        version: 4.90.0(supports-color@7.2.0)(typescript@6.0.3)
       '@pulumi/github':
         specifier: 6.15.1
         version: 6.15.1(supports-color@7.2.0)(typescript@6.0.3)
@@ -2499,6 +2502,9 @@ packages:
 
   '@pulumi/cloudflare@6.15.0':
     resolution: {integrity: sha512-I2C1UA//YbkuGUV5O9skIMUu94StNSE4hiAU57GFtyL7WEqAMJLvV8Vpcu1192rI1/ZwFIJeR4MbAZfiYlPFqA==}
+
+  '@pulumi/digitalocean@4.90.0':
+    resolution: {integrity: sha512-1jyIS5zQjeBIs0ywWlNDCzYNztMVu7oOM+5GpxHhgOSXIBTvhoyVgrgGGAfY2eCncOHjLtbXyHyD3Q37DqD+iw==}
 
   '@pulumi/github@6.15.1':
     resolution: {integrity: sha512-lXoLADTzeUvhOwxqnpt1Cz2loBm7B1ufsztBBvW4QiBkam6zbNOyq6WbOQVFMVEpoKpPhQxENTLTiJt1NKxLOQ==}
@@ -10433,6 +10439,14 @@ snapshots:
       - typescript
 
   '@pulumi/cloudflare@6.15.0(supports-color@7.2.0)(typescript@6.0.3)':
+    dependencies:
+      '@pulumi/pulumi': 3.276.0(supports-color@7.2.0)(typescript@6.0.3)
+    transitivePeerDependencies:
+      - supports-color
+      - ts-node
+      - typescript
+
+  '@pulumi/digitalocean@4.90.0(supports-color@7.2.0)(typescript@6.0.3)':
     dependencies:
       '@pulumi/pulumi': 3.276.0(supports-color@7.2.0)(typescript@6.0.3)
     transitivePeerDependencies:
