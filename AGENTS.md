@@ -123,6 +123,9 @@ checkout.
 - [Owner jobs](packages/sandbox/README.md#owner-jobs) use `compute --server <url> run -- <program>`
   or `compute --server <url> tool <tool> <file>` on local and dev. Local needs
   `--local-login <login>` before the subcommand.
+  [Job workflows](packages/sandbox/README.md#job-workflows) use `run --wait` for CI and
+  `video --out <dir> <clips...>` for batches. `compute restore --image <id> <dump>` uses only local
+  Docker.
 - [Persistent workspaces](packages/sandbox/README.md#persistent-workspaces) use offline claims or
   API-managed Sandboxes with SSH on local and dev. Deleting either removes its home and project
   files. `pnpm cluster workspace <init|save|watch|list|restore>` keeps SSH workspace snapshots on
@@ -138,6 +141,9 @@ checkout.
     changed chart's e2e suite if it has one, and `packages/sandbox/e2e` for `packages/sandbox`,
     `k3s/overlays/sandbox`, `k3s/overlays/workspace-access`, `k3s/overlays/local/sandbox`,
     `k3s/bootstrap/sandbox`, or the k3d sandbox hook.
+  - The sandbox test job runs the PostgreSQL restore drill separately. With a local PostgreSQL 16 or
+    18 image ID, use
+    `go test -C packages/sandbox/gateway -v -run '^TestRestoreDrill$' ./cmd/jobcli -restore-image <id>`.
   - `scripts/`: run the real CLI for each result and failure path you touched, argument errors
     included.
   - `infra/`, `packages/infra/`, or `Pulumi.yaml`: full `pnpm check` plus scoped lint after the last

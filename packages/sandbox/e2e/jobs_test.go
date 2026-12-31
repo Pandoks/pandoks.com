@@ -146,6 +146,16 @@ var _ = Describe("Owner jobs", Label("sandbox", "jobs"), Serial, Ordered, func()
 		return list.Jobs
 	}
 
+	// announcedJobs reads names only from stderr lines like "compute: waiting for NAME" or "compute: "CLIP" is NAME", never from logs.
+	announcedJobs := func(stderr string) (names []string) {
+		for line := range strings.Lines(stderr) {
+			if words := strings.Fields(line); len(words) == 4 && words[0] == "compute:" && strings.HasPrefix(words[3], "run-") {
+				names = append(names, words[3])
+			}
+		}
+		return names
+	}
+
 	runCompute := func(wantStatus int, owner string, args ...string) (stdout, stderr string) {
 		GinkgoHelper()
 		command := exec.Command(computeBinary, append([]string{"--server", server, "--local-login", owner}, args...)...)
@@ -154,8 +164,11 @@ var _ = Describe("Owner jobs", Label("sandbox", "jobs"), Serial, Ordered, func()
 		Expect(err).NotTo(HaveOccurred())
 		defer session.Kill()
 		defer func() {
-			name := strings.TrimSpace(string(session.Out.Contents()))
-			if slices.Contains([]string{"run", "tool"}, args[0]) && name != "" {
+			names := announcedJobs(string(session.Err.Contents()))
+			if slices.Contains([]string{"run", "tool"}, args[0]) && !slices.Contains(args, "--wait") {
+				names = strings.Fields(string(session.Out.Contents()))
+			}
+			for _, name := range names {
 				createdJobs = append(createdJobs, struct{ owner, name string }{owner, name})
 			}
 		}()
@@ -201,6 +214,16 @@ var _ = Describe("Owner jobs", Label("sandbox", "jobs"), Serial, Ordered, func()
 		output, err := os.ReadFile(path)
 		Expect(err).NotTo(HaveOccurred())
 		return string(output)
+	}
+
+	expectGreenFrame := func(owner, clip string, options ...string) string {
+		GinkgoHelper()
+		name := submit(owner, slices.Concat([]string{"tool", "--timeout", "5m"}, options, []string{"video-frame", clip})...)
+		compute(owner, "wait", name)
+		red, green, blue, _ := expectPNG32(readOutput(owner, name)).At(16, 16).RGBA()
+		Expect([]uint32{red >> 8, green >> 8, blue >> 8}).To(HaveExactElements(
+			BeNumerically("<", 16), BeNumerically(">", 240), BeNumerically("<", 16)))
+		return name
 	}
 
 	writeProject := func(files map[string]string) {
@@ -274,9 +297,12 @@ var _ = Describe("Owner jobs", Label("sandbox", "jobs"), Serial, Ordered, func()
 	})
 
 	It("returns the exit code and logs of a failed command, but no output", func() {
-		failedJob = submit(aliceLogin, "run", "--git", "HEAD", "--timeout", "5m", "--", "node", "fail.mjs", "$HOME", "$(uname)", "two words")
-		logs, _ := runCompute(17, aliceLogin, "wait", failedJob)
+		logs, stderr := runCompute(17, aliceLogin, "run", "--wait", "--git", "HEAD", "--timeout", "5m", "--", "node", "fail.mjs", "$HOME", "$(uname)", "two words")
 		Expect(logs).To(And(ContainSubstring("FAIL_STDOUT"), ContainSubstring("FAIL_STDERR")))
+		Expect(announcedJobs(stderr)).To(HaveLen(1))
+		failedJob = announcedJobs(stderr)[0]
+		waitLogs, _ := runCompute(17, aliceLogin, "wait", failedJob)
+		Expect(waitLogs).To(Equal(logs))
 
 		job := readJob(aliceLogin, failedJob)
 		Expect(job.Phase).To(Equal("Failed"))
@@ -284,13 +310,37 @@ var _ = Describe("Owner jobs", Label("sandbox", "jobs"), Serial, Ordered, func()
 		mustSend(http.StatusConflict, aliceLogin, "GET", "/api/jobs/"+failedJob+"/output", "")
 	})
 
+	It("encodes a clip but refuses one whose video stream has no frames", func() {
+		// The audio matters: FFmpeg calls such a file a success unless it checks every stream.
+		streams, stderr := runCompute(0, aliceLogin, "run", "--wait", "--timeout", "5m", "--", "sh", "-ec", `
+ffmpeg -loglevel error -f lavfi -i testsrc=size=64x32:rate=4:duration=1 -f lavfi -i anullsrc=r=44100:cl=mono:d=1 \
+  -vf 'select=0' -c:v rawvideo -pix_fmt yuv420p -c:a pcm_s16le -f avi "$RUN_OUTPUT"
+ffprobe -v error -count_packets -show_entries stream=codec_type,nb_read_packets -of csv=p=0 "$RUN_OUTPUT"`)
+		Expect(streams).To(MatchRegexp(`^video,N/A\naudio,[1-9][0-9]*\n$`))
+		jobs := announcedJobs(stderr)
+		Expect(jobs).To(HaveLen(1))
+		compute(aliceLogin, "output", jobs[0], "frameless.avi")
+
+		encoded := filepath.Join("encoded", "input.mp4")
+		stdout, stderr := runCompute(computeUnavailable, aliceLogin, "video", "--out", "encoded", "--timeout", "5m", "frameless.avi", "input.mkv")
+		Expect(stdout).To(Equal(encoded + "\n"))
+		Expect(stderr).To(And(ContainSubstring(`"frameless.avi": not encoded`), ContainSubstring("1 of 2 clips are not saved")))
+		clipJobs := announcedJobs(stderr)
+		Expect(clipJobs).To(HaveLen(2))
+		Expect(readJob(aliceLogin, clipJobs[0]).ExitCode).To(HaveValue(BeNumerically(">", 0)))
+		saved, err := filepath.Glob(filepath.Join(project, "encoded", "*"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(saved).To(ConsistOf(filepath.Join(project, encoded), filepath.Join(project, encoded+".json")))
+
+		// Later specs list exactly the jobs they know.
+		for _, name := range append(append(jobs, clipJobs...), expectGreenFrame(aliceLogin, encoded)) {
+			compute(aliceLogin, "delete", name)
+		}
+	})
+
 	It("keeps jobs, keys and devices private to their owner", func() {
-		bobJob = submit(bobLogin, "tool", "--timeout", "5m", "--key", projectKey, "video-frame", "input.mkv")
+		bobJob = expectGreenFrame(bobLogin, "input.mkv", "--key", projectKey)
 		Expect(bobJob).NotTo(Equal(projectJob))
-		compute(bobLogin, "wait", bobJob)
-		red, green, blue, _ := expectPNG32(readOutput(bobLogin, bobJob)).At(16, 16).RGBA()
-		Expect([]uint32{red >> 8, green >> 8, blue >> 8}).To(HaveExactElements(
-			BeNumerically("<", 16), BeNumerically(">", 240), BeNumerically("<", 16)))
 
 		Expect(listJobs(aliceLogin)).To(ConsistOf(HaveField("Name", projectJob), HaveField("Name", failedJob)))
 		Expect(listJobs(bobLogin)).To(ConsistOf(HaveField("Name", bobJob)))
