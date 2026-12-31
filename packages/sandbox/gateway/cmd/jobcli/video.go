@@ -116,6 +116,10 @@ func checkClips(ctx context.Context, out string, sources []string) (pending, kep
 			return nil, nil, fmt.Errorf("%q cannot name an MP4 file; rename the clip", source)
 		}
 		output := filepath.Join(out, stem+".mp4")
+		if separator := string(filepath.Separator); strings.Contains(out, "..") {
+			// NOTE: filepath.Join would clean "link/.." into a directory other than the requested one.
+			output = strings.TrimSuffix(out, separator) + separator + stem + ".mp4"
+		}
 		folded := strings.ToLower(output)
 		if other, taken := outputs[folded]; taken {
 			return nil, nil, fmt.Errorf("%q and %q would both be saved as %q", other, source, output)
@@ -318,7 +322,7 @@ func (enc *encoder) save(ctx context.Context, clip clip) error {
 		return fmt.Errorf("not encoded; to try it again, run \"compute delete %s\" first", clip.job)
 	}
 
-	partial := filepath.Join(enc.partial, filepath.Base(clip.output))
+	partial := enc.partial + string(filepath.Separator) + filepath.Base(clip.output) // not cleaned, like clip.output
 	digest, err := enc.saveOutput(ctx, clip.job, partial)
 	if err != nil {
 		return err

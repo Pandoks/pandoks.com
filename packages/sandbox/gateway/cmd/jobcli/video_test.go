@@ -151,6 +151,57 @@ func TestVideoEncodesEachClipOnce(t *testing.T) {
 	}
 }
 
+func TestVideoSavesInRequestedDirectory(t *testing.T) {
+	for _, tc := range []struct{ name, earlier, out, dir string }{
+		{"link's parent", "", "view/..", "backup"},
+		{"link's parent after saving here", ".", "view/..", "backup"},
+		{"ordinary parent", "", "../shared", "../shared"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "work")
+			write(t, dir, "src/one.mov", "clip")
+			write(t, dir, "backup/child/file", "mine")
+			if err := os.Symlink("backup/child", filepath.Join(dir, "view")); err != nil {
+				t.Fatal(err)
+			}
+			srv := &videoServer{limit: 4}
+			global, requests := serve(t, srv.handle)
+			if tc.earlier != "" {
+				if got := compute(t, dir, append(global, "video", "--out", tc.earlier, "src/one.mov")...); got.status != 0 || got.stdout != "one.mp4\n" {
+					t.Fatalf("earlier video = %+v", got)
+				}
+			}
+
+			args := append(global, "video", "--out", tc.out, "src/one.mov")
+			output := filepath.Join(dir, tc.dir, "one.mp4")
+			for range 2 {
+				if got := compute(t, dir, args...); got.status != 0 || got.stdout != tc.out+"/one.mp4\n" {
+					t.Errorf("video = %+v, want the path in %s", got, tc.out)
+				}
+				saved, err := os.ReadFile(output)
+				if err != nil || string(saved) != "CLIP" {
+					t.Errorf("saved %q (%v) in %s, want the clip", saved, err, tc.dir)
+				}
+				record, err := os.ReadFile(output + ".json")
+				if digest := fmt.Sprintf("%x", sha256.Sum256([]byte("CLIP"))); err != nil || !strings.Contains(string(record), digest) {
+					t.Errorf("recorded %q (%v) in %s, want SHA-256 %s", record, err, tc.dir, digest)
+				}
+			}
+			if left, err := filepath.Glob(filepath.Join(dir, tc.dir, ".compute-*")); err != nil || len(left) > 0 || len(srv.jobs) != 1 {
+				t.Errorf("left %q (%v) and started %d jobs, want no downloads and one job", left, err, len(srv.jobs))
+			}
+
+			sent := len(requests())
+			write(t, dir, filepath.Join(tc.dir, "one.mp4"), "mine")
+			got := compute(t, dir, args...)
+			saved, err := os.ReadFile(output)
+			if got.status != exitUnavailable || err != nil || string(saved) != "mine" || len(requests()) != sent {
+				t.Errorf("video over another file = %+v, left %q (%v) and sent %d requests, want it refused before sending", got, saved, err, len(requests())-sent)
+			}
+		})
+	}
+}
+
 func TestVideoContinuesAfterInterrupt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
