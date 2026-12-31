@@ -40,7 +40,7 @@ func main() {
 		workspaceHosts[strings.ToLower(host)] = struct{}{}
 		return nil
 	})
-	flag.Func("tool", "allowed async run tool name (repeatable)", func(tool string) error {
+	flag.Func("tool", "allowed async run tool name (repeatable); command is only for an owner's own jobs", func(tool string) error {
 		if !isValidToolName(tool) {
 			return fmt.Errorf("invalid --tool %q (must be a lowercase DNS label other than run)", tool)
 		}
@@ -119,6 +119,7 @@ func main() {
 	go func() { errCh <- newHTTPServer(runs.deviceHandler()).Serve(deviceListener) }()
 	go runs.startGC(context.Background())
 	go runs.startDeviceRunExpiry(context.Background())
+	go runs.startJobChecks(context.Background())
 
 	log.Printf("sandbox-gateway listening (egress=%s workspace=%s api=%s worker=%s workspace_runs=%s devices=%s allowlist=%d workspace_hosts=%d tools=%d upstream_configured=%t)",
 		egressListener.Addr(), workspaceListener.Addr(), apiListener.Addr(), workerListener.Addr(), workspaceRunsListener.Addr(), deviceListener.Addr(), len(allowlist), len(workspaceHosts), len(tools), llmUpstream != "")

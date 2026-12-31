@@ -203,7 +203,7 @@ func waitFor(t *testing.T, event <-chan struct{}) {
 	select {
 	case <-event:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the workspace lookup never started")
+		t.Fatal("the expected Kubernetes request never started")
 	}
 }
 

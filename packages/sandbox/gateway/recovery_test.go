@@ -660,7 +660,7 @@ func TestOwnerLimitCountsActiveAndUploadingRuns(t *testing.T) {
 		}
 	}
 	// Each one-byte input still reserves a full output, and admission also reserves a full input.
-	if want := maxStoredBytesPerOwner/maxFileBytes - 2; accepted != want {
+	if want := (maxStoredBytesPerOwner-2*maxFileBytes)/(maxFileBytes+1) + 1; accepted != want {
 		t.Fatalf("one owner got %d concurrent runs, want %d", accepted, want)
 	}
 	h.addOwnedWorkspace("ws-b", bobLogin, "blender")
