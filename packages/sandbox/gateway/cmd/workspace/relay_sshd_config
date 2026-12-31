@@ -7,7 +7,7 @@ AuthenticationMethods publickey
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 AuthorizedKeysFile none
-AuthorizedKeysCommand /usr/bin/curl -fsS --max-time 10 --get --data-urlencode fingerprint=%f --data-urlencode users@/etc/workspace-users/users.txt http://workspace-access.sandbox-system.svc.cluster.local:8081/authorized-keys
+AuthorizedKeysCommand /usr/bin/curl -fsS --cacert /etc/workspace-access/ca.crt --max-time 10 --get --data-urlencode fingerprint=%f --data-urlencode users@/etc/workspace-users/users.txt https://workspace-access.sandbox-system.svc.cluster.local:8081/authorized-keys
 AuthorizedKeysCommandUser jump
 LoginGraceTime 30
 ClientAliveInterval 60

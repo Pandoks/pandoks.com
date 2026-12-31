@@ -3,10 +3,10 @@ kind: Kustomization
 resources:
   - ../../bootstrap/local
   - ../../base
-  - ../sandbox
+  - sandbox
   - ../workspace-access/local
+  - cluster-secrets.yaml
   - prom-etcd-config.yaml
 patches:
-  - path: dev-patch.yaml
-  - path: sandbox-patch.yaml
-  - path: ../../../apps/example/kube/dev-patch.yaml
+  - path: local-patch.yaml
+  - path: ../../../apps/example/kube/local-patch.yaml

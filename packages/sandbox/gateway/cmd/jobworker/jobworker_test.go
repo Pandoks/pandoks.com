@@ -3,7 +3,9 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/x509"
 	"encoding/json/v2"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
@@ -71,7 +73,7 @@ func (gw *fakeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newPod(t *testing.T, gw *fakeGateway) pod {
 	t.Helper()
-	server := httptest.NewServer(gw)
+	server := httptest.NewTLSServer(gw)
 	t.Cleanup(server.Close)
 	job := pod{server.URL, t.TempDir()}
 	for _, dir := range []string{filepath.Dir(tokenFile), "input", "result", "workspace"} {
@@ -79,10 +81,22 @@ func newPod(t *testing.T, gw *fakeGateway) pod {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(job.path(tokenFile), []byte(testToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	for name, data := range map[string][]byte{tokenFile: []byte(testToken + "\n"), caFile: ca} {
+		if err := os.WriteFile(job.path(name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return job
+}
+
+func TestRefusesGatewayWithAnotherName(t *testing.T) {
+	job := newPod(t, &fakeGateway{})
+	job.gatewayURL = strings.Replace(job.gatewayURL, "127.0.0.1", "localhost", 1)
+	var wrongName x509.HostnameError
+	if err := job.callOnce(http.MethodGet, "/input", nil, nil, nil); !errors.As(err, &wrongName) {
+		t.Errorf("a certificate without the dialed name = %v", err)
+	}
 }
 
 // runPod runs the containers in the order that the pod does.

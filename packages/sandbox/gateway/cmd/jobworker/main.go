@@ -7,11 +7,12 @@ import (
 )
 
 const (
-	gatewayURL   = "http://10.43.0.50:8081"
+	gatewayURL   = "https://10.43.0.50:8081"
 	maxFileBytes = 256 << 20
 	maxLogBytes  = 64 << 10
 
 	tokenFile   = "var/run/secrets/sandbox-gateway/token" // #nosec G101 -- path of the projected token, not a credential
+	caFile      = "var/run/secrets/sandbox-gateway/ca.crt"
 	archiveFile = "input/job.tar"
 	reportFile  = "result/report"
 	projectDir  = "project"

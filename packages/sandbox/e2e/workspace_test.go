@@ -47,6 +47,13 @@ func workspaceShell(podName, script string) string {
 	return strings.TrimSpace(output)
 }
 
+func expectClaudeNeedsNetwork(podName string) {
+	GinkgoHelper()
+	_, err := sandboxExec(podName, "claude", "--version")
+	Expect(err).To(MatchError(ContainSubstring("Could not resolve host: storage.googleapis.com")))
+	Expect(workspaceShell(podName, `find "${HOME}/.cache/claude" -type f`)).To(BeEmpty())
+}
+
 func setWorkspaceMode(sandboxName, mode string) {
 	GinkgoHelper()
 	e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "patch", "sandbox", sandboxName, "--type=merge",
@@ -154,7 +161,7 @@ git init -q
 git config user.name e2e
 git config user.email e2e@example.com
 git commit -q --allow-empty -m init
-for agent in claude codex opencode; do git worktree add -q "../${agent}"; done`)
+for agent in codex opencode; do git worktree add -q "../${agent}"; done`)
 
 			const startT3 = `nohup t3 serve --host 127.0.0.1 --port 3773 /workspace/app >/tmp/t3.log 2>&1 &`
 			t3Environment := func(g Gomega) string {
@@ -170,28 +177,22 @@ for agent in claude codex opencode; do git worktree add -q "../${agent}"; done`)
 			var environmentID string
 			Eventually(func(g Gomega) {
 				environmentID = t3Environment(g)
-				for _, provider := range []string{"claudeAgent", "codex"} {
-					installed, err := sandboxExec(podName, "jq", "-r", ".installed", "/home/sandbox/.t3/caches/"+provider+".json")
-					g.Expect(err).NotTo(HaveOccurred())
-					g.Expect(strings.TrimSpace(installed)).To(Equal("true"), provider)
-				}
+				installed, err := sandboxExec(podName, "jq", "-r", ".installed", "/home/sandbox/.t3/caches/codex.json")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(installed)).To(Equal("true"))
 			}).WithTimeout(2 * time.Minute).Should(Succeed())
 
 			workspaceShell(podName, `
-(cd claude && claude mcp add --scope project probe -- true) >/tmp/claude.log 2>&1 &
-claude_pid=$!
 mkfifo /tmp/codex.in
 (cd codex && exec timeout 60 codex app-server) </tmp/codex.in >/tmp/codex.log 2>/tmp/codex.err &
 exec 3>/tmp/codex.in
 printf '%s\n' '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"e2e","version":"1"}}}' >&3
 (cd opencode && exec timeout 60 opencode serve --hostname 127.0.0.1 --port 4096) >/tmp/opencode.log 2>&1 &
 opencode_pid=$!
-wait "${claude_pid}"
-jq -e .mcpServers.probe claude/.mcp.json
 timeout 45 sh -c 'until grep -q "\"id\":1,\"result\"" /tmp/codex.log && grep -q "listening on" /tmp/opencode.log; do sleep 1; done'
 exec 3>&-
 kill "${opencode_pid}"
-for agent in claude codex opencode; do
+for agent in codex opencode; do
   (cd "${agent}" && echo "${agent}" >agent.txt && git add -A && git commit -q -m "${agent}") &
 done
 wait`)
@@ -203,12 +204,16 @@ wait`)
 			Expect(waitForWorkspace(claimName)).To(Equal(podName))
 
 			Expect(workspaceShell(podName, `
-for agent in claude codex opencode; do git -C app show "${agent}:agent.txt"; done
-test ! -e /tmp/t3.log`)).To(Equal("claude\ncodex\nopencode"))
+for agent in codex opencode; do git -C app show "${agent}:agent.txt"; done
+test ! -e /tmp/t3.log`)).To(Equal("codex\nopencode"))
 			workspaceShell(podName, startT3)
 			Eventually(func(g Gomega) {
 				g.Expect(t3Environment(g)).To(Equal(environmentID))
 			}).WithTimeout(time.Minute).Should(Succeed())
+		})
+
+		It("needs network access to install Claude Code", func() {
+			expectClaudeNeedsNetwork(podName)
 		})
 
 		It("replaces a failed pod and deletes the volumes only on release", func() {
@@ -253,8 +258,9 @@ ffmpeg -loglevel error -i clip.mp4 -frames:v 1 frame.png`)
 
 	It("renders a Blender scene", func() {
 		podName := waitForWorkspace(createWorkspace("blender"))
+		expectClaudeNeedsNetwork(podName)
 		workspaceShell(podName, `
-for tool in node git gh claude codex opencode t3; do "${tool}" --version >/dev/null; done
+for tool in node git gh codex opencode t3; do "${tool}" --version >/dev/null; done
 if ls /etc/ssh/ssh_host_* >/dev/null 2>&1; then exit 1; fi
 cat > scene.py <<'PYTHON'
 import bpy

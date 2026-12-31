@@ -28,14 +28,14 @@ var (
 
 func newDeviceServer(t *testing.T, gateway http.HandlerFunc) (*server, *fakeKube, *httptest.Server) {
 	t.Helper()
-	backend := httptest.NewServer(gateway)
+	backend := httptest.NewTLSServer(gateway)
 	t.Cleanup(backend.Close)
 	srv, fake := newTestServer(t)
 	var err error
 	if srv.gateway, err = url.Parse(backend.URL); err != nil {
 		t.Fatal(err)
 	}
-	srv.gatewayTransport = newGatewayTransport()
+	srv.gatewayTransport = newGatewayTransport(backend.Client().Transport.(*http.Transport).TLSClientConfig)
 
 	access := httptest.NewUnstartedServer(srv.publicHandler())
 	access.Config.ReadTimeout = 100 * time.Millisecond

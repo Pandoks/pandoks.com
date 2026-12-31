@@ -20,7 +20,8 @@
     "lint": "./scripts/lint/main.sh",
     "test": "./scripts/test/main.sh",
     "check:infra": "tsc -p .",
-    "check": "pnpm -r --if-present check && pnpm check:infra"
+    "check:packages": "pnpm -r --no-sort --no-bail --if-present check",
+    "check": "pnpm run --no-bail \"/^check:/\""
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261104.1",
@@ -28,7 +29,6 @@
     "@eslint/js": "10.0.1",
     "@pandoks.com/prettier": "workspace:*",
     "@types/node": "25.9.9",
-    "bcryptjs": "3.0.3",
     "esbuild": "0.28.2",
     "eslint": "10.14.0",
     "eslint-plugin-react-hooks": "7.1.1",

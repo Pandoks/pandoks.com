@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json/v2"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -168,6 +169,9 @@ func mountedFiles(t *testing.T, fake *fakeKube, id string) map[string]string {
 	files := map[string]string{}
 	for _, source := range pod.Spec.Volumes[mounted].Projected["sources"].([]any) {
 		if secret, ok := source.(map[string]any)["secret"].(map[string]any); ok {
+			if secret["name"] == "sandbox-gateway-ca" {
+				continue // sshd does not read it
+			}
 			for name, content := range fake.objects[secretsPath+"/"+secret["name"].(string)]["stringData"].(map[string]any) {
 				files[name] = content.(string)
 			}
@@ -241,7 +245,7 @@ func TestSSHThroughRelay(t *testing.T) {
 
 	var current atomic.Pointer[server]
 	current.Store(srv)
-	lookup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	lookup := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder := httptest.NewRecorder()
 		current.Load().relayHandler().ServeHTTP(recorder, r)
 		w.WriteHeader(recorder.Code)
@@ -255,10 +259,12 @@ func TestSSHThroughRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	usersPath := writeFile(t, filepath.Join(dir, "users.txt"), srv.usersFile)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: lookup.Certificate().Raw})
 	relayConfigPath := writeFile(t, filepath.Join(dir, "relay_config"), strings.NewReplacer(
 		"Port 2222", "Port "+srv.relayPort+"\nListenAddress 127.0.0.1",
 		"/etc/workspace-relay/host_key", writeFile(t, filepath.Join(dir, "relay_key"), relayPrivate),
-		"http://workspace-access.sandbox-system.svc.cluster.local:8081", lookup.URL,
+		"https://workspace-access.sandbox-system.svc.cluster.local:8081", lookup.URL,
+		"/etc/workspace-access/ca.crt", writeFile(t, filepath.Join(dir, "ca.crt"), string(ca)),
 		"/etc/workspace-users/users.txt", usersPath,
 		"AuthorizedKeysCommandUser jump", "AuthorizedKeysCommandUser "+account.Username,
 	).Replace(string(relayConfig)))

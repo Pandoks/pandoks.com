@@ -117,6 +117,7 @@ func (settings *deviceSettings) isComplete() bool {
 type deviceRun struct {
 	runRecord
 	name   string
+	job    *job            // nil for a workspace's run
 	ctx    context.Context // ends when the run finishes or is dropped
 	cancel context.CancelFunc
 
@@ -188,6 +189,7 @@ func (gw *runGateway) deviceHandler() http.Handler {
 			return handler(w, r, run)
 		}))
 	}
+	gw.registerJobRoutes(mux)
 	return mux
 }
 
@@ -254,6 +256,9 @@ func (gw *runGateway) authenticateDeviceRun(r *http.Request) (*deviceRun, error)
 }
 
 func (gw *runGateway) checkDeviceRun(ctx context.Context, run *deviceRun) error {
+	if run.job != nil {
+		return nil // only its device's removal revokes it, which ends the run
+	}
 	parent, err := gw.getWorkspaceParent(ctx, run.Parent.Name, run.Parent.UID)
 	resultErr := err
 	if err == nil {
@@ -312,7 +317,7 @@ func (gw *runGateway) startDeviceRunExpiry(ctx context.Context) {
 			return
 		case <-ticker.C:
 			gw.mu.Lock()
-			gw.expireDeviceRuns()
+			gw.expireJobs()
 			gw.mu.Unlock()
 		}
 	}
@@ -350,6 +355,12 @@ func (gw *runGateway) loadDeviceRuns() error {
 		}
 		if err != nil {
 			return err
+		}
+		if record.Job.Key != "" {
+			if err := gw.loadJob(name, record); err != nil {
+				return err
+			}
+			continue
 		}
 		stored, err := gw.hasOutput(name)
 		if err != nil {
@@ -520,10 +531,13 @@ func (gw *runGateway) handleDeleteDevice(w http.ResponseWriter, r *http.Request,
 	gw.devices[id].wakeWaits()
 	gw.devices = devices
 	for name, run := range gw.deviceRuns {
-		if run.DeviceID == id && (run.Pool == "" || run.status.Phase != phaseSucceeded) {
+		isAcceptedJob := run.job != nil && run.job.isActive()
+		if run.DeviceID == id && !isAcceptedJob && (run.Pool == "" || run.status.Phase != phaseSucceeded) {
 			gw.dropDeviceRun(name)
 		}
 	}
+	// This fails the accepted jobs of the device, which keep their records.
+	gw.expireDeviceRuns()
 	log.Printf("device revoked id=%q", id) // #nosec G706 -- id matched a generated device ID and is quoted
 	w.WriteHeader(http.StatusNoContent)
 	return nil
@@ -703,6 +717,9 @@ func (gw *runGateway) handleRunInput(w http.ResponseWriter, r *http.Request, run
 }
 
 func (gw *runGateway) handleRunOutput(w http.ResponseWriter, r *http.Request, run *deviceRun) error {
+	if run.job != nil {
+		return gw.receiveJobOutput(w, r, run.job)
+	}
 	gw.mu.Lock()
 	uploadCtx := run.ctx
 	if run.status.Phase == phaseSucceeded {
@@ -767,8 +784,18 @@ func (gw *runGateway) publishDeviceOutput(run *deviceRun, tmpRel string, verifie
 }
 
 func (gw *runGateway) handleRunFailure(w http.ResponseWriter, _ *http.Request, run *deviceRun) error {
-	if err := gw.updateActiveRun(run, func() { gw.finishDeviceRun(run, phaseFailed, "DeviceFailed") }); err != nil {
+	var saveErr error
+	if err := gw.updateActiveRun(run, func() {
+		if run.job != nil {
+			saveErr = gw.finishJob(run.job, phaseFailed, "DeviceFailed", nil)
+			return
+		}
+		gw.finishDeviceRun(run, phaseFailed, "DeviceFailed")
+	}); err != nil {
 		return err
+	}
+	if saveErr != nil {
+		return saveErr
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
@@ -806,6 +833,9 @@ func (gw *runGateway) reserveDeviceRun(name string, record runRecord) (*deviceRu
 	}
 
 	run := newDeviceRun(name, record, phaseUploading)
+	if run.job = gw.jobs[name]; run.job != nil {
+		run.job.DeviceID = record.DeviceID
+	}
 	run.expiresAt = time.Now().Add(deviceRunDeadline)
 	gw.deviceRuns[name] = run
 	return run, nil
@@ -877,7 +907,7 @@ func (gw *runGateway) countSlots(deviceID, tool string, occupies func(*deviceRun
 	return busy, busy < gw.devices[deviceID].Slots && (tool != gpuTool || !gpuBusy)
 }
 
-// findClaimableRun returns the oldest queued run that has a free slot on the device.
+// findClaimableRun returns the queued run with the earliest deadline, usually the oldest, that has a free slot on the device.
 func (gw *runGateway) findClaimableRun(deviceID string) *deviceRun {
 	var next *deviceRun
 	for _, run := range gw.deviceRuns {
@@ -899,6 +929,14 @@ func (gw *runGateway) wakeForClaimableRun(deviceID string) {
 }
 
 func (gw *runGateway) saveDeviceRun(run *deviceRun, phase string, leaseUntil time.Time) error {
+	if run.job != nil {
+		return gw.updateJob(run.job, func(record *runRecord) {
+			record.Phase, record.LeaseUntil = phase, leaseUntil
+			if phase == phaseRunning && record.Job.StartedAt.IsZero() {
+				record.Job.StartedAt = getJobTime()
+			}
+		})
+	}
 	record := run.runRecord
 	record.Phase, record.ExpiresAt, record.LeaseUntil = phase, run.expiresAt, leaseUntil
 	return gw.saveJSON(path.Join(run.name, recordFile), record)
@@ -920,6 +958,10 @@ func (gw *runGateway) removeRunFiles(name string) {
 }
 
 func (gw *runGateway) finishDeviceRun(run *deviceRun, phase, reason string) {
+	if run.job != nil {
+		gw.failJob(run.job, reason) // a job succeeds in publishJobOutput
+		return
+	}
 	run.status = runStatusResponse{Phase: phase, Reason: reason}
 	run.expiresAt = time.Now().Add(runResultTTLSeconds * time.Second)
 	run.cancel()
@@ -935,7 +977,7 @@ func (gw *runGateway) finishDeviceRun(run *deviceRun, phase, reason string) {
 func (gw *runGateway) expireDeviceRuns() {
 	now := time.Now()
 	for name, run := range gw.deviceRuns {
-		dev := gw.devices[run.DeviceID] // nil only for a result that outlived its device
+		dev := gw.devices[run.DeviceID] // nil only for a result that outlived its device or a job that must fail
 		switch {
 		case run.status.Phase == phaseUploading || run.status.Phase == phaseSucceeded || run.isVerifying():
 		case run.status.Phase == phaseFailed:
@@ -944,6 +986,8 @@ func (gw *runGateway) expireDeviceRuns() {
 			}
 		case !now.Before(run.expiresAt):
 			gw.finishDeviceRun(run, phaseFailed, "DeadlineExceeded")
+		case dev == nil:
+			gw.finishDeviceRun(run, phaseFailed, "DeviceRemoved")
 		case run.status.Phase == phaseRunning && !now.Before(run.leaseUntil):
 			gw.finishDeviceRun(run, phaseFailed, "DeviceLost")
 		case run.status.Phase == phasePending && !dev.isOnline(now) && (dev.Draining || !now.Before(run.leaseUntil)):

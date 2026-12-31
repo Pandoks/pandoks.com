@@ -37,7 +37,7 @@ spec:
             - name: NO_PROXY
               value: 10.43.0.50,127.0.0.1,localhost
             - name: ANTHROPIC_BASE_URL
-              value: http://10.43.0.50:8080
+              value: https://10.43.0.50:8080
             - name: ANTHROPIC_API_KEY
               value: sandbox-placeholder
             - name: ANTHROPIC_DEFAULT_FABLE_MODEL
@@ -49,9 +49,11 @@ spec:
             - name: ANTHROPIC_DEFAULT_HAIKU_MODEL
               value: api/claude-haiku-5-5
             - name: OPENAI_BASE_URL
-              value: http://10.43.0.50:8080/v1
+              value: https://10.43.0.50:8080/v1
             - name: OPENAI_API_KEY
               value: sandbox-placeholder
+            - name: NODE_EXTRA_CA_CERTS
+              value: /var/run/secrets/sandbox-gateway/ca.crt
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -84,6 +86,11 @@ spec:
               - serviceAccountToken:
                   audience: sandbox-gateway
                   path: token
+              - secret:
+                  name: sandbox-gateway-ca
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
         - name: workspace
           emptyDir: {}
         - name: home

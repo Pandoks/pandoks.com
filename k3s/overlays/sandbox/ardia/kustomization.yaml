@@ -18,6 +18,9 @@ patches:
       - op: add
         path: /spec/podTemplate/metadata/labels/app.kubernetes.io~1component
         value: ardia
+      - op: add
+        path: /spec/podTemplate/spec/volumes/4/emptyDir/sizeLimit
+        value: 4Gi
       - op: replace
         path: /spec/podTemplate/spec/containers/0/image
         value: ${ImageRegistry}/sandbox-ardia:${ImageTag}

@@ -4,7 +4,9 @@ Shared helpers for the end-to-end suites that test charts and apps on the local 
 with [Ginkgo v2](https://onsi.github.io/ginkgo/) and [Gomega](https://onsi.github.io/gomega/). This
 module has no specs of its own: each package keeps its suite in its own `e2e/` directory, so a
 change to one package only runs that package's suite. CI runs them from `e2e.yaml`, between building
-and publishing the images.
+and publishing the images. A run that built no images skips a suite whose inputs already passed on
+the branch or `main`; to force it, delete the cache entries with the `e2e-<package>-<hash>` key that
+the job's lookup step prints, then rerun the job.
 
 The helpers (`e2e.go`):
 
@@ -47,7 +49,9 @@ mise exec -- go tool ginkgo -p ./packages/sandbox/e2e -- \
   --workspace-access-image=local-registry:5000/workspace-access:latest
 ```
 
-The workspace access specs need `curl`, `ssh`, and `ssh-keygen`.
+The sandbox suite installs cert-manager and the internal CA from `k3s/bootstrap/core` and
+`k3s/base/core`, and reuses them on a `pnpm local:init` cluster. It reads only the CA's public
+certificate. Its workspace access specs need `curl`, `ssh`, and `ssh-keygen`.
 
 Each run reads the chart or overlay from the checkout. Other omitted image flags default to main's
 images on GHCR, which are `linux/amd64` only. On Apple Silicon, pass every image and rebuild and
@@ -71,4 +75,6 @@ Run some specs with `--label-filter`, list them with `--dry-run -v`, and tear th
 4. Give the suite a `--<image>-image` flag per first-party image, named after the image, set only
    when given, so it otherwise tests the chart's default.
 5. In `changes.yaml`, add a `<package>` filter (its paths plus `*needs-e2e-setup`) to `e2e-changes`
-   and the package to `suites` in `set-e2e-matrix`.
+   and the package to `suites` in `set-e2e-matrix`. The input hash in `e2e.yaml` fails unless
+   `packages/<package>` and `k3s/base/core/<package>.yaml` exist. Add every other path the suite
+   reads to it, or edits to that path can skip the suite.

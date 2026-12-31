@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"debug/elf"
 	"e2e"
 	"encoding/hex"
@@ -548,11 +550,15 @@ spec:
 			})
 			e2e.MustRun("", "kubectl", "-n", namespace, "wait", "--for=condition=Ready", "pod/"+peer, "--timeout=2m")
 			Expect(canConnect(namespace, peer, "kubernetes.default.svc", 443)).To(BeTrue())
-			Expect(canConnect(namespace, peer, accessIP, 8080)).To(BeFalse(), "API from %s", namespace)
-			Expect(canConnect(namespace, peer, accessIP, 8081)).To(BeFalse(), "key lookup from %s", namespace)
+			for _, port := range []int{8080, 8081, 8443} {
+				Expect(canConnect(namespace, peer, accessIP, port)).To(BeFalse(), "access port %d from %s", port, namespace)
+			}
 			Expect(canConnect(namespace, peer, relayIP, 2222)).To(BeFalse(), "relay from %s", namespace)
 			Expect(canConnect(namespace, peer, aliceIP, 2222)).To(BeFalse(), "workspace from %s", namespace)
 		}
+
+		Expect(canConnect(sandboxSystemNamespace, "deploy/workspace-access", accessIP, 8443)).To(BeTrue())
+		Expect(canConnect(sandboxSystemNamespace, "deploy/workspace-access", accessIP, 8080)).To(BeFalse(), "plaintext API beyond loopback")
 
 		for _, port := range []int{3129, 8082} {
 			Expect(canConnect(sandboxNamespace, alice.ID, gatewayClusterIP, port)).To(BeTrue(), "workspace gateway port %d", port)
@@ -561,7 +567,9 @@ spec:
 			Expect(canConnect(sandboxNamespace, alice.ID, gatewayClusterIP, port)).To(BeFalse(), "gateway port %d", port)
 		}
 		Expect(canConnect(sandboxNamespace, alice.ID, bobIP, 2222)).To(BeFalse())
-		Expect(canConnect(sandboxNamespace, alice.ID, accessIP, 8080)).To(BeFalse())
+		for _, port := range []int{8080, 8443} {
+			Expect(canConnect(sandboxNamespace, alice.ID, accessIP, port)).To(BeFalse(), "access port %d", port)
+		}
 		Expect(canConnect(sandboxNamespace, alice.ID, "1.1.1.1", 443)).To(BeFalse())
 
 		const connectStatus = `curl -s -o /dev/null --max-time 20 -w '%{http_connect}' https://`
@@ -579,14 +587,17 @@ const { chromium } = require("playwright-core");
   await page.close();
   await browser.close();
 })();'`)).To(Equal("200"))
-		e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "exec", bob.ID, "-c", "ardia", "--", "test", "!", "-e", "/etc/workspace/run_token")
+		e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "exec", bob.ID, "-c", "ardia", "--", "test", "!", "-e", "/etc/workspace")
+		mustSSH(aliceConfig, alice.SSH.Host, "test -s /etc/workspace/ca.crt && test ! -e /etc/workspace/tls.key")
 
 		unmanaged := waitForWorkspace(createWorkspace("coding"))
 		for _, port := range []int{3129, 8082, 8083} {
 			Expect(canConnect(sandboxNamespace, unmanaged, gatewayClusterIP, port)).To(BeFalse(), "workspace gateway port %d", port)
 		}
 		Expect(canConnect(sandboxNamespace, unmanaged, aliceIP, 2222)).To(BeFalse())
-		Expect(canConnect(sandboxNamespace, unmanaged, accessIP, 8080)).To(BeFalse())
+		for _, port := range []int{8080, 8443} {
+			Expect(canConnect(sandboxNamespace, unmanaged, accessIP, port)).To(BeFalse(), "access port %d", port)
+		}
 
 		// This job adopts the warm pod because the workspaces above fill the quota.
 		jobClaim := uniqueName("e2e-access-job")
@@ -672,7 +683,15 @@ const { chromium } = require("playwright-core");
 		mustSSH(aliceConfig, alice.SSH.Host, "echo "+emptyVideo+" | base64 -d | gunzip >/workspace/empty.avi")
 		_, err = runSSH(aliceConfig, alice.SSH.Host, "sandbox-run video-frame /workspace/empty.avi /workspace/empty.png")
 		Expect(err).To(MatchError(ContainSubstring("phase=Failed")))
+		failedRun := findKeptRun(err)
+		Expect(listToolRuns(aliceConfig, alice)).To(ContainElement(toolRun{Name: failedRun, Tool: "video-frame", Phase: "Failed"}))
+		Expect(extractFrame(aliceConfig, alice, "blocked.png")).To(MatchError(ContainSubstring("sandbox-run delete " + failedRun)))
+
+		mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run delete "+failedRun)
 		Expect(listToolRuns(aliceConfig, alice)).NotTo(ContainElement(HaveField("Tool", "video-frame")))
+		waitForWorkerRemoval(failedRun)
+		Expect(extractFrame(aliceConfig, alice, "retried.png")).To(Succeed())
+		expectGreenFrame("retried.png")
 
 		setTools()
 		Expect(extractFrame(aliceConfig, alice, "revoked.png")).To(notAuthorized)
@@ -1060,6 +1079,18 @@ EOF`), "\n")
 		expectViewerOnlyOverSSH(bobConfig, bob)
 	})
 
+	It("runs Claude Code in a project and offers it to T3", func() {
+		mustSSH(aliceConfig, alice.SSH.Host, `set -eu
+git init -q /workspace/claude
+cd /workspace/claude
+claude mcp add --scope project probe -- true
+jq -e .mcpServers.probe .mcp.json
+t3 serve --host 127.0.0.1 --port 3773 "${PWD}" >/tmp/t3.log 2>&1 &
+t3_pid=$!
+timeout 90 sh -c 'until jq -e .installed ~/.t3/caches/claudeAgent.json; do sleep 1; done' >/dev/null 2>&1
+kill "${t3_pid}"`)
+	})
+
 	It("replaces a key in the running pod without changing its host key", func() {
 		podUID, retiredConfig := readPodUID(alice.ID), aliceConfig
 		aliceConfig = writeSSHConfig(alice, aliceRotatedKey)
@@ -1209,5 +1240,67 @@ configMapGenerator:
 		Expect(err).To(MatchError(ContainSubstring("Permission denied (publickey)")))
 		Expect(mustSSH(bobConfig, bob.SSH.Host, "echo reached")).To(Equal("reached"))
 		expectDeleted(bobLogin, bob.ID, "home", "workspace", "ardia-profile")
+	})
+
+	It("runs Claude Code on the Blender image", func() {
+		key := newKey("blender")
+		private = create(aliceLogin, "e2e-blender", "blender", key, nil)
+		private = waitForState(aliceLogin, private.ID, "running")
+		config := writeSSHConfig(private, key)
+		Eventually(func() (string, error) {
+			return runSSH(config, private.SSH.Host, "echo reached")
+		}).Should(Equal("reached\n"))
+		mustSSH(config, private.SSH.Host, "claude --version")
+	})
+})
+
+var _ = Describe("Internal TLS", Label("sandbox", "workspace", "jobs"), Serial, func() {
+	It("refuses plaintext and callers without an identity on every API", func() {
+		applyWorkspaceAccess(workspaceAccessOverlay)
+		roots := x509.NewCertPool()
+		Expect(roots.AppendCertsFromPEM([]byte(readInternalCA()))).To(BeTrue())
+
+		// A listener that drops a connection can end kubectl port-forward, so every request gets its own.
+		get := func(scheme, deployment string, port int, serverName, path string) int {
+			GinkgoHelper()
+			request, err := http.NewRequest(http.MethodGet, scheme+"://127.0.0.1:"+forwardPort(deployment, port)+path, nil)
+			Expect(err).NotTo(HaveOccurred())
+			request.Host = "localhost:18080"
+			client := &http.Client{
+				Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: serverName}, DisableKeepAlives: true},
+				Timeout:   30 * time.Second,
+			}
+			response, err := client.Do(request)
+			Expect(err).NotTo(HaveOccurred(), "%s to %s port %d", scheme, deployment, port)
+			defer func() { _ = response.Body.Close() }()
+			return response.StatusCode
+		}
+
+		const accessName = "workspace-access.sandbox-system.svc.cluster.local"
+		for _, api := range []struct {
+			deployment string
+			port       int
+			serverName string
+			path       string
+			refusal    int
+		}{
+			{"sandbox-gateway", 8080, gatewayClusterIP, "/v1/tools", http.StatusUnauthorized},
+			{"sandbox-gateway", 8081, gatewayClusterIP, "/input", http.StatusUnauthorized},
+			{"sandbox-gateway", 8082, gatewayClusterIP, "/v1/tools", http.StatusUnauthorized},
+			{"workspace-access", 8443, accessName, "/api/options", http.StatusUnauthorized},
+			{"workspace-access", 8081, accessName, "/authorized-keys", http.StatusConflict},
+		} {
+			Expect(get("https", api.deployment, api.port, api.serverName, api.path)).To(Equal(api.refusal), "%s port %d", api.deployment, api.port)
+			Expect(get("http", api.deployment, api.port, api.serverName, api.path)).To(Equal(http.StatusBadRequest), "%s port %d", api.deployment, api.port)
+		}
+
+		Expect(get("http", "sandbox-gateway", 8083, gatewayClusterIP, "/api/devices")).To(Equal(http.StatusBadRequest))
+		connection, err := tls.Dial("tcp", "127.0.0.1:"+forwardPort("sandbox-gateway", 8083), &tls.Config{RootCAs: roots, ServerName: gatewayClusterIP})
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = connection.Close() }()
+		Expect(connection.SetReadDeadline(time.Now().Add(30 * time.Second))).To(Succeed())
+		// TLS 1.3 reports a missing client certificate only on the first read.
+		_, err = connection.Read(make([]byte, 1))
+		Expect(err).To(MatchError(ContainSubstring("certificate required")))
 	})
 })

@@ -273,6 +273,7 @@ func (h *runTestHarness) serveKube(w http.ResponseWriter, r *http.Request) {
 			panic(http.ErrAbortHandler)
 		}
 		w.WriteHeader(http.StatusCreated)
+		_ = json.MarshalWrite(w, c)
 	case strings.HasPrefix(r.URL.Path, sandboxClaimsPath+"/"):
 		name := strings.TrimPrefix(r.URL.Path, sandboxClaimsPath+"/")
 		c, ok := h.claims[name]
@@ -281,6 +282,16 @@ func (h *runTestHarness) serveKube(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodDelete {
+			var options struct {
+				Preconditions struct {
+					UID string `json:"uid"`
+				} `json:"preconditions"`
+			}
+			_ = json.UnmarshalRead(r.Body, &options)
+			if uid := options.Preconditions.UID; uid != "" && uid != c.Metadata.UID {
+				http.Error(w, "the UID in the precondition does not match", http.StatusConflict)
+				return
+			}
 			delete(h.claims, name)
 			delete(h.podsJSON, name)
 			return
@@ -848,7 +859,6 @@ func TestListenersKeepWorkspaceAndSandboxTokensApart(t *testing.T) {
 		{"workspace pod with an agent token", http.MethodPost, h.agentSrv.URL + "/v1/runs/blender", "tok-ws-a", 403},
 		{"agent pod with a workspace token", http.MethodPost, h.workspaceSrv.URL + "/v1/runs/blender", "runs-agent", 403},
 		{"worker pod with a workspace token", http.MethodPost, h.workspaceSrv.URL + "/v1/runs/blender", "runs-" + run, 403},
-		{"GitHub on workspace API", http.MethodPost, h.workspaceSrv.URL + "/github/token", "runs-ws-a", 404},
 		{"LLM on workspace API", http.MethodPost, h.workspaceSrv.URL + "/v1/messages", "runs-ws-a", 404},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

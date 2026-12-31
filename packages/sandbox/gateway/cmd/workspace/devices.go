@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -20,7 +21,7 @@ import (
 )
 
 const (
-	gatewayURL             = "http://sandbox-gateway.sandbox-system.svc.cluster.local:8083"
+	gatewayURL             = "https://sandbox-gateway.sandbox-system.svc.cluster.local:8083"
 	gatewayCallTimeout     = 15 * time.Second
 	gatewayIdleTimeout     = 30 * time.Second
 	transferTimeout        = 10 * time.Minute
@@ -102,8 +103,8 @@ var gatewayRoutes = []gatewayRoute{
 	{"DELETE /api/jobs/{name}", false, 0, gatewayCallTimeout},
 }
 
-func newGatewayTransport() *http.Transport {
-	return &http.Transport{DisableCompression: true, IdleConnTimeout: gatewayIdleTimeout}
+func newGatewayTransport(config *tls.Config) *http.Transport {
+	return &http.Transport{DisableCompression: true, IdleConnTimeout: gatewayIdleTimeout, TLSClientConfig: config}
 }
 
 func (route *gatewayRoute) check(r *http.Request) error {

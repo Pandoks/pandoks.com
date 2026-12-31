@@ -4,17 +4,18 @@ metadata:
   name: workspace-access
   namespace: sandbox-system
   annotations:
-    tailscale.com/tags: tag:k8s,tag:${StageName}
+    tailscale.com/tags: tag:k8s,tag:dev
 spec:
   ingressClassName: tailscale
   tls:
     - hosts:
-        - ${StageName}-workspaces
+        - dev-workspaces
   defaultBackend:
     service:
       name: workspace-access
+      # NOTE: this name makes Tailscale dial HTTPS, but it cannot verify the certificate, so the NetworkPolicies must stay.
       port:
-        name: public
+        name: https
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -41,7 +42,7 @@ spec:
               tailscale.com/parent-resource-type: ingress
       ports:
         - protocol: TCP
-          port: 8080
+          port: 8443
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

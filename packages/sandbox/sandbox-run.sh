@@ -4,12 +4,14 @@ set -eu
 
 if [ -d /etc/workspace ]; then
   readonly MANAGED=1
-  readonly GATEWAY_URL='http://10.43.0.50:8082'
+  readonly GATEWAY_URL='https://10.43.0.50:8082'
   readonly TOKEN_FILE='/etc/workspace/run_token'
+  readonly CA_FILE='/etc/workspace/ca.crt'
 else
   readonly MANAGED=0
-  readonly GATEWAY_URL='http://10.43.0.50:8080'
+  readonly GATEWAY_URL='https://10.43.0.50:8080'
   readonly TOKEN_FILE='/var/run/secrets/sandbox-gateway/token'
+  readonly CA_FILE='/var/run/secrets/sandbox-gateway/ca.crt'
 fi
 readonly WORKSPACE_DIR='/workspace'
 
@@ -79,8 +81,8 @@ api() {
   [ "${api_method}" != DELETE ] || set -- "$@" --retry 5 --retry-connrefused --retry-max-time 30
   api_token=$(cat "${TOKEN_FILE}") || exit 1
   [ -n "${api_token}" ] || die 'empty gateway token'
-  exec curl -sS --noproxy '*' --proto =http --connect-timeout 5 -X "${api_method}" \
-    -H @/dev/fd/3 "$@" "${GATEWAY_URL}${api_path}" 3<< EOF
+  exec curl -sS --noproxy '*' --proto =https --cacert "${CA_FILE}" --connect-timeout 5 \
+    -X "${api_method}" -H @/dev/fd/3 "$@" "${GATEWAY_URL}${api_path}" 3<< EOF
 Authorization: Bearer ${api_token}
 EOF
 }
@@ -255,7 +257,6 @@ while :; do
       break
       ;;
     phase=*)
-      KEEP_RUN=0
       die "run ${run} failed (${state})"
       ;;
     *)

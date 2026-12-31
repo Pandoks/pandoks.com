@@ -7,7 +7,6 @@ SANDBOX_CONTEXT=''
 SANDBOX_UNCONFIRMED_CLAIM=''
 SANDBOX_CLEANUP_CLAIM=''
 SANDBOX_CHILD_PID=''
-SANDBOX_REPOSITORIES=''
 SANDBOX_TOOLS=''
 SANDBOX_TTY=''
 
@@ -40,17 +39,6 @@ sandbox_shutdown_time() {
     | select(. <= ("9999-12-31T23:59:59Z" | fromdate))
     | strftime("%Y-%m-%dT%H:%M:%SZ")' \
     || die "Invalid --ttl '${sandbox_shutdown_time_raw}' (expires after year 9999)"
-}
-
-sandbox_add_repository() {
-  [ $# -ge 2 ] || die "Missing value for --repo"
-  case "$2" in
-    '' | . | .. | *[!A-Za-z0-9._-]*) die "Invalid --repo '$2' (use a repository name without the owner)" ;;
-  esac
-  case ",${SANDBOX_REPOSITORIES}," in
-    *,"$2",*) ;;
-    *) SANDBOX_REPOSITORIES="${SANDBOX_REPOSITORIES:+${SANDBOX_REPOSITORIES},}$2" ;;
-  esac
 }
 
 sandbox_add_tool() {
@@ -102,20 +90,15 @@ sandbox_submit_claim() {
   SANDBOX_CLEANUP_CLAIM=$(jq -n \
     --arg name "${SANDBOX_UNCONFIRMED_CLAIM}" \
     --arg shutdown_time "${sandbox_submit_claim_shutdown_time}" \
-    --arg repos "${SANDBOX_REPOSITORIES}" \
     --arg tools "${SANDBOX_TOOLS}" \
     --args '
       (($ARGS.positional | length) > 0) as $detach |
-      (
-        (if $repos != "" then { "sandbox.pandoks.com/github-repositories": $repos } else {} end)
-        + (if $tools != "" then { "sandbox.pandoks.com/tools": $tools } else {} end)
-      ) as $annotations |
       {
         apiVersion: "extensions.agents.x-k8s.io/v1beta1",
         kind: "SandboxClaim",
         metadata: (
           { name: $name }
-          + (if ($annotations | length) > 0 then { annotations: $annotations } else {} end)
+          + (if $tools != "" then { annotations: { "sandbox.pandoks.com/tools": $tools } } else {} end)
         ),
         spec: (
           {
@@ -168,10 +151,6 @@ cmd_sandbox_create() {
       --ttl)
         [ $# -ge 2 ] || die "Missing value for --ttl"
         cmd_sandbox_create_ttl="$2"
-        shift 2
-        ;;
-      --repo)
-        sandbox_add_repository "$@"
         shift 2
         ;;
       --tool)
@@ -248,10 +227,6 @@ cmd_sandbox_run() {
       --ttl)
         [ $# -ge 2 ] || die "Missing value for --ttl"
         cmd_sandbox_run_ttl="$2"
-        shift 2
-        ;;
-      --repo)
-        sandbox_add_repository "$@"
         shift 2
         ;;
       --tool)

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -48,6 +50,22 @@ func (h *runTestHarness) wantOutput(t *testing.T, workspace, run, want string) {
 	if code, body := h.workspaceReq(t, workspace, http.MethodGet, "runs/"+run+"/output"); code != http.StatusOK || body != want {
 		t.Fatalf("output code=%d body=%q want %q", code, body, want)
 	}
+}
+
+// openOutput starts a download that stalls once the socket buffers fill, until the result is read.
+func (h *runTestHarness) openOutput(t *testing.T, baseURL, token, run string) io.Reader {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/v1/runs/"+run+"/output", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp.Body
 }
 
 func (h *runTestHarness) wantRuns(t *testing.T, workspace string, want ...runView) {
@@ -267,21 +285,25 @@ func TestOnlyTheOriginalOwnerDeletesARun(t *testing.T) {
 func TestGCStopsRevokedResultStreamsButKeepsTheResult(t *testing.T) {
 	const size = 32 << 20
 	h := newRunTestHarness(t, "blender")
-	dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
-	h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
-	h.assign("ws-a", "blender", dev.id)
-	run := h.mustSubmit(t, "ws-a", "blender", "scene")
-	h.mustClaim(t, dev, run, "blender")
-	if code, _ := h.deviceReq(t, http.MethodPut, "/api/runner/"+dev.id+"/runs/"+run+"/output", dev.owner, dev.token, &zeroReader{remaining: size}); code != http.StatusNoContent {
-		t.Fatalf("output code=%d want 204", code)
+	dev := h.pairOnline(t, aliceLogin, "render-box", "blender", "video-frame")
+	h.addOwnedWorkspace("ws-a", aliceLogin, "blender,video-frame")
+	h.assign("ws-a", "video-frame", dev.id)
+	clusterRun, deviceRun := h.mustSubmit(t, "ws-a", "blender", "scene"), h.mustSubmit(t, "ws-a", "video-frame", "clip")
+	if code, _ := doReq(t, http.MethodPut, h.workSrv.URL+"/output", "tok-"+clusterRun, &zeroReader{remaining: size}, nil); code != http.StatusNoContent {
+		t.Fatalf("cluster output code=%d want 204", code)
+	}
+	h.expireClaim(clusterRun)
+	h.mustClaim(t, dev, deviceRun, "video-frame")
+	if code, _ := h.deviceReq(t, http.MethodPut, "/api/runner/"+dev.id+"/runs/"+deviceRun+"/output", dev.owner, dev.token, &zeroReader{remaining: size}); code != http.StatusNoContent {
+		t.Fatalf("device output code=%d want 204", code)
 	}
 
 	for name, tc := range map[string]struct {
 		change, restore func()
 		stopped         bool
 	}{
-		"grant": {func() { h.setTools("ws-a", "") }, func() { h.setTools("ws-a", "blender") }, true},
-		"route": {func() { h.annotate("ws-a", annotationDeviceByTool, "{}") }, func() { h.assign("ws-a", "blender", dev.id) }, true},
+		"grant": {func() { h.setTools("ws-a", "") }, func() { h.setTools("ws-a", "blender,video-frame") }, true},
+		"route": {func() { h.assign("ws-a", "blender", dev.id) }, func() { h.assign("ws-a", "video-frame", dev.id) }, true},
 		"owner": {
 			func() { h.annotate("ws-a", annotationWorkspaceOwner, bobLogin) },
 			func() { h.annotate("ws-a", annotationWorkspaceOwner, aliceLogin) }, true,
@@ -293,36 +315,126 @@ func TestGCStopsRevokedResultStreamsButKeepsTheResult(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			download := func() io.Reader {
-				req, err := http.NewRequest(http.MethodGet, h.workspaceSrv.URL+"/v1/runs/"+run+"/output", nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				req.Header.Set("Authorization", "Bearer runs-ws-a")
-				resp, err := http.DefaultClient.Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = resp.Body.Close() })
-				return resp.Body
+			streams := make(map[string]io.Reader)
+			for _, run := range []string{clusterRun, deviceRun} {
+				streams[run] = h.openOutput(t, h.workspaceSrv.URL, "runs-ws-a", run)
 			}
-			stream := download()
-			h.waitTransfers(t, 1)
+			h.waitTransfers(t, 2)
 			tc.change()
 			h.gw.gcOnce(context.Background())
 			if tc.stopped {
 				h.waitTransfers(t, 0)
 			}
-			if read, err := io.Copy(io.Discard, stream); (err != nil || read < size) != tc.stopped {
-				t.Errorf("stream delivered %d of %d bytes, err=%v, want stopped=%t", read, size, err, tc.stopped)
+			for run, stream := range streams {
+				if read, err := io.Copy(io.Discard, stream); (err != nil || read < size) != tc.stopped {
+					t.Errorf("stream on device=%t delivered %d of %d bytes, err=%v, want stopped=%t", run == deviceRun, read, size, err, tc.stopped)
+				}
 			}
 
 			tc.restore()
-			if read, err := io.Copy(io.Discard, download()); err != nil || read != size {
-				t.Errorf("permitted read got %d of %d bytes, err=%v", read, size, err)
+			for run := range streams {
+				if read, err := io.Copy(io.Discard, h.openOutput(t, h.workspaceSrv.URL, "runs-ws-a", run)); err != nil || read != size {
+					t.Errorf("permitted read on device=%t got %d of %d bytes, err=%v", run == deviceRun, read, size, err)
+				}
 			}
 			h.waitTransfers(t, 0)
 		})
+	}
+}
+
+func TestDeletedClusterResultStopsItsDownload(t *testing.T) {
+	const size = 32 << 20
+	h := newRunTestHarness(t, "blender")
+	h.addWorkspace("ws-a", "blender")
+	run := h.mustSubmit(t, "ws-a", "blender", "scene")
+	if code, _ := doReq(t, http.MethodPut, h.workSrv.URL+"/output", "tok-"+run, &zeroReader{remaining: size}, nil); code != http.StatusNoContent {
+		t.Fatalf("output code=%d want 204", code)
+	}
+
+	stream := h.openOutput(t, h.workspaceSrv.URL, "runs-ws-a", run)
+	h.waitTransfers(t, 1)
+	if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+run); code != http.StatusNoContent {
+		t.Fatalf("delete code=%d want 204", code)
+	}
+	h.waitTransfers(t, 0)
+	if read, err := io.Copy(io.Discard, stream); err == nil || read >= size {
+		t.Errorf("a deleted result was delivered in full: %d bytes", read)
+	}
+	h.wantNoFiles(t, run)
+}
+
+func TestExpiredTemporaryResultIsKeptUntilItsDownloadEnds(t *testing.T) {
+	const size = 32 << 20
+	h := newRunTestHarness(t, "blender")
+	h.addParent("agent", "sandbox", "blender", time.Hour)
+	_, run := submitRun(t, h.agentSrv.URL+"/v1/runs/blender", "tok-agent", strings.NewReader("scene"))
+	if code, _ := doReq(t, http.MethodPut, h.workSrv.URL+"/output", "tok-"+run, &zeroReader{remaining: size}, nil); code != http.StatusNoContent {
+		t.Fatalf("output code=%d want 204", code)
+	}
+	h.mu.Lock()
+	h.podsJSON[run] = `{"status":{"phase":"Succeeded"}}`
+	h.mu.Unlock()
+
+	stream := h.openOutput(t, h.agentSrv.URL, "tok-agent", run)
+	h.waitTransfers(t, 1)
+	h.expireClaim(run)
+	h.gw.gcOnce(context.Background())
+	if _, err := os.Stat(filepath.Join(h.dataDir, run, "output")); err != nil {
+		t.Errorf("the result stopped counting as stored during its download: %v", err)
+	}
+	if read, err := io.Copy(io.Discard, stream); err != nil || read != size {
+		t.Errorf("download got %d of %d bytes, err=%v", read, size, err)
+	}
+	h.agentSrv.Close() // waits for the handler to return
+	h.gw.gcOnce(context.Background())
+	h.wantNoFiles(t, run)
+}
+
+func TestStaleSubmissionNeverReplacesANewerRun(t *testing.T) {
+	for _, onDevice := range []bool{false, true} {
+		for lookup, newerCode := range map[int64]int{1: http.StatusAccepted, 2: http.StatusConflict} {
+			t.Run(fmt.Sprintf("device=%t,held lookup=%d", onDevice, lookup), func(t *testing.T) {
+				h := newRunTestHarness(t, "blender")
+				var untilHeld atomic.Int64
+				held, release := make(chan struct{}), make(chan struct{})
+				h.kubeSrv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != sandboxesPath+"/ws-a" || untilHeld.Add(-1) != 0 {
+						h.serveKube(w, r)
+						return
+					}
+					snapshot := httptest.NewRecorder()
+					h.serveKube(snapshot, r)
+					close(held)
+					<-release
+					_, _ = w.Write(snapshot.Body.Bytes())
+				})
+				h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
+				if onDevice {
+					h.assign("ws-a", "blender", h.pairOnline(t, aliceLogin, "render-box", "blender").id)
+				}
+
+				untilHeld.Store(lookup)
+				stale := make(chan int, 1)
+				go func() {
+					code, _ := h.submit(t, "ws-a", "blender", "stale")
+					stale <- code
+				}()
+				waitFor(t, held)
+				h.annotate("ws-a", annotationSuspensionID, "later")
+				code, newer := h.submit(t, "ws-a", "blender", "newer")
+				close(release)
+				if code != newerCode {
+					t.Errorf("newer submission code=%d want %d", code, newerCode)
+				}
+				if code := <-stale; code != http.StatusForbidden {
+					t.Errorf("stale submission code=%d want 403", code)
+				}
+				if newerCode != http.StatusAccepted {
+					newer = h.mustSubmit(t, "ws-a", "blender", "newer")
+				}
+				h.wantRuns(t, "ws-a", runView{newer, "blender", "Pending", ""})
+			})
+		}
 	}
 }
 
@@ -660,7 +772,7 @@ func TestOwnerLimitCountsActiveAndUploadingRuns(t *testing.T) {
 		}
 	}
 	// Each one-byte input still reserves a full output, and admission also reserves a full input.
-	if want := maxStoredBytesPerOwner/maxFileBytes - 2; accepted != want {
+	if want := (maxStoredBytesPerOwner-2*maxFileBytes)/(maxFileBytes+1) + 1; accepted != want {
 		t.Fatalf("one owner got %d concurrent runs, want %d", accepted, want)
 	}
 	h.addOwnedWorkspace("ws-b", bobLogin, "blender")
@@ -815,18 +927,151 @@ func TestStoredOutputOutranksAFailedTemporaryWorker(t *testing.T) {
 		return code, strings.TrimSpace(string(body))
 	}
 
-	if code := h.putOutput(t, run, "png"); code != http.StatusNoContent {
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	uploaded := make(chan int, 1)
+	go func() {
+		code, _ := doReq(t, http.MethodPut, h.workSrv.URL+"/output", "tok-"+run, reader, nil)
+		uploaded <- code
+	}()
+	_, _ = writer.Write([]byte("png"))
+	h.waitTransfers(t, 1)
+	failWorker(h, run)
+	if code, body := get(""); code != http.StatusOK || !strings.Contains(body, `"phase":"Running"`) {
+		t.Errorf("status during the upload code=%d body=%s want Running", code, body)
+	}
+	_ = writer.Close()
+	if code := <-uploaded; code != http.StatusNoContent {
 		t.Fatalf("output code=%d want 204", code)
 	}
-	h.mu.Lock()
-	h.podsJSON[run] = `{"status":{"phase":"Failed","containerStatuses":[{"state":{"terminated":{"exitCode":52,"reason":"Error"}}}]}}`
-	h.mu.Unlock()
 	if code, body := get(""); code != http.StatusOK || body != clusterSucceeded {
 		t.Errorf("status code=%d body=%s want %s", code, body, clusterSucceeded)
 	}
 	if code, body := get("/output"); code != http.StatusOK || body != "png" {
 		t.Errorf("output code=%d body=%q", code, body)
 	}
+}
+
+func TestOutputStoredDuringAStatusLookupOutranksTheWorkersEnd(t *testing.T) {
+	for name, tc := range map[string]struct {
+		managed    bool
+		lookupPath string
+		end        func(h *runTestHarness, run string)
+	}{
+		"workspace worker failed": {true, podsPath, failWorker},
+		"temporary worker failed": {false, podsPath, failWorker},
+		"workspace claim expired": {true, sandboxClaimsPath, (*runTestHarness).expireClaim},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRunTestHarness(t, "blender")
+			var heldPath atomic.Value
+			heldPath.Store("")
+			h.kubeSrv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && heldPath.CompareAndSwap(r.URL.Path, "") {
+					run := filepath.Base(r.URL.Path)
+					if code := h.putOutput(t, run, "png"); code != http.StatusNoContent {
+						t.Errorf("output during the lookup code=%d want 204", code)
+					}
+					tc.end(h, run)
+				}
+				h.serveKube(w, r)
+			})
+			h.addWorkspace("ws-a", "blender")
+			h.addParent("agent", "sandbox", "blender", time.Hour)
+			url, token := h.agentSrv.URL, "tok-agent"
+			if tc.managed {
+				url, token = h.workspaceSrv.URL, "runs-ws-a"
+			}
+			_, run := submitRun(t, url+"/v1/runs/blender", token, strings.NewReader("scene"))
+
+			heldPath.Store(tc.lookupPath + "/" + run)
+			if code, body := doReq(t, http.MethodGet, url+"/v1/runs/"+run, token, nil, nil); code != http.StatusOK || strings.TrimSpace(string(body)) != clusterSucceeded {
+				t.Errorf("status code=%d body=%s want %s", code, body, clusterSucceeded)
+			}
+			if heldPath.Load() != "" {
+				t.Error("the status never looked up the worker")
+			}
+		})
+	}
+}
+
+func TestCompleteOutputOutlivesItsWorkerButNotItsRun(t *testing.T) {
+	for name, tc := range map[string]struct {
+		during     func(t *testing.T, h *runTestHarness, run string)
+		wantStatus int
+	}{
+		"worker failed": {func(_ *testing.T, h *runTestHarness, run string) { failWorker(h, run) }, http.StatusOK},
+		"claim expired": {func(t *testing.T, h *runTestHarness, run string) {
+			h.expireClaim(run)
+			h.settle(t)
+		}, http.StatusOK},
+		"deleted": {func(t *testing.T, h *runTestHarness, run string) {
+			if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+run); code != http.StatusNoContent {
+				t.Errorf("delete code=%d want 204", code)
+			}
+		}, http.StatusNotFound},
+		"suspended": {func(_ *testing.T, h *runTestHarness, _ string) {
+			h.annotate("ws-a", annotationSuspensionID, "during-publication")
+		}, http.StatusNotFound},
+		"revoked": {func(_ *testing.T, h *runTestHarness, _ string) { h.setTools("ws-a", "") }, http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRunTestHarness(t, "blender")
+			holdNextLookup := h.interceptLookups(t)
+			hungUp := make(chan struct{})
+			worker := h.workSrv.Config.Handler
+			h.workSrv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				context.AfterFunc(r.Context(), func() { close(hungUp) })
+				worker.ServeHTTP(w, r)
+			})
+			h.addWorkspace("ws-a", "blender")
+			run := h.mustSubmit(t, "ws-a", "blender", "scene")
+
+			ctx, hangUp := context.WithCancel(context.Background())
+			defer hangUp()
+			reader, writer := io.Pipe()
+			defer func() { _ = writer.Close() }()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPut, h.workSrv.URL+"/output", reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer tok-"+run)
+			go func() {
+				if resp, err := http.DefaultClient.Do(req); err == nil {
+					_ = resp.Body.Close()
+				}
+			}()
+			_, _ = writer.Write([]byte("png"))
+			h.waitTransfers(t, 1)
+			publishing, publish := holdNextLookup()
+			_ = writer.Close()
+			waitFor(t, publishing)
+			hangUp()
+			<-hungUp
+
+			tc.during(t, h, run)
+			h.gw.gcOnce(context.Background())
+			if tc.wantStatus == http.StatusOK {
+				h.wantStatus(t, "ws-a", run, "Running", "VerifyingOutput")
+			} else if code, body := h.workspaceReq(t, "ws-a", http.MethodGet, "runs/"+run); code != tc.wantStatus {
+				t.Errorf("status of an ended run code=%d body=%s want %d", code, body, tc.wantStatus)
+			}
+			publish()
+			h.waitTransfers(t, 0)
+			h.gw.gcOnce(context.Background())
+			if tc.wantStatus == http.StatusOK {
+				h.wantOutput(t, "ws-a", run, "png")
+			} else {
+				h.wantNoFiles(t, run)
+			}
+		})
+	}
+}
+
+func failWorker(h *runTestHarness, run string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.podsJSON[run] = `{"status":{"phase":"Failed","containerStatuses":[{"state":{"terminated":{"exitCode":52,"reason":"Error"}}}]}}`
 }
 
 func TestDeleteCannotOvertakeASubmission(t *testing.T) {
