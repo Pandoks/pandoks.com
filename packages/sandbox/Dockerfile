@@ -47,14 +47,32 @@ COPY --chmod=755 <<'SCRIPT' /usr/local/lib/claude
 #!/bin/sh
 set -eu
 
+cleanup() {
+  trap '' HUP INT QUIT TERM
+
+  # NOTE: only an unreaped child still has this parent, so a recycled PID is never killed.
+  if { read -r _ _ _ cleanup_parent _ < "/proc/${!:-0}/stat"; } 2> /dev/null && [ "${cleanup_parent}" = "$$" ]; then
+    kill -KILL "$!"
+    wait "$!" || true
+  fi
+
+  rm -f "${download}"
+}
+
 read -r checksum url < /usr/local/share/claude-release
 binary="${HOME}/.cache/claude/${checksum}/claude"
 
 if [ ! -x "${binary}" ]; then
   mkdir -p "${binary%/*}"
-  download=$(mktemp "${binary}.XXXXXX")
-  trap 'rm -f "${download}"' EXIT
-  curl -fsSL -o "${download}" "${url}"
+  download=''
+  trap cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 131' QUIT
+  trap 'exit 143' TERM
+  download=$(trap '' HUP INT QUIT TERM && mktemp "${binary}.XXXXXX")
+  curl -fsSL -o "${download}" "${url}" &
+  wait "$!"
   printf '%s  %s\n' "${checksum}" "${download}" | sha256sum -c - > /dev/null
   chmod 755 "${download}"
   mv "${download}" "${binary}"
