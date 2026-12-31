@@ -559,16 +559,17 @@ func TestCreateRejections(t *testing.T) {
 		value any
 		want  string
 	}{
-		"name":       {"App", "name must be"},
-		"profile":    {"../sandbox", "profile must be one of"},
-		"cpu":        {"3", "cpu must be between 500m and 2"},
-		"memory":     {"4Gi", "memory must be between 512Mi and 2Gi"},
-		"storage":    {"1Ti", "storage must be between 1Gi and 100Gi"},
-		"hardware":   {"gpu", `hardware "gpu" is not available; use standard`},
-		"image":      {"ghcr.io/owner/tools:latest", "pinned by digest"},
-		"tools":      {[]string{"blender", "blender-gpu"}, `tool "blender-gpu" is not available`},
-		"publicKeys": {[]string{key.public, "ssh-ed25519 AAAA"}, "publicKeys[1]"},
-		"nodeName":   {"node-1", "nodeName"},
+		"name":        {"App", "name must be"},
+		"profile":     {"../sandbox", "profile must be one of"},
+		"cpu":         {"3", "cpu must be between 500m and 2"},
+		"memory":      {"4Gi", "memory must be between 512Mi and 2Gi"},
+		"storage":     {"1Ti", "storage must be between 1Gi and 100Gi"},
+		"hardware":    {"gpu", `hardware "gpu" is not available; use standard`},
+		"image":       {"ghcr.io/owner/tools:latest", "pinned by digest"},
+		"tools":       {[]string{"blender", "blender-gpu"}, `tool "blender-gpu" is not available`},
+		"publicKeys":  {[]string{key.public, "ssh-ed25519 AAAA"}, "publicKeys[1]"},
+		"nodeName":    {"node-1", "nodeName"},
+		"saveBrowser": {true, `saveBrowser needs profile "web" without a custom image`},
 	} {
 		request := map[string]any{"name": "app", "profile": "coding", "publicKeys": []string{key.public}}
 		request[field] = tc.value
@@ -915,5 +916,131 @@ func TestWebProfileRunsArdiaBesideTheAgent(t *testing.T) {
 	}
 	if status, body := create("ardia", "standard"); status != 400 || !strings.Contains(body["error"].(string), "profile must be one of coding, blender, video, web") {
 		t.Errorf("ardia profile = %d %v", status, body)
+	}
+}
+
+func TestWebBrowserDataIsPrivateUnlessSaved(t *testing.T) {
+	srv, fake := newTestServer(t)
+	handler := srv.publicHandler()
+	key := newUserKey(t).public
+	image := "ghcr.io/owner/tools@sha256:" + strings.Repeat("a", 64)
+	claim := func(name, storage string) any {
+		return map[string]any{"metadata": map[string]any{"name": name}, "spec": map[string]any{
+			"accessModes": []any{"ReadWriteOnce"}, "storageClassName": "local-path", "resources": map[string]any{"requests": map[string]any{"storage": storage}},
+		}}
+	}
+	mount := func(name, path string) any { return map[string]any{"name": name, "mountPath": path} }
+	readOnly := func(name, path string) any {
+		return map[string]any{"name": name, "mountPath": path, "readOnly": true}
+	}
+	claims := []any{claim("home", "10Gi"), claim("workspace", "20Gi")}
+	mainMounts := []any{mount("home", "/home/sandbox"), mount("workspace", "/workspace"), mount("tmp", "/tmp")}
+	ardiaMounts := []any{mount("ardia-tmp", "/tmp"), mount("ardia-shm", "/dev/shm")}
+	config := readOnly("workspace-config", "/etc/workspace")
+
+	for _, tc := range []struct {
+		name          string
+		request       map[string]any
+		saved, viewer any
+		claims        []any
+		mainMounts    []any
+		ardiaMounts   []any
+	}{
+		{"private", map[string]any{}, nil, true, claims, slices.Concat(mainMounts, []any{config}), ardiaMounts},
+		{
+			"saved",
+			map[string]any{"saveBrowser": true},
+			true, true, slices.Concat(claims, []any{claim("ardia-profile", "1Gi")}),
+			slices.Concat(mainMounts, []any{config}), slices.Concat(ardiaMounts, []any{mount("ardia-profile", "/var/lib/ardia")}),
+		},
+		{"custom-image", map[string]any{"image": image, "saveBrowser": false}, nil, nil, claims, slices.Concat(mainMounts, []any{config}), ardiaMounts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.request["name"], tc.request["profile"], tc.request["publicKeys"] = tc.name, "web", []string{key}
+			status, view := call(t, handler, alice, "POST", "/api/workspaces", tc.request)
+			expect := func(step string, want, status int, view map[string]any) {
+				t.Helper()
+				if status != want {
+					t.Fatalf("%s = %d %v, want %d", step, status, view, want)
+				}
+				if view["saveBrowser"] != tc.saved || view["browserViewer"] != tc.viewer {
+					t.Errorf("%s: saveBrowser = %v, browserViewer = %v, want %v and %v", step, view["saveBrowser"], view["browserViewer"], tc.saved, tc.viewer)
+				}
+			}
+			expect("create", http.StatusCreated, status, view)
+			path := "/api/workspaces/" + view["id"].(string)
+
+			spec := fake.objects[sandboxesPath+"/"+view["id"].(string)]["spec"].(map[string]any)
+			pod := spec["podTemplate"].(map[string]any)["spec"].(map[string]any)
+			containers, volumes := pod["containers"].([]any), map[any]any{}
+			for _, vol := range pod["volumes"].([]any) {
+				volumes[vol.(map[string]any)["name"]] = vol.(map[string]any)["emptyDir"]
+			}
+			if got := containers[0].(map[string]any)["volumeMounts"]; !reflect.DeepEqual(got, tc.mainMounts) {
+				t.Errorf("agent mounts = %v, want %v", got, tc.mainMounts)
+			}
+			if got := containers[1].(map[string]any)["volumeMounts"]; !reflect.DeepEqual(got, tc.ardiaMounts) {
+				t.Errorf("ardia mounts = %v, want %v", got, tc.ardiaMounts)
+			}
+			wantVolumes := map[any]any{
+				"tmp": map[string]any{}, "workspace-config": nil,
+				"ardia-tmp": map[string]any{"medium": "Memory"}, "ardia-shm": map[string]any{"medium": "Memory", "sizeLimit": "256Mi"},
+			}
+			launch := containers[1].(map[string]any)["command"]
+			var wantLaunch any
+			if tc.viewer != nil {
+				wantLaunch = []any{"/usr/local/bin/workspace-ardia", "--viewer"}
+			}
+			if !reflect.DeepEqual(launch, wantLaunch) {
+				t.Errorf("Ardia command = %v, want %v", launch, wantLaunch)
+			}
+			if !reflect.DeepEqual(volumes, wantVolumes) {
+				t.Errorf("volumes = %v, want %v", volumes, wantVolumes)
+			}
+
+			for _, action := range []string{"/suspend", "/resume"} {
+				status, view := call(t, handler, alice, "POST", path+action, nil)
+				expect(action, http.StatusOK, status, view)
+			}
+			toggle := map[string]any{"tools": []string{}, "saveBrowser": tc.saved == nil}
+			if status, body := call(t, handler, alice, "PUT", path+"/tools", toggle); status != http.StatusBadRequest {
+				t.Errorf("changing saveBrowser later = %d %v, want 400", status, body)
+			}
+			if got := spec["volumeClaimTemplates"]; !reflect.DeepEqual(got, tc.claims) {
+				t.Errorf("claims = %v, want %v", got, tc.claims)
+			}
+			status, view = call(t, handler, alice, "GET", path, nil)
+			expect("get", http.StatusOK, status, view)
+			status, list := call(t, handler, alice, "GET", "/api/workspaces", nil)
+			items, _ := list["workspaces"].([]any)
+			if status != http.StatusOK || len(items) != 1 {
+				t.Fatalf("list = %d %v, want 200 with one workspace", status, list)
+			}
+			expect("list", http.StatusOK, status, items[0].(map[string]any))
+			if status, body := call(t, handler, alice, "DELETE", path, nil); status != http.StatusNoContent {
+				t.Errorf("delete = %d %v", status, body)
+			}
+		})
+	}
+
+	_, old := call(t, handler, alice, "POST", "/api/workspaces", map[string]any{"name": "old", "profile": "web", "publicKeys": []string{key}})
+	pod := fake.objects[sandboxesPath+"/"+old["id"].(string)]["spec"].(map[string]any)["podTemplate"].(map[string]any)["spec"].(map[string]any)
+	delete(pod["containers"].([]any)[1].(map[string]any), "command")
+	if status, view := call(t, handler, alice, "GET", "/api/workspaces/"+old["id"].(string), nil); status != http.StatusOK || view["browserViewer"] != nil || view["saveBrowser"] != nil {
+		t.Errorf("web workspace from before the viewer = %d %v, want neither browser field", status, view)
+	}
+
+	clear(fake.objects)
+	request := map[string]any{"name": "app", "profile": "web", "publicKeys": []string{key}, "image": image, "saveBrowser": true}
+	if status, body := call(t, handler, alice, "POST", "/api/workspaces", request); status != http.StatusBadRequest || !strings.Contains(body["error"].(string), "without a custom image") {
+		t.Errorf("saving with a custom image = %d %v, want 400", status, body)
+	}
+	delete(request, "image")
+	fake.webTemplate = strings.ReplaceAll(webTemplateJSON, "ardia-tmp", "scratch")
+	if status, body := call(t, handler, alice, "POST", "/api/workspaces", request); status != http.StatusBadGateway {
+		t.Errorf("template without ardia-tmp = %d %v, want 502", status, body)
+	}
+	if len(fake.objects) != 0 {
+		t.Errorf("rejected creates left %v", slices.Collect(maps.Keys(fake.objects)))
 	}
 }

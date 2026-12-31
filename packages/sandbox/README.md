@@ -37,8 +37,8 @@ other profiles add Blender (`workspace-blender`), FFmpeg and ffprobe (`workspace
 Playwright Core (`workspace-web`).
 
 The `web` profile starts Ardia in a separate container. It shares the workspace's loopback network
-but has its own display and no home, project or credential mounts. Connect over the Chrome DevTools
-Protocol (CDP) at `http://127.0.0.1:9222`. In the workspace shell, run the
+but has its own display and no mounts for the agent’s home, project or SSH keys. Connect over the
+Chrome DevTools Protocol (CDP) at `http://127.0.0.1:9222`. In the workspace shell, run the
 [example script](#ardia-playwright) with `RUN_OUTPUT=page.png node script.cjs`. You can browse a
 local app on `127.0.0.1`. Managed workspaces use the [workspace proxy](#gateway) on `:3129` for
 allowlisted public HTTPS. Offline claims have no external access.
@@ -53,10 +53,9 @@ command sandbox cannot create a nested user namespace under this gVisor configur
 
 Keep repositories in subdirectories because root owns `/workspace`. Suspension and failed pod
 replacement preserve `/home/sandbox` (including any saved credentials) and `/workspace` on the same
-healthy node. Processes and `/tmp` are lost. Ardia starts with a fresh browser profile after
-suspension or restart, so cookies and browser logins are lost too. `local-path` neither enforces the
-10 GiB home and default 20 GiB workspace requests nor protects against node loss. To recover files
-on another node,
+healthy node. Processes and `/tmp` are lost. A [saved Ardia profile](#browser-sessions) stays on
+that node too. `local-path` neither enforces the 10 GiB home and default 20 GiB workspace requests
+nor protects against node loss. To recover files on another node,
 [save encrypted snapshots to your computer](../../scripts/cluster/README.md#workspace). Save tool
 results under `/workspace` first. Snapshots exclude the gateway's copy.
 
@@ -112,13 +111,58 @@ credentials and send them to allowed hosts.
 - `PUT` to `/keys` with `{"publicKeys":["ssh-ed25519 …"]}` replaces all keys (1–10, no sharing
   between owners). The pod sees changes after the kubelet refreshes its Downward API volume. Suspend
   to end existing sessions.
-- **`DELETE` the workspace itself to remove both volumes and its SSH host key** (`204`).
+- **`DELETE` the workspace itself to remove all its volumes and its SSH host key** (`204`).
 
 To prevent stale edits, include the `resourceVersion` from `GET /api/workspaces/{id}` in the JSON
 body of `PUT` to `/keys` or [`/tools`](#workspace-tools), or `POST` to `/suspend` or `/resume`. If
 omitted, including on a bodyless `POST`, the API uses the version it reads during the request. Any
 change since that version, including a status update, returns `409` and saves nothing. Fetch the
 workspace again and review the change before retrying.
+
+### Browser sessions
+
+**Private** is the default. Ardia starts with a fresh profile and discards it on browser exit.
+Closing the viewer leaves the browser running. Suspend the workspace to end the session. Files an
+agent saved to the project, screenshots, job results and records at websites can remain.
+
+**Saved** is for a trusted, dedicated Web workspace. At creation, choose it in the portal or send
+`"profile":"web","saveBrowser":true` without a custom image. This adds a separate 1 GiB storage
+request for Ardia. Persistent cookies and site storage can survive suspension. Session cookies,
+expired logins and recent changes after a crash may require another sign-in. Changing modes takes a
+new workspace. The separate `sandbox-run ardia` worker always starts fresh.
+
+Browser downloads stay outside the project. Saved mode can keep them with the rest of Ardia’s home.
+The viewer listens only on the pod’s loopback address. Keep its local SSH endpoint on a private Unix
+socket.
+
+**Every process in the workspace can use the signed-in browser through CDP**, even without tool
+grants. Cluster operators can read its disk. Keep personal accounts and payment details off the
+cluster. Workspace snapshots exclude the browser profile. Sign out at the site before deleting a
+saved workspace.
+
+For personal shopping, use a separate
+[local Ardia profile](https://github.com/ardia-browser/ardia/blob/main/apps/docs/docs/spaces-and-profiles.mdx)
+and a local agent. The cluster proxy blocks retail sites. Sign in yourself and review the order
+before you pay.
+[Ardia control](https://github.com/ardia-browser/ardia/blob/main/apps/docs/docs/cli/index.mdx) can
+reach other tabs and accounts on your computer. Turn it off when finished.
+
+If `GET /api/workspaces/{id}` returns `"browserViewer":true`, use your [SSH alias](#ssh-access) in
+place of `workspace-shop` below. Keep this tunnel open in one terminal. Use a private Unix socket
+because the viewer relies on SSH for authentication.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes \
+  -L "$HOME/.ssh/workspace-shop.ardia.sock:127.0.0.1:5902" workspace-shop
+```
+
+In a second terminal, open [TigerVNC](https://tigervnc.org/doc/vncviewer.html) with Unix socket
+support. Pause the agent before taking control. On macOS, use the viewer path under
+[Shared desktop](#shared-desktop).
+
+```sh
+vncviewer -SendClipboard=0 -AcceptClipboard=0 "$HOME/.ssh/workspace-shop.ardia.sock"
+```
 
 ### Shared desktop
 

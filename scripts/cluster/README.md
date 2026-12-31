@@ -152,7 +152,8 @@ inside the sandbox can keep running until the sandbox is deleted.
 `workspace` saves encrypted snapshots of `/workspace` and `/home/sandbox` from an
 [SSH workspace](../../packages/sandbox/README.md#ssh-access) to your computer, so losing the node or
 deleting the workspace doesn't lose your files. Your computer connects out with your existing SSH
-alias, and the workspace never receives the snapshot password.
+alias, and the workspace never receives the snapshot password. Snapshots exclude the separate Ardia
+profile. Sign in again after restoring to a new workspace.
 
 ```sh
 ./scripts/cluster/main.sh workspace <init|save|watch|list|restore> [args...]

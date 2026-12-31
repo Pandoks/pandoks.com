@@ -42,6 +42,11 @@ const (
 	configDir      = "/etc/workspace"
 	sshPort        = 2222
 	minStorage     = "1Gi"
+
+	ardiaTmpVolume     = "ardia-tmp"
+	ardiaViewerFlag    = "--viewer"
+	ardiaProfileVolume = "ardia-profile"
+	ardiaProfileDir    = "/var/lib/ardia"
 )
 
 var (
@@ -350,6 +355,28 @@ func (srv *server) buildSandbox(id string, request *createRequest, base *bluepri
 	for _, claim := range item.Spec.VolumeClaimTemplates {
 		if claim.Metadata.Name == "workspace" {
 			claim.Spec.Resources.Requests["storage"] = storage
+		}
+	}
+
+	if request.Profile == webProfile {
+		tmp := slices.IndexFunc(pod.Volumes, func(vol volume) bool { return vol.Name == ardiaTmpVolume })
+		if tmp < 0 {
+			return nil, fmt.Errorf("template workspace-%s has no %s volume to keep in memory", request.Profile, ardiaTmpVolume)
+		}
+		pod.Volumes[tmp].EmptyDir["medium"] = "Memory"
+
+		if request.Image == "" {
+			ardia := &pod.Containers[1]
+			ardia.Command = []string{"/usr/local/bin/workspace-ardia", ardiaViewerFlag}
+
+			if request.SaveBrowser {
+				claim := volumeClaimTemplate{Metadata: objectMeta{Name: ardiaProfileVolume}}
+				claim.Spec.AccessModes = []string{"ReadWriteOnce"}
+				claim.Spec.StorageClassName = "local-path"
+				claim.Spec.Resources.Requests = map[string]string{"storage": "1Gi"}
+				item.Spec.VolumeClaimTemplates = append(item.Spec.VolumeClaimTemplates, claim)
+				ardia.VolumeMounts = append(ardia.VolumeMounts, volumeMount{Name: ardiaProfileVolume, MountPath: ardiaProfileDir})
+			}
 		}
 	}
 

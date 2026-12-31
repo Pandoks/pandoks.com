@@ -729,6 +729,11 @@ textarea {
   accent-color: var(--accent);
 }
 
+#launch-browser .choice:has(:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .choice .icon {
   color: var(--accent);
 }
@@ -760,7 +765,14 @@ textarea {
 }
 
 #launch-tools + .hint,
-#launch-tools-custom > .placement-note {
+#launch-tools-custom > .placement-note,
+#launch-browser > .placement-note {
+  margin-top: 0.75rem;
+}
+
+.notes {
+  display: grid;
+  gap: 0.5rem;
   margin-top: 0.75rem;
 }
 

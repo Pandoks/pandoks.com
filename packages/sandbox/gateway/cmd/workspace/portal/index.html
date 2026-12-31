@@ -235,6 +235,80 @@
               </details>
             </section>
 
+            <section id="detail-browser" aria-labelledby="browser-heading" hidden>
+              <h2 id="browser-heading">Ardia browser</h2>
+              <p id="detail-browser-data"></p>
+              <p>
+                Every agent, program and SSH key in this workspace can control this browser and use
+                its sign-ins, even with no tools on. Cluster operators can read its data. Don't sign
+                in to personal, payment or other sensitive accounts.
+              </p>
+              <p class="hint">
+                It opens apps in this workspace and only the public sites the operators allow. Shops
+                and most other sites don't load.
+              </p>
+              <details class="disclosure">
+                <summary>View and control it from your computer</summary>
+                <p class="hint">
+                  Set up SSH above first and use a TigerVNC viewer with Unix socket support.
+                </p>
+                <ol class="steps">
+                  <li>
+                    <div class="step-title">
+                      <p>Connect to the browser and keep this terminal open</p>
+                      <button type="button" class="button quiet" data-copy="browser-forward">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="browser-forward"
+                      tabindex="0"
+                      aria-label="Browser connection command"
+                    >ssh -N -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -L "$HOME/.ssh/<span data-ssh-host></span>.ardia.sock:127.0.0.1:5902" <span data-ssh-host></span></pre>
+                    <p class="hint">
+                      The viewer has no password. Keep this private socket and don't forward it to a
+                      TCP port.
+                    </p>
+                  </li>
+                  <li>
+                    <div class="step-title">
+                      <p>Open the browser from a second terminal (Linux)</p>
+                      <button type="button" class="button quiet" data-copy="browser-view">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="browser-view"
+                      tabindex="0"
+                      aria-label="Linux browser viewer command"
+                    >vncviewer -SendClipboard=0 -AcceptClipboard=0 "$HOME/.ssh/<span data-ssh-host></span>.ardia.sock"</pre>
+                    <div class="tool-title">
+                      <p>Or on macOS with TigerVNC in <code>/Applications</code></p>
+                      <button type="button" class="button quiet" data-copy="browser-view-mac">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="browser-view-mac"
+                      tabindex="0"
+                      aria-label="macOS browser viewer command"
+                    >/Applications/TigerVNC.app/Contents/MacOS/vncviewer -SendClipboard=0 -AcceptClipboard=0 "$HOME/.ssh/<span data-ssh-host></span>.ardia.sock"</pre>
+                    <p class="hint">
+                      Pause your agents before you type. They share this mouse and keyboard and can
+                      see what you enter. To only watch, add <code>-ViewOnly</code>. Keep both
+                      clipboard flags to prevent sharing in either direction.
+                    </p>
+                  </li>
+                </ol>
+                <p class="hint">
+                  Closing the viewer doesn't stop the browser or sign you out of any site.
+                </p>
+              </details>
+            </section>
+
             <section aria-labelledby="apps-heading">
               <h2 id="apps-heading">Open it in a desktop app</h2>
               <p>
@@ -327,6 +401,60 @@
               several at once with your own accounts.
             </p>
             <div id="profile-choices" class="choices"></div>
+          </fieldset>
+
+          <fieldset id="launch-browser" hidden>
+            <legend>Browser data</legend>
+            <p class="hint">
+              Choose what the workspace's Ardia browser keeps. This is fixed at launch.
+            </p>
+            <div class="choices" role="radiogroup" aria-label="Browser data">
+              <label class="choice">
+                <input
+                  id="launch-browser-private"
+                  type="radio"
+                  name="launch-browser"
+                  autocomplete="off"
+                  checked
+                />
+                <span class="choice-name">Private</span>
+                <span class="choice-text muted">
+                  Starts fresh on every browser launch. Cookies, sign-ins, history, tabs, site data
+                  and browser downloads last until the browser stops or you suspend the workspace.
+                  Files saved in the workspace stay, such as downloads, screenshots, scripts and
+                  logs. Websites keep their own records.
+                </span>
+              </label>
+              <label class="choice">
+                <input
+                  id="launch-browser-saved"
+                  type="radio"
+                  name="launch-browser"
+                  autocomplete="off"
+                />
+                <span class="choice-name">Saved</span>
+                <span class="choice-text muted">
+                  Keeps persistent cookies and site data on the cluster through a normal suspend.
+                  Session-only cookies end on exit. Browser downloads may stay on the cluster.
+                  Sign-ins can expire, and a crash can lose recent changes. Use it only in a
+                  dedicated workspace where you trust every agent, program and SSH key.
+                </span>
+              </label>
+            </div>
+            <p id="launch-browser-note" class="placement-note" role="status"></p>
+            <ul class="notes">
+              <li>
+                <strong>Shared control.</strong> In both modes, every agent, program and SSH key in
+                the workspace can control this browser and use its sign-ins, even with no tools on.
+                Cluster operators can read its data. Don't sign in to personal, payment or other
+                sensitive accounts.
+              </li>
+              <li>
+                <strong>Limited sites.</strong> It opens apps in the workspace and only the public
+                sites the operators allow. Shops and most other sites don't load. For personal
+                shopping, use a separate profile in Ardia on your own computer.
+              </li>
+            </ul>
           </fieldset>
 
           <fieldset>
@@ -686,6 +814,10 @@
           Files in <code>/workspace</code> and <code>/home/sandbox</code> stay, including saved
           credentials.
         </p>
+        <p id="suspend-browser" hidden>
+          This also ends the private browser session. You lose its cookies, sign-ins, history, tabs,
+          site data and browser downloads.
+        </p>
         <p class="error" role="alert"></p>
         <p class="stale" role="status" hidden>
           This workspace changed after you opened this. Cancel, check it and open this again to
@@ -835,6 +967,10 @@
           <li>
             all files in <code>/home/sandbox</code>, including saved agent sign-ins and other
             credentials
+          </li>
+          <li id="delete-browser" hidden>
+            the saved browser’s profile and downloads. Websites can keep you signed in on their
+            side, so sign out there first
           </li>
           <li>all tool runs and their saved results</li>
           <li>the workspace's SSH host key</li>

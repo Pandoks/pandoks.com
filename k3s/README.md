@@ -147,8 +147,10 @@ Service publishes the new address. Other namespaces keep their usual DNS cache.
 Deploying a changed list restarts the API and relay, **disconnecting everyone**. New SSH logins fail
 while the lists differ. Removed users' workloads keep running. An admin must check the
 `sandbox.pandoks.com/workspace-owner` annotation on each managed `Sandbox` in `sandbox` and suspend
-it to stop processes or delete it to release both volumes. Before sharing with untrusted tenants,
-use storage that enforces per-volume limits. A workspace can fill the node's `local-path` disk.
+it to stop processes or delete it to release its volumes. Saved Web sessions add a 1 GiB local claim
+for [Ardia only](../packages/sandbox/README.md#browser-sessions). Before sharing with untrusted
+tenants, use storage that enforces per-volume limits. A workspace can fill the node's `local-path`
+disk.
 
 The `workspace-access` Deployment offers
 [workspace tools](../packages/sandbox/README.md#workspace-tools) with one `--tool` flag each for
