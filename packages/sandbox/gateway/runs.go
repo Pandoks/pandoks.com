@@ -84,8 +84,7 @@ type runGateway struct {
 	sem      chan struct{}
 	mu       sync.Mutex
 	inFlight map[string]string
-	writing  map[string]struct{}
-	owners   map[string]string // by run, for uploads that outlast their run's directory
+	writing  map[string]string // run owner by file being uploaded, which can outlast the run's directory
 
 	devices    map[string]*device
 	deviceRuns map[string]*deviceRun
@@ -131,8 +130,7 @@ func newRunGateway(kube *kubeClient, dataDir string, tools map[string]struct{}) 
 		tools:      tools,
 		sem:        make(chan struct{}, maxConcurrentTransfers),
 		inFlight:   make(map[string]string),
-		writing:    make(map[string]struct{}),
-		owners:     make(map[string]string),
+		writing:    make(map[string]string),
 		devices:    make(map[string]*device),
 		deviceRuns: make(map[string]*deviceRun),
 	}
@@ -224,9 +222,6 @@ func (gw *runGateway) gcOnce(ctx context.Context) {
 	gw.expireDeviceRuns()
 	active := slices.Collect(maps.Values(gw.inFlight))
 	active = slices.AppendSeq(active, maps.Keys(gw.deviceRuns))
-	for file := range gw.writing {
-		active = append(active, path.Dir(file))
-	}
 	deviceRuns := slices.Collect(maps.Values(gw.deviceRuns))
 	gw.mu.Unlock()
 
@@ -251,7 +246,11 @@ func (gw *runGateway) gcOnce(ctx context.Context) {
 		if _, ok := live[name]; ok {
 			continue
 		}
-		keep, err := gw.mustKeepRun(ctx, name)
+		hadOutput, err := gw.hasOutput(name)
+		var keep bool
+		if err == nil {
+			keep, err = gw.mustKeepRun(ctx, name)
+		}
 		if err != nil {
 			log.Printf("run gc: check run=%q: %v", name, err)
 			continue
@@ -259,10 +258,26 @@ func (gw *runGateway) gcOnce(ctx context.Context) {
 		if keep {
 			continue
 		}
-		if err := gw.root.RemoveAll(name); err == nil {
-			log.Printf("run gc: removed orphaned run=%q", name)
+		if err := gw.removeOrphan(name, hadOutput); err != nil {
+			log.Printf("run gc: remove run=%q: %v", name, err)
 		}
 	}
+}
+
+// removeOrphan spares an output that is still uploading or was stored after hadOutput was read.
+func (gw *runGateway) removeOrphan(name string, hadOutput bool) error {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	_, uploading := gw.writing[path.Join(name, "output")]
+	stored, err := gw.hasOutput(name)
+	if err != nil || uploading || stored != hadOutput {
+		return err
+	}
+	if err := gw.root.RemoveAll(name); err != nil {
+		return err
+	}
+	log.Printf("run gc: removed orphaned run=%q", name)
+	return nil
 }
 
 // mustKeepRun reports whether a run without a claim holds a live workspace's output or may still get its claim.
@@ -829,7 +844,6 @@ func (gw *runGateway) handleDeleteRun(w http.ResponseWriter, r *http.Request, ca
 	} else {
 		gw.mu.Lock()
 		submitting := gw.isSubmitting(run.name)
-		gw.owners[run.name] = run.Owner
 		gw.mu.Unlock()
 		if submitting {
 			return errSubmitting
@@ -1082,7 +1096,8 @@ func (gw *runGateway) receiveFile(w http.ResponseWriter, r *http.Request, runNam
 	published := err == nil
 	_, busy := gw.writing[fileRel]
 	if errors.Is(err, fs.ErrNotExist) && !busy {
-		gw.writing[fileRel] = struct{}{}
+		record, _ := gw.readRecord(runName)
+		gw.writing[fileRel] = record.Owner
 		defer func() {
 			gw.mu.Lock()
 			defer gw.mu.Unlock()
@@ -1277,12 +1292,13 @@ func (gw *runGateway) createRunDir(name string, record runRecord) error {
 	if err != nil {
 		return err
 	}
-	for file := range gw.writing {
+	uploadOwners := make(map[string]string, len(gw.writing))
+	for file, owner := range gw.writing {
 		names = append(names, path.Dir(file))
+		uploadOwners[path.Dir(file)] = owner
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	maps.DeleteFunc(gw.owners, func(other, _ string) bool { return !slices.Contains(names, other) })
 	var stored, owned int64 = 2 * maxFileBytes, 2 * maxFileBytes
 	ownedRuns := 1
 	for _, other := range names {
@@ -1293,7 +1309,7 @@ func (gw *runGateway) createRunDir(name string, record runRecord) error {
 		stored += size
 		otherRecord, err := gw.readRecord(other)
 		if errors.Is(err, fs.ErrNotExist) {
-			otherRecord.Owner = gw.owners[other]
+			otherRecord.Owner = uploadOwners[other]
 		} else if err != nil {
 			return err
 		}
@@ -1309,7 +1325,6 @@ func (gw *runGateway) createRunDir(name string, record runRecord) error {
 		return errStorageFull
 	}
 
-	gw.owners[name] = record.Owner
 	if err := gw.root.Mkdir(name, 0o700); err != nil {
 		return err
 	}

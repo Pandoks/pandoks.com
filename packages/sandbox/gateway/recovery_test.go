@@ -1152,3 +1152,77 @@ func TestSettlingStartsWhenTheClaimIsRequested(t *testing.T) {
 		t.Errorf("delete of an unsettled run code=%d want 409", code)
 	}
 }
+
+// startHeldGC starts a gc pass that waits for release after choosing its candidates. It must precede any request.
+func (h *runTestHarness) startHeldGC(t *testing.T) func(during func()) {
+	t.Helper()
+	listing, release := make(chan struct{}, 1), make(chan struct{})
+	h.kubeSrv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("labelSelector") == labelParentUID {
+			listing <- struct{}{}
+			<-release
+		}
+		h.serveKube(w, r)
+	})
+	return func(during func()) {
+		done := make(chan struct{})
+		go func() { defer close(done); h.gw.gcOnce(context.Background()) }()
+		<-listing
+		during()
+		close(release)
+		<-done
+	}
+}
+
+func TestGCThatBeganBeforeAnUploadSparesIt(t *testing.T) {
+	for name, want := range map[string]int{"replaced": http.StatusForbidden, "worker expired": http.StatusNoContent} {
+		t.Run(name, func(t *testing.T) {
+			h := newRunTestHarness(t, "blender")
+			holdGC := h.startHeldGC(t)
+			h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
+			h.addOwnedWorkspace("ws-sibling", aliceLogin, "blender")
+			finished := h.mustSubmit(t, "ws-a", "blender", "x")
+			h.finishClusterRun(t, finished, "png")
+			run := h.mustSubmit(t, "ws-a", "blender", "x")
+			h.start(t, "blender")
+
+			reader, writer := io.Pipe()
+			defer func() { _ = writer.Close() }()
+			uploaded := make(chan int, 1)
+			holdGC(func() {
+				go func() {
+					code, _ := doReq(t, http.MethodPut, h.workSrv.URL+"/output", "tok-"+run, reader, nil)
+					uploaded <- code
+				}()
+				_, _ = writer.Write([]byte("late"))
+				h.waitTransfers(t, 1)
+				if name == "replaced" {
+					h.annotate("ws-a", annotationSuspensionID, "during-upload")
+					h.mustSubmit(t, "ws-a", "blender", "x")
+				} else {
+					h.expireClaim(run)
+					h.settle(t)
+				}
+			})
+
+			if name == "replaced" {
+				// Room for one more run beside the result and the replacement, but not beside the upload too.
+				if err := os.Truncate(filepath.Join(h.dataDir, finished, "output"), maxStoredBytesPerOwner-4*maxFileBytes); err != nil {
+					t.Fatal(err)
+				}
+				if code, _ := h.submit(t, "ws-sibling", "blender", "x"); code != http.StatusInsufficientStorage {
+					t.Errorf("submit beside the replaced run's upload code=%d want 507", code)
+				}
+			}
+			_ = writer.Close()
+			if code := <-uploaded; code != want {
+				t.Fatalf("upload code=%d want %d", code, want)
+			}
+			if name == "replaced" {
+				h.mustSubmit(t, "ws-sibling", "blender", "x")
+				return
+			}
+			h.wantOutput(t, "ws-a", run, "late")
+		})
+	}
+}
