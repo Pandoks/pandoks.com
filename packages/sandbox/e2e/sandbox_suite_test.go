@@ -57,7 +57,7 @@ var _ = SynchronizedBeforeSuite(func() {
 		}).WithTimeout(3 * time.Minute).Should(Succeed())
 	}
 
-	renderedSandbox := e2e.MustRun("", "kubectl", "kustomize", "../../../k3s/overlays/sandbox")
+	renderedSandbox := e2e.MustRun("", "kubectl", "kustomize", "../../../k3s/overlays/local/sandbox")
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox:${ImageTag}", sandboxImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-gateway:${ImageTag}", gatewayImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/sandbox-blender:${ImageTag}", blenderImage)
@@ -68,7 +68,6 @@ var _ = SynchronizedBeforeSuite(func() {
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/workspace-video:${ImageTag}", workspaceVideoImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/workspace-web:${ImageTag}", workspaceWebImage)
 	renderedSandbox = strings.ReplaceAll(renderedSandbox, "${ImageRegistry}/workspace-ardia:${ImageTag}", workspaceArdiaImage)
-	renderedSandbox = strings.Replace(renderedSandbox, "replicas: 2", "replicas: 1", 1)
 
 	e2e.MustRun(renderedSandbox, "kubectl", "apply", "--server-side", "--force-conflicts", "-f", "-")
 

@@ -26,7 +26,7 @@ base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 | `k3s/base/core/`                 | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
 | `k3s/base/apps/`                 | Register apps that run in local, dev and prod.                                                                                                     |
 | `k3s/base/monitoring/`           | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
-| `k3s/overlays/local/`            | Add k3d settings to the base, including the fake secret store, Docker address range, local etcd endpoints and one warm sandbox.                    |
+| `k3s/overlays/local/`            | Add k3d settings to the base, including the fake secret store, Docker address range, local etcd endpoints and one warm sandbox (`sandbox/`).       |
 | `k3s/overlays/sandbox/`          | Add the sandbox platform that local and dev share: gVisor RuntimeClass, guardrails, gateway and its volume, templates, job and workspace pools.    |
 | `k3s/overlays/workspace-access/` | Run the workspace API and OpenSSH relay on local and dev.                                                                                          |
 | `k3s/overlays/shared/`           | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
@@ -160,6 +160,12 @@ package’s first publish on `main`. Maintenance checks and dev deployments pull
 `sandbox-gateway` runs as a single `Recreate` replica with a `4Gi` `ReadWriteOnce` `local-path` PVC
 (`sandbox-gateway-data`) for tool runs and paired device records. Losing that disk loses both.
 [Workspace snapshots](../scripts/cluster/README.md#workspace) cover home and project files only.
+
+On dev, sandbox pods stay `Pending` until a node is labeled and tainted `role=sandbox`. That host
+also needs the `runsc` containerd runtime and a firewall equivalent to the k3d hook in
+[scripts/cluster/k3d.sh](../scripts/cluster/k3d.sh), which drops IPv6 and ICMP from `cni0`.
+`infra/vps` doesn't provision one yet; [#359](https://github.com/Pandoks/pandoks.com/pull/359) adds
+that hardware separately.
 
 Before deploying to dev, prepare a `role=sandbox` gVisor node for both `web` workspaces and `ardia`
 workers. Build the `seccomp` target of `packages/sandbox/ardia/Dockerfile` for the node

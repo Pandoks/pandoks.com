@@ -286,9 +286,18 @@ pnpm local:build && pnpm local:push
 ```
 
 `k3d up` caches gVisor in `~/.pandoks/gvisor` and builds the Ardia seccomp profile in
-`~/.pandoks/ardia`. It bind-mounts both into `agent-2`. If either directory is deleted, recreate the
-cluster with `k3d down` and `k3d up`. Use `--skip-ardia` only for clusters that won't run `web`
-workspaces or `ardia` workers. Both stay `Pending` without the profile and node label.
+`~/.pandoks/ardia`. It bind-mounts both into `agent-2`. On Linux, unpacking gVisor needs `bzip2`. If
+either directory is deleted, recreate the cluster with `k3d down` and `k3d up`. Use `--skip-ardia`
+only for clusters that won't run `web` workspaces or `ardia` workers. Both stay `Pending` without
+the profile and node label.
+
+`k3d up` skips an existing cluster, so one created before the sandbox firewall hook never gets it.
+Save any data you need from its volumes, since `k3d down` deletes them, then recreate it:
+
+```sh
+pnpm cluster k3d down
+pnpm local:init
+```
 
 ### Cloud Cluster (Hetzner via Tailscale)
 
