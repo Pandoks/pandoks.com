@@ -807,6 +807,69 @@ Promise.all(targets.map(t => new Promise(resolve => {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.ToLower(execStdout)).To(ContainSubstring("gvisor"))
 
+			cancelDownloadsScript := `
+const assert = require('node:assert');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { constants } = require('node:os');
+const fs = require('node:fs');
+const net = require('node:net');
+
+const home = fs.mkdtempSync('/tmp/claude-launcher-');
+const downloads = () => fs.readdirSync(home, { recursive: true, withFileTypes: true })
+  .filter(entry => entry.isFile()).map(entry => entry.name);
+
+(async () => {
+  const proxy = net.createServer(socket => socket.resume()).listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+
+  const startStalled = async () => {
+    const connected = once(proxy, 'connection', { signal: AbortSignal.timeout(10000) });
+    const launcher = spawn('claude', ['--version'], {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, HOME: home, HTTPS_PROXY: 'http://127.0.0.1:' + proxy.address().port },
+    });
+    const [socket] = await connected;
+    return { launcher, socket };
+  };
+
+  const cancel = async ({ launcher, socket }, signal, target) => {
+    const deadline = { signal: AbortSignal.timeout(10000) };
+    const stopped = Promise.all([once(launcher, 'exit', deadline), once(socket, 'close', deadline)]);
+    process.kill(target === 'group' ? -launcher.pid : launcher.pid, signal);
+    const [[exitCode]] = await stopped;
+    assert.strictEqual(exitCode, 128 + constants.signals[signal]);
+  };
+
+  const survivor = await startStalled();
+  const survivorDownload = downloads();
+  assert.strictEqual(survivorDownload.length, 1);
+
+  for (const signal of ['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM']) {
+    for (const target of ['shell', 'group']) {
+      console.log(signal, target);
+      const canceled = await startStalled();
+      assert.strictEqual(downloads().length, 2);
+      await cancel(canceled, signal, target);
+      assert.deepStrictEqual(downloads(), survivorDownload);
+    }
+  }
+
+  assert.strictEqual(survivor.launcher.exitCode, null);
+  assert.strictEqual(survivor.socket.closed, false);
+  await cancel(survivor, 'SIGTERM', 'group');
+  assert.deepStrictEqual(downloads(), []);
+
+  proxy.close();
+  fs.rmSync(home, { recursive: true });
+  console.log('CANCEL_OK');
+})();
+`
+			cancelStdout, err := runCLI("", "local", "exec", claimName, "--", "node", "-e", cancelDownloadsScript)
+			Expect(err).NotTo(HaveOccurred(), "canceled claude downloads were not cleaned up after: %s", cancelStdout)
+			Expect(cancelStdout).To(HaveSuffix("CANCEL_OK\n"))
+
 			podName := waitForClaimReady(claimName)
 			deleteStdout, err := runCLI("", "local", "delete", claimName)
 			Expect(err).NotTo(HaveOccurred())
