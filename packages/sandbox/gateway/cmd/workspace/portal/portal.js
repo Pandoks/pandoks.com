@@ -985,7 +985,7 @@ function renderJob(item, job) {
 
   find(item, '.job-download', HTMLElement).hidden = job.phase !== 'Succeeded';
   find(item, '.job-show-logs', HTMLElement).hidden =
-    isActive || job.tool !== COMMAND_TOOL || job.exitCode === null;
+    isActive || job.tool !== COMMAND_TOOL || (job.exitCode !== 0 && job.reason !== 'CommandFailed');
   find(item, '.job-delete', HTMLElement).hidden = isActive;
   if (!isActive && document.activeElement === cancel) find(item, 'summary', HTMLElement).focus();
   cancel.hidden = !isActive;
