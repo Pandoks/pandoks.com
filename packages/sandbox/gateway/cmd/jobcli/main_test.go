@@ -77,6 +77,7 @@ func serve(t *testing.T, handler http.HandlerFunc) (global []string, requests fu
 			t.Error(err)
 		}
 		received = append(received, request{r.Method + " " + r.URL.Path, r.Header, body})
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		handler(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -365,6 +366,26 @@ func TestWaitExitsWithJobStatus(t *testing.T) {
 	}
 }
 
+func TestRunWaitExitsWithProgramStatus(t *testing.T) {
+	global, requests := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost:
+			accept(w, r)
+		case strings.HasSuffix(r.URL.Path, "/logs"):
+			_, _ = io.WriteString(w, "1 test failed\n")
+		default:
+			_, _ = io.WriteString(w, `{"phase":"Failed","exitCode":3,"reason":"command failed"}`)
+		}
+	})
+	got := compute(t, t.TempDir(), append(global, "run", "--wait", "--", "node", "--test")...)
+	if got.status != 3 || got.stdout != "1 test failed\n" || !strings.Contains(got.stderr, testRun) {
+		t.Errorf("run --wait = %+v, want status 3, only the logs on stdout and the job name on stderr", got)
+	}
+	if sent := requests(); len(sent) != 3 || sent[0].path != "POST /api/jobs/command" {
+		t.Errorf("requests = %+v, want one submission, then its status and logs", sent)
+	}
+}
+
 func TestWaitSurvivesGatewayRestart(t *testing.T) {
 	answers := []string{"", `{"phase":"Running"}`, "", `{"phase":"Succeeded"}`}
 	global, requests := serve(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -429,6 +450,16 @@ func TestLogsCannotControlTerminal(t *testing.T) {
 	want := "red\tcafé\nreal\nfake\n\ufffd]0;title\ufffd\ufffd2J\ufffd\ufffd\n"
 	if got := compute(t, t.TempDir(), append(global, "logs", testRun)...); got != (result{0, want, ""}) {
 		t.Errorf("logs = %+v, want %q", got, want)
+	}
+}
+
+func TestLogsCannotControlWorkflow(t *testing.T) {
+	global, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "::add-mask::a\n \t\u00a0::error::b\nfake\r::error::c\n\x1b[1m::error::d\n\ufe0f::error::e\nlate ##[error]f ###[error]g\nstd::string x::y\n")
+	})
+	want := ": :add-mask::a\n \t\u00a0: :error::b\nfake\n: :error::c\n: :error::d\n\ufe0f: :error::e\nlate # #[error]f ## #[error]g\nstd::string x::y\n"
+	if got := compute(t, t.TempDir(), append(global, "logs", testRun)...); got != (result{0, want, ""}) {
+		t.Errorf("logs = %q, want %q", got.stdout, want)
 	}
 }
 

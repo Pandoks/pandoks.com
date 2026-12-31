@@ -29,13 +29,18 @@ type archive struct {
 	bytes int64
 }
 
-func writeCommandInput(ctx context.Context, target io.Writer, argv []string, revision string, files []string) error {
+func newArchive(target io.Writer, argv []string) (*archive, error) {
 	job, err := json.Marshal(map[string][]string{"argv": argv})
 	if err != nil {
-		return errors.New("the program and its arguments must be valid UTF-8")
+		return nil, errors.New("the program and its arguments must be valid UTF-8")
 	}
 	input := &archive{tar: tar.NewWriter(target), names: map[string]bool{}}
-	if err := input.add("job.json", false, int64(len(job)), bytes.NewReader(job)); err != nil {
+	return input, input.add("job.json", false, int64(len(job)), bytes.NewReader(job))
+}
+
+func writeCommandInput(ctx context.Context, target io.Writer, argv []string, revision string, files []string) error {
+	input, err := newArchive(target, argv)
+	if err != nil {
 		return err
 	}
 	if revision != "" {
