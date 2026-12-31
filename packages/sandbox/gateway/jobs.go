@@ -579,7 +579,7 @@ func (gw *runGateway) handleGetJobOutput(w http.ResponseWriter, r *http.Request,
 	if view.Phase != phaseSucceeded {
 		return httpError{http.StatusConflict, "job output is only available after success"}
 	}
-	return gw.serveRunFile(w, r, job.name, "output")
+	return gw.serveClusterOutput(w, r, &ownedRun{name: job.name})
 }
 
 func (gw *runGateway) handleCancelJob(w http.ResponseWriter, r *http.Request, owner string) error {
@@ -623,6 +623,7 @@ func (gw *runGateway) handleDeleteJob(w http.ResponseWriter, r *http.Request, ow
 	if err := gw.root.RemoveAll(job.name); err != nil {
 		return err
 	}
+	gw.stopDownloads(job.name)
 	delete(gw.jobs, job.name)
 	if err := gw.syncDir("."); err != nil {
 		return err

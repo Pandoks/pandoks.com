@@ -704,6 +704,46 @@ func TestCanceledJobPublishesNothing(t *testing.T) {
 	h.wantJob(t, aliceLogin, done, phaseSucceeded, "Completed")
 }
 
+func TestDeletedJobStopsItsDownload(t *testing.T) {
+	const size = 32 << 20
+	h := newRunTestHarness(t, "blender")
+	job := h.mustSubmitJob(t, aliceLogin, "blender", "scene", "")
+	h.wantWorker(t, http.StatusOK, job, http.MethodGet, "/input", "", "")
+	if code, _ := doReq(t, http.MethodPut, h.workSrv.URL+"/output", "tok-"+job, &zeroReader{remaining: size}, nil); code != http.StatusNoContent {
+		t.Fatalf("output code=%d want 204", code)
+	}
+
+	download := func() io.Reader {
+		req, err := http.NewRequest(http.MethodGet, h.deviceSrv.URL+"/api/jobs/"+job+"/output", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(identityHeader, aliceLogin)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		h.waitTransfers(t, 1)
+		return resp.Body
+	}
+
+	stream := download()
+	h.gw.gcOnce(context.Background())
+	if read, err := io.Copy(io.Discard, stream); err != nil || read != size {
+		t.Fatalf("download during gc got %d of %d bytes, err=%v", read, size, err)
+	}
+	h.waitTransfers(t, 0)
+
+	stream = download()
+	h.wantJobCode(t, http.StatusNoContent, aliceLogin, http.MethodDelete, "/"+job)
+	h.waitTransfers(t, 0)
+	if read, err := io.Copy(io.Discard, stream); err == nil || read >= size {
+		t.Errorf("a deleted result was delivered in full: %d bytes", read)
+	}
+	h.wantNoFiles(t, job)
+}
+
 func TestJobLimitsPerOwner(t *testing.T) {
 	h := newRunTestHarness(t, "blender")
 	codes := make(chan int, 3*maxRunsPerOwner)

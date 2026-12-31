@@ -33,6 +33,10 @@ pnpm --filter @pandoks.com/sandbox local:ml-gpu:push
 
 ## Persistent Workspaces
 
+Dev is for one owner on a [trusted tailnet](../../k3s/README.md#workspace-access). The API allows
+two managed workspaces per owner to start or run at once. To create or resume a third, suspend or
+delete one first. Workspaces being suspended or deleted no longer count.
+
 Each profile has an on-demand pool with zero idle pods. `workspace-coding` includes Git, `gh`,
 Node.js, T3 Code (`t3`), Claude Code (`claude`), Codex (`codex`), and OpenCode (`opencode`). The
 other profiles add Blender (`workspace-blender`), FFmpeg and ffprobe (`workspace-video`), or
@@ -58,8 +62,9 @@ replacement preserve `/home/sandbox` (including any saved credentials) and `/wor
 healthy node. Processes and `/tmp` are lost. A [saved Ardia profile](#browser-sessions) stays on
 that node too. `local-path` neither enforces the 10 GiB home and default 20 GiB workspace requests
 nor protects against node loss. To recover files on another node,
-[save encrypted snapshots to your computer](../../scripts/cluster/README.md#workspace). Save tool
-results under `/workspace` first. Snapshots exclude the gateway's copy.
+[save encrypted snapshots to your computer](../../scripts/cluster/README.md#workspace) and restore
+one into a new, empty workspace. Save tool results under `/workspace` first. Snapshots exclude the
+gateway's copy.
 
 ### SSH access
 
@@ -291,6 +296,9 @@ saved result, use [`sandbox-run delete`](#tool-workers).
 
 ### Personal devices
 
+To send jobs to a paired device, pin a tool to it or add it to your pool and assign a tool to the
+pool.
+
 **Only my pool** keeps tool execution off K3s. Your workspace and agents still run there. **Cluster
 operators can read job inputs and outputs** because the shared gateway stores them in plaintext. Use
 only trusted inputs and a [trusted tailnet](../../k3s/README.md#workspace-access).
@@ -324,9 +332,9 @@ again with the new runner after upgrading.
    for active jobs before removing an abandoned container with `docker rm --force <name>`. To
    restart, run the downloaded binary without arguments.
 3. Turn on **In my pool** for each device you want to share across your workspaces. Pairing alone
-   leaves it off. Enter a cost in cents per hour and click **Save** to set priority. The gateway
-   considers only your online pool members with the tool and a free slot. It picks the lowest cost,
-   then the fewest busy slots, then the lowest device ID. Cost defaults to zero. Nobody is billed.
+   leaves it off. Enter a cost in cents per hour (default zero) and click **Save**. Cost only sets
+   priority. The gateway considers online pool members with the tool and a free slot. It picks the
+   lowest cost, then the fewest busy slots, then the lowest device ID.
 4. In **New workspace** or **Edit tools**, choose **Only my pool** to reject jobs when no device
    qualifies, or **My pool, then the shared cluster** to allow K3s when the cluster offers the tool.
    At launch a pool preset enables every tool it supports, even with a custom image. On edit it
@@ -521,10 +529,11 @@ saving to an explicit output path under `/workspace` or confirming worker failur
 
 In a **temporary sandbox**, blocking commands delete the run on completion or if interrupted while
 waiting. If a status check or download fails, they keep the run and print its name on stderr. For
-recovery, keep the parent sandbox alive with `create` and use `sandbox-run --detach` inside it.
-Fetch results within five minutes of worker exit and before either claim expires. Only managed
-workspaces support `sandbox-run runs`. If a submission gets no reply, retry in the same temporary
-sandbox. If an active or retained run blocks the retry, the `409` response names it.
+recovery, keep the parent sandbox alive with `create` and use `sandbox-run --detach` inside it. The
+`pnpm cluster sandbox` commands `tool` and attached `run` delete their parent sandbox on exit. Fetch
+results within five minutes of worker exit and before either claim expires. Only managed workspaces
+support `sandbox-run runs`. If a submission gets no reply, retry in the same temporary sandbox. If
+an active or retained run blocks the retry, the `409` response names it.
 
 Check `sandbox-run status <run-name>` for a retained run or one named in a submission error. On
 success, use `sandbox-run output <run-name> [<output-path>]` to save the result or stream it to
