@@ -14,9 +14,17 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
+
+var repositoryNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+func isValidRepositoryName(name string) bool {
+	return name != "." && name != ".." && repositoryNameRe.MatchString(name)
+}
 
 type githubTokens struct {
 	kube                  *kubeClient
@@ -62,9 +70,14 @@ func (handler *githubTokens) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	repositories := claim.Metadata.Annotations["sandbox.pandoks.com/github-repositories"]
-	if repositories == "" {
+	annotation := claim.Metadata.Annotations["sandbox.pandoks.com/github-repositories"]
+	if annotation == "" {
 		http.Error(w, "sandbox claim has no GitHub repositories", http.StatusForbidden)
+		return
+	}
+	repositories := strings.Split(annotation, ",")
+	if slices.ContainsFunc(repositories, func(name string) bool { return !isValidRepositoryName(name) }) {
+		http.Error(w, "sandbox claim has an invalid GitHub repository name", http.StatusForbidden)
 		return
 	}
 	if handler.key == nil {
@@ -72,7 +85,7 @@ func (handler *githubTokens) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, err := handler.mint(ctx, strings.Split(repositories, ","))
+	accessToken, err := handler.mint(ctx, repositories)
 	if err != nil || accessToken == "" {
 		http.Error(w, "GitHub token request failed", http.StatusBadGateway)
 		return

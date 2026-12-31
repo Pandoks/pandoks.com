@@ -159,8 +159,9 @@ worker cleanup and count toward the owner's storage quota until deleted.
 
 [Personal devices](../packages/sandbox/README.md#personal-devices) poll the portal over HTTPS from
 an untagged device under the owner's invited login. Only `workspace-access` may reach the gateway's
-device API on `:8083`. A gateway restart restores successful results from disk. It loses unfinished
-device jobs and device failure reports. Device GPU access is independent of the cluster flag below.
+device API on `:8083`. A gateway restart preserves stored outputs, including those awaiting grant
+verification. It loses device jobs without stored output and device failure reports. Device GPU
+access is independent of the cluster flag below.
 
 After preparing the NVIDIA nodes described above, add `--gpu` to the `workspace-access` Deployment
 in the target overlay to offer `hardware: gpu` and the `blender-gpu` and

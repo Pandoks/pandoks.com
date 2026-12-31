@@ -109,9 +109,8 @@ func pairCommand(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	defer func() {
-		if err != nil {
-			err = errors.Join(err, file.Close(), os.Remove(file.Name()))
-		}
+		_ = file.Close()
+		err = errors.Join(err, os.Remove(file.Name()))
 	}()
 
 	docker, err := findDocker(ctx)
@@ -124,12 +123,12 @@ func pairCommand(ctx context.Context, args []string) (err error) {
 	if cfg.ID, err = newRunner(cfg, docker).register(ctx, *name); err != nil {
 		return fmt.Errorf("pair with %s: %w", cfg.Server, err)
 	}
-	if err := cfg.save(file); err != nil {
+	if err := cfg.save(file, *path); err != nil {
 		return fmt.Errorf("save pairing, so revoke %s in My devices: %w", cfg.ID, err)
 	}
 
 	fmt.Printf("Paired %s as %s for %q.\nSaved to %s\nStart workspace-runner, then choose %s for a workspace's tools in the portal.\n", *name, cfg.ID, cfg.tools(), *path, *name)
-	return file.Close()
+	return nil
 }
 
 func parseFlags(flags *flag.FlagSet, args []string) error {

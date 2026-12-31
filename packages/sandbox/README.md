@@ -256,8 +256,9 @@ Your computer stays visible and can still poll for work.
    command on one line in PowerShell without the trailing backslashes.
 2. Use Docker with Linux containers over a local Unix socket or Windows named pipe. From
    `packages/sandbox` in a trusted checkout, run `pnpm local:build:workspace-video` for video or
-   `pnpm local:build:blender` for Blender. Pair with at least one local image ID. If you built both,
-   run these commands from the download directory.
+   `pnpm local:build:blender` for Blender. Pair with at least one local image ID. The filesystem
+   holding the pairing file must support hard links. If you built both, run these commands from the
+   download directory.
 
    ```sh
    ./workspace-runner pair --server https://dev-workspaces.tailb2c81d.ts.net --name render-box \
@@ -286,12 +287,13 @@ updating tools, for example
 `{"tools":["video-frame"],"deviceByTool":{"video-frame":"<device-id>"}}`. Each update replaces the
 tool list and all assignments. Omitting a device assignment selects K3s for that tool.
 
-A gateway restart loses unfinished device jobs and failure reports. Jobs never move to K3s if a
-device goes offline. **Removing a device deletes its runs, including saved gateway outputs.** To
-pair again, including to update pinned images, stop the runner, choose **Remove** in **My devices**
-(or `DELETE /api/devices/{id}`) and delete the local config file at the path printed during pairing.
-Pair again, start the runner and select the new device by name in **Edit tools**. In the API, use
-its new ID.
+A gateway restart loses device jobs without stored output and their failure reports. If status shows
+`VerifyingOutput`, the gateway has the file and needs to recheck the grant. Wait for `Succeeded`
+before suspending. Jobs never move to K3s if a device goes offline. **Removing a device deletes its
+runs, including saved gateway outputs.** To pair again, including to update pinned images, stop the
+runner, choose **Remove** in **My devices** (or `DELETE /api/devices/{id}`) and delete the local
+config file at the path printed during pairing. Pair again, start the runner and select the new
+device by name in **Edit tools**. In the API, use its new ID.
 
 ### Offline claims
 
@@ -356,9 +358,9 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   `POST /github/token`. The gateway verifies its `sandbox-gateway` audience and pod binding with
   TokenReview, follows the pod's Sandbox and SandboxClaim owners, and requests a one-hour GitHub App
   token with `contents: read` for the claim's `sandbox.pandoks.com/github-repositories` names.
-  Invalid identity returns `401`, no repositories `403`, an unconfigured App (local) `503`, and a
-  failed Kubernetes or GitHub request `502`. Git uses the helper automatically for
-  `https://github.com`. For the GitHub CLI, run
+  Invalid identity returns `401`, missing or invalid repository names `403`, an unconfigured App
+  (local) `503`, and a failed Kubernetes or GitHub request `502`. Git uses the helper automatically
+  for `https://github.com`. For the GitHub CLI, run
   `GH_TOKEN="$(sandbox-github-token)" gh repo view OWNER/REPO`.
 - **Personal devices (`:8083`)** receive work through `workspace-access`. The gateway checks the
   runner credential, owner, running workspace, tool grant and `sandbox.pandoks.com/device-by-tool`
@@ -425,15 +427,18 @@ retrying a submission. It lists accessible runs, including detached jobs, as
 run if interrupted or if output goes to stdout, even when redirected to a file. They delete it after
 saving to an explicit output path under `/workspace` or confirming worker failure.
 
-In a **temporary sandbox**, blocking commands delete the run even on interruption. Use `--detach`
-and keep the run name to fetch the result while the sandbox is alive. Only managed workspaces
-support `sandbox-run runs`.
+In a **temporary sandbox**, blocking commands delete the run on completion or if interrupted while
+waiting. If a status check or download fails, they keep the run and print its name on stderr. For
+recovery, keep the parent sandbox alive with `create` and use `sandbox-run --detach` inside it.
+Fetch results within five minutes of worker exit and before either claim expires. Only managed
+workspaces support `sandbox-run runs`. If a submission gets no reply, retry in the same temporary
+sandbox. If an active or retained run blocks the retry, the `409` response names it.
 
-For a retained run, check `sandbox-run status <run-name>`. On success, use
-`sandbox-run output <run-name> [<output-path>]` to save the result or stream it to stdout. Verify
-the output, then run `sandbox-run delete <run-name>` to free space. Failed detached cluster runs
-retain logs until deletion or expiry. For device failures, check the runner terminal for the error
-and `status` for the reason.
+Check `sandbox-run status <run-name>` for a retained run or one named in a submission error. On
+success, use `sandbox-run output <run-name> [<output-path>]` to save the result or stream it to
+stdout. Verify the output, then run `sandbox-run delete <run-name>` to free space. Failed detached
+cluster runs retain logs until deletion or expiry. For device failures, check the runner terminal
+for the error and `status` for the reason.
 
 ### Video frame (CPU)
 

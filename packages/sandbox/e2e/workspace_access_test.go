@@ -814,6 +814,8 @@ const { chromium } = require("playwright-core");
 		detach()
 
 		mustSSH(aliceConfig, alice.SSH.Host, "DISPLAY=:1 xdotool mousemove 300 400 && workspace-display start")
+		mustSSH(aliceConfig, alice.SSH.Host,
+			`ln -s "$(command -v Xtigervnc)" /tmp/display/Xtigervnc && PATH="/tmp/display:$PATH" workspace-display start`)
 		screenshot, err := runSSH(aliceConfig, alice.SSH.Host, "DISPLAY=:1 scrot /tmp/desktop.png && cat /tmp/desktop.png")
 		Expect(err).NotTo(HaveOccurred())
 		screen, err := png.DecodeConfig(strings.NewReader(screenshot))

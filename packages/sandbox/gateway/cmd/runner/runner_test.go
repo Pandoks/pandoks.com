@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -60,11 +62,15 @@ func fakeDocker(logPath string, args []string) int {
 		_, _ = os.Stdout.WriteString(testContainer + "\n")
 		return 0
 	case "rm":
+		if mode := os.Getenv("FAKE_DOCKER"); mode == "removing" || mode == "stuck" {
+			_, _ = os.Stderr.WriteString("removal of container is already in progress\n")
+			return 1
+		}
 		return 0
 	}
 
 	switch os.Getenv("FAKE_DOCKER") {
-	case "fail":
+	case "fail", "stuck":
 		return 1
 	case "hang":
 		time.Sleep(time.Minute)
@@ -128,8 +134,9 @@ func TestRunJob(t *testing.T) {
 		wantOutput, wantError     string
 		wantCalls                 string
 	}{
-		{name: "uploads the container output", tool: "blender", input: testBlend, wantOutput: "rendered " + testBlend, wantCalls: "create start rm"},
+		{name: "uploads the container output", tool: "blender", input: testBlend, docker: "removing", wantOutput: "rendered " + testBlend, wantCalls: "create start"},
 		{name: "container failure", tool: "video-frame", input: "clip", docker: "fail", wantError: "exit status 1", wantCalls: "create start rm"},
+		{name: "failed cleanup", tool: "video-frame", input: "clip", docker: "stuck", wantError: "removal of container is already in progress", wantCalls: "create start rm"},
 		{name: "lost lease stops the container", tool: "video-frame", input: "clip", docker: "hang", heartbeatStatus: http.StatusConflict, wantError: "heartbeat: HTTP 409", wantCalls: "create start rm"},
 		{name: "failed create removes nothing", tool: "video-frame", input: "clip", docker: "create-fail", wantError: "docker create", wantCalls: "create"},
 		{name: "oversized output", tool: "video-frame", input: "clip", docker: "flood", wantError: "too large", wantCalls: "create start rm"},
@@ -211,6 +218,21 @@ func TestRunJob(t *testing.T) {
 				t.Errorf("docker calls = %q, want %q", got, test.wantCalls)
 			}
 		})
+	}
+}
+
+func TestCheckContainersStopsWhenCanceled(t *testing.T) {
+	_, readCalls := installFakeDocker(t, "")
+	docker, err := findDocker(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err = docker.checkContainers(ctx, &config{VideoImage: testImage, BlenderImage: testImage})
+	if calls := readCalls()[1:]; !errors.Is(err, context.Canceled) || len(calls) != 0 {
+		t.Fatalf("checkContainers = %v after calls %q, want a cancellation and no calls", err, calls)
 	}
 }
 
@@ -339,15 +361,16 @@ func TestSavedPairing(t *testing.T) {
 		t.Setenv(name, home)
 	}
 	path := defaultConfigPath()
-	file, err := createConfig(path)
+	interrupted, err := createConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := config{Server: "https://example.com", ID: testDevice, Secret: newSecret(), VideoImage: testImage}
-	if err := want.save(file); err != nil {
-		t.Fatal(err)
+	file, err := createConfig(path)
+	if err != nil {
+		t.Fatalf("an interrupted pairing blocks the next one: %v", err)
 	}
-	if err := file.Close(); err != nil {
+	want := config{Server: "https://example.com", ID: testDevice, Secret: newSecret(), VideoImage: testImage}
+	if err := want.save(file, path); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := loadConfig(path); err != nil || *got != want {
@@ -357,6 +380,9 @@ func TestSavedPairing(t *testing.T) {
 	saved, _ := os.ReadFile(path)
 	if _, err := createConfig(path); err == nil {
 		t.Fatal("a second pairing replaced the first")
+	}
+	if err := (&config{}).save(interrupted, path); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("a concurrent pairing saved over the first: %v", err)
 	}
 	if kept, _ := os.ReadFile(path); !bytes.Equal(saved, kept) {
 		t.Fatal("a second pairing changed the first")

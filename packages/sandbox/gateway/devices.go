@@ -199,22 +199,21 @@ func (gw *runGateway) authenticateDeviceRun(r *http.Request) (*deviceRun, error)
 }
 
 func (gw *runGateway) checkDeviceRun(ctx context.Context, run *deviceRun) error {
-	gw.mu.Lock()
-	check := gw.checkActiveRun
-	if run.status.Phase == phaseSucceeded {
-		check = gw.checkRun
-	}
-	gw.mu.Unlock()
 	parent, err := gw.getWorkspaceParent(ctx, run.Parent.Name, run.Parent.UID)
+	resultErr := err
 	if err == nil {
-		err = check(parent, run.runRecord)
-	}
-	if !isDenied(err) {
-		return err
+		err, resultErr = gw.checkActiveRun(parent, run.runRecord), gw.checkRun(parent, run.runRecord)
 	}
 
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
+	// The run may have succeeded during the lookup, and results outlive a suspension.
+	if run.status.Phase == phaseSucceeded {
+		err = resultErr
+	}
+	if !isDenied(err) {
+		return err
+	}
 	if gw.deviceRuns[run.name] != run {
 		return err
 	}
@@ -493,21 +492,21 @@ func (gw *runGateway) handleRunInput(w http.ResponseWriter, r *http.Request, run
 
 func (gw *runGateway) handleRunOutput(w http.ResponseWriter, r *http.Request, run *deviceRun) error {
 	gw.mu.Lock()
-	repeated, uploadCtx := run.status.Phase == phaseSucceeded, run.ctx
-	if repeated {
+	uploadCtx := run.ctx
+	if run.status.Phase == phaseSucceeded {
 		uploadCtx = run.resultCtx
 	}
 	gw.mu.Unlock()
 
 	verified := true
-	written, err := gw.writeFileAtomic(w, r.WithContext(uploadCtx), run.name, "output", func() (string, error) {
+	written, err := gw.receiveFile(w, r.WithContext(uploadCtx), run.name, "output", func(tmpRel string) error {
 		err := gw.checkDeviceRun(r.Context(), run)
-		if err != nil && !isDenied(err) {
-			// The runner never retries, so keep its output until gc can check the grant.
-			verified = false
-			return unverifiedFile, nil
+		if isDenied(err) {
+			return err
 		}
-		return "output", err
+		// The runner never retries, so keep its output until gc can check the grant.
+		verified = err == nil
+		return gw.publishDeviceOutput(run, tmpRel, verified)
 	})
 	if err != nil {
 		switch {
@@ -522,20 +521,36 @@ func (gw *runGateway) handleRunOutput(w http.ResponseWriter, r *http.Request, ru
 		}
 	}
 
-	if !repeated {
-		if err := gw.updateActiveRun(run, func() {
-			if verified {
-				gw.finishDeviceRun(run, phaseSucceeded, "Completed")
-			} else {
-				run.status.Reason = reasonVerifying
-			}
-		}); err != nil {
-			return err
-		}
-	}
 	log.Printf("device run output stored name=%q device=%q bytes=%d verified=%t", run.name, run.DeviceID, written, verified) // #nosec G706 -- names are generated and quoted
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// publishDeviceOutput links an output and updates its run under one lock, so the files a restart loads match the run's status.
+func (gw *runGateway) publishDeviceOutput(run *deviceRun, tmpRel string, verified bool) error {
+	fileName := "output"
+	if !verified {
+		fileName = unverifiedFile
+	}
+	fileRel := path.Join(run.name, fileName)
+	var publishErr error
+	if err := gw.updateActiveRun(run, func() {
+		if publishErr = gw.root.Link(tmpRel, fileRel); publishErr != nil {
+			return
+		}
+		if publishErr = gw.syncDir(run.name); publishErr != nil {
+			_ = gw.root.Remove(fileRel)
+			return
+		}
+		if verified {
+			gw.finishDeviceRun(run, phaseSucceeded, "Completed")
+		} else {
+			run.status.Reason = reasonVerifying
+		}
+	}); err != nil {
+		return err
+	}
+	return publishErr
 }
 
 func (gw *runGateway) handleRunFailure(w http.ResponseWriter, _ *http.Request, run *deviceRun) error {
