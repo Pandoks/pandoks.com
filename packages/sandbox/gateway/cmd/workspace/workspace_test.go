@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"encoding/pem"
 	"fmt"
@@ -66,13 +67,21 @@ var webTemplateJSON = strings.NewReplacer(
 				}]`,
 ).Replace(templateJSON)
 
-// fakeKube stores what the API writes, applies JSON merge patches and pages lists like the Kubernetes API.
+// fakeKube stores what the API writes, applies JSON merge patches, refuses stale ones and pages lists like the Kubernetes API.
 type fakeKube struct {
 	mu          sync.Mutex
 	objects     map[string]map[string]any
 	template    string
 	webTemplate string
-	failPost    string
+	version     int
+	fail        func(method, path string, input map[string]any) int
+	loseReply   string
+}
+
+func (fake *fakeKube) store(path string, object map[string]any) {
+	fake.version++
+	object["metadata"].(map[string]any)["resourceVersion"] = strconv.Itoa(fake.version)
+	fake.objects[path] = object
 }
 
 func merge(target, patch map[string]any) {
@@ -98,8 +107,12 @@ func (fake *fakeKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	path := r.URL.Path
+	path, failure := r.URL.Path, 0
+	if fake.fail != nil {
+		failure = fake.fail(r.Method, path, input)
+	}
 	object := fake.objects[path]
+	patched, _ := input["metadata"].(map[string]any)
 	switch {
 	case r.Header.Get("Authorization") != "Bearer test-token":
 		http.Error(w, "", http.StatusUnauthorized)
@@ -109,12 +122,15 @@ func (fake *fakeKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, fake.template)
 	case path == limitRangePath:
 		_, _ = io.WriteString(w, `{"spec":{"limits":[{"type":"Container","max":{"cpu":"2","memory":"2Gi"}}]}}`)
-	case r.Method == http.MethodPost && path == fake.failPost:
-		w.WriteHeader(http.StatusInternalServerError)
+	case failure != 0:
+		w.WriteHeader(failure)
 	case r.Method == http.MethodPost:
 		metadata := input["metadata"].(map[string]any)
 		metadata["uid"] = "uid-" + metadata["name"].(string)
-		fake.objects[path+"/"+metadata["name"].(string)] = input
+		fake.store(path+"/"+metadata["name"].(string), input)
+		if path == fake.loseReply {
+			panic(http.ErrAbortHandler)
+		}
 		_ = json.MarshalWrite(w, input)
 	case path == sandboxesPath || path == podsPath:
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -134,8 +150,11 @@ func (fake *fakeKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	case r.Method == http.MethodDelete:
 		delete(fake.objects, path)
+	case patched["resourceVersion"] != nil && patched["resourceVersion"] != object["metadata"].(map[string]any)["resourceVersion"]:
+		w.WriteHeader(http.StatusConflict)
 	default:
 		merge(object, input)
+		fake.store(path, object)
 		_ = json.MarshalWrite(w, object)
 	}
 }
@@ -574,12 +593,190 @@ func TestCreateRejections(t *testing.T) {
 		}
 	}
 
-	fake.template, fake.failPost = templateJSON, secretsPath
-	if status, body := call(t, handler, alice, "POST", "/api/workspaces", request); status != http.StatusBadGateway {
-		t.Errorf("failed Secret = %d %v, want 502", status, body)
+	fake.template = strings.Replace(templateJSON, `"limits":{"cpu":"2"`, `"limits":{"cpu":"4"`, 1)
+	if status, body := call(t, handler, alice, "POST", "/api/workspaces", request); status != http.StatusBadRequest || !strings.Contains(body["error"].(string), `cpu must be between 500m and 2 in that format, got "4"`) {
+		t.Errorf("default CPU above the maximum = %d %v, want 400", status, body)
+	}
+	fake.template, srv.maxStorage = templateJSON, "10Gi"
+	if status, body := call(t, handler, alice, "POST", "/api/workspaces", request); status != http.StatusBadRequest || !strings.Contains(body["error"].(string), `storage must be between 1Gi and 10Gi in that format, got "20Gi"`) {
+		t.Errorf("default storage above the maximum = %d %v, want 400", status, body)
 	}
 	if len(fake.objects) != 0 {
 		t.Fatalf("rejected creates left %v", slices.Collect(maps.Keys(fake.objects)))
+	}
+}
+
+func TestFailedCreateLeavesNoOrphan(t *testing.T) {
+	key := newUserKey(t).public
+	for name, tc := range map[string]struct {
+		loseReply  string
+		failPath   string
+		failStatus int
+		want       int
+	}{
+		"Sandbox reply lost":       {loseReply: sandboxesPath, want: http.StatusBadGateway},
+		"Secret refused":           {failPath: secretsPath, failStatus: http.StatusInternalServerError, want: http.StatusBadGateway},
+		"client disconnects":       {failPath: sandboxesPath, want: http.StatusCreated},
+		"Sandbox name in use":      {failPath: sandboxesPath, failStatus: http.StatusConflict, want: http.StatusBadGateway},
+		"Pods cannot be described": {failPath: podsPath, failStatus: http.StatusInternalServerError, want: http.StatusCreated},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, fake := newTestServer(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			existing := ""
+			fake.loseReply = tc.loseReply
+			fake.fail = func(method, path string, input map[string]any) int {
+				if path != tc.failPath || (path == sandboxesPath && method != http.MethodPost) {
+					return 0
+				}
+				switch tc.failStatus {
+				case 0:
+					cancel()
+				case http.StatusConflict:
+					existing = path + "/" + input["metadata"].(map[string]any)["name"].(string)
+					fake.store(existing, map[string]any{"metadata": map[string]any{"annotations": map[string]any{annotationOwner: bob}}})
+				}
+				return tc.failStatus
+			}
+
+			body, err := json.Marshal(map[string]any{"name": "app", "profile": "coding", "publicKeys": []string{key}, "tools": []string{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequestWithContext(ctx, "POST", "/api/workspaces", bytes.NewReader(body))
+			req.Host = testHost
+			req.Header = http.Header{identityHeader: {alice}, "Content-Type": {"application/json"}}
+			recorder := httptest.NewRecorder()
+			srv.publicHandler().ServeHTTP(recorder, req)
+			if recorder.Code != tc.want {
+				t.Errorf("create = %d %s, want %d", recorder.Code, recorder.Body, tc.want)
+			}
+
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			if existing != "" {
+				if fake.objects[existing] == nil {
+					t.Error("a name conflict deleted the existing Sandbox")
+				}
+				return
+			}
+			sandboxes, want := 0, 0
+			if tc.want == http.StatusCreated {
+				want = 1
+			}
+			for path := range fake.objects {
+				if id, ok := strings.CutPrefix(path, sandboxesPath+"/"); ok {
+					sandboxes++
+					if fake.objects[secretsPath+"/"+id] == nil {
+						t.Errorf("%s has no Secret", id)
+					}
+				}
+			}
+			if sandboxes != want {
+				t.Errorf("create left %d Sandboxes, want %d", sandboxes, want)
+			}
+		})
+	}
+}
+
+func TestMutationsHandleConcurrentChanges(t *testing.T) {
+	srv, fake := newTestServer(t)
+	handler := srv.publicHandler()
+	id := mustCreate(t, handler, alice, "app", newUserKey(t).public)["id"].(string)
+	path, object := "/api/workspaces/"+id, fake.objects[sandboxesPath+"/"+id]
+	metadata := object["metadata"].(map[string]any)
+
+	for _, tc := range []struct {
+		method, action string
+		body           map[string]any
+	}{
+		{"POST", "/suspend", map[string]any{}},
+		{"POST", "/resume", map[string]any{}},
+		{"PUT", "/keys", map[string]any{"publicKeys": []string{newUserKey(t).public}}},
+		{"PUT", "/tools", map[string]any{"tools": []string{"blender"}}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			expect := func(want int, message string) map[string]any {
+				t.Helper()
+				before := fmt.Sprint(object)
+				status, body := call(t, handler, alice, tc.method, path+tc.action, tc.body)
+				if text, _ := body["error"].(string); status != want || !strings.Contains(text, message) {
+					t.Errorf("status = %d %v, want %d %q", status, body, want, message)
+				}
+				if changed := fmt.Sprint(object) != before; changed != (want == http.StatusOK) {
+					t.Errorf("stored Sandbox changed = %t after %d", changed, status)
+				}
+				return body
+			}
+
+			stale := metadata["resourceVersion"]
+			fake.fail = func(_, path string, _ map[string]any) int {
+				if path == podsPath {
+					return http.StatusInternalServerError
+				}
+				return 0
+			}
+			if view := expect(http.StatusOK, ""); view["id"] != id || view["resourceVersion"] != metadata["resourceVersion"] {
+				t.Errorf("view = %v, want the stored version %v", view, metadata["resourceVersion"])
+			}
+			fake.fail = nil
+
+			tc.body["resourceVersion"] = stale
+			expect(http.StatusConflict, "changed since you opened it")
+			tc.body["resourceVersion"] = metadata["resourceVersion"]
+			expect(http.StatusOK, "")
+			delete(tc.body, "resourceVersion")
+
+			metadata["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+			expect(http.StatusConflict, "is being deleted")
+			delete(metadata, "deletionTimestamp")
+
+			deleting := ""
+			fake.fail = func(method, path string, _ map[string]any) int {
+				if method == http.MethodPatch {
+					metadata["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+					fake.store(path, object)
+					deleting = fmt.Sprint(object)
+				}
+				return 0
+			}
+			if status, body := call(t, handler, alice, tc.method, path+tc.action, tc.body); status != http.StatusConflict || fmt.Sprint(object) != deleting {
+				t.Errorf("deletion between lookup and write = %d %v, want 409 and nothing stored", status, body)
+			}
+			delete(metadata, "deletionTimestamp")
+
+			fake.fail = func(method, _ string, _ map[string]any) int {
+				if method == http.MethodPatch {
+					return http.StatusNotFound
+				}
+				return 0
+			}
+			expect(http.StatusNotFound, "workspace not found")
+			fake.fail = nil
+		})
+	}
+
+	fake.fail = func(method, _ string, _ map[string]any) int {
+		if method == http.MethodDelete {
+			return http.StatusNotFound
+		}
+		return 0
+	}
+	if status, body := call(t, handler, alice, "DELETE", path, nil); status != http.StatusNotFound {
+		t.Errorf("concurrent delete = %d %v, want 404", status, body)
+	}
+}
+
+func TestMaxStorageFitsTheSmallestWorkspace(t *testing.T) {
+	users := writeFile(t, filepath.Join(t.TempDir(), "users.txt"), alice)
+	for _, maximum := range []string{"", "1Ti", "1023Mi"} {
+		if err := run(&server{host: testHost, maxStorage: maximum}, "", users); err == nil || !strings.Contains(err.Error(), "--max-storage must be at least 1Gi") {
+			t.Errorf("--max-storage=%q: %v", maximum, err)
+		}
+	}
+	if err := run(&server{host: testHost, maxStorage: "1Gi"}, "", users); err == nil || !strings.Contains(err.Error(), "--relay-address") {
+		t.Errorf("--max-storage=1Gi: %v, want only the missing relay address refused", err)
 	}
 }
 
@@ -622,6 +819,9 @@ func TestStateAndMessage(t *testing.T) {
 	}
 	setConditions(3, map[string]any{"type": "Ready", "status": "False", "message": "exceeded quota", "observedGeneration": 3})
 	expect("GET", "", "starting", "exceeded quota")
+	setConditions(3, map[string]any{"type": "PodScheduled", "status": "False", "message": "0/1 nodes are available: 1 Insufficient cpu.", "observedGeneration": 3},
+		map[string]any{"type": "Ready", "status": "False", "message": "Pod exists with phase: Pending", "observedGeneration": 3})
+	expect("GET", "", "starting", "0/1 nodes are available: 1 Insufficient cpu.")
 	fake.objects[podsPath+"/"+id] = map[string]any{
 		"metadata": map[string]any{"name": id},
 		"status": map[string]any{"containerStatuses": []any{map[string]any{

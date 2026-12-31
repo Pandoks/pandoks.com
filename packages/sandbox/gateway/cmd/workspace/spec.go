@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json/jsontext"
@@ -271,19 +272,17 @@ func parseQuantity(text string, units map[string]int) (int, bool) {
 }
 
 func (limit bounds) resolve(field, override string, units map[string]int) (string, error) {
-	if override == "" {
-		return limit.Default, nil
-	}
-	value, valid := parseQuantity(override, units)
+	quantity := cmp.Or(override, limit.Default)
+	value, valid := parseQuantity(quantity, units)
 	low, lowOK := parseQuantity(limit.Min, units)
 	high, highOK := parseQuantity(limit.Max, units)
 	if !lowOK || !highOK {
 		return "", fmt.Errorf("cannot read the %s bounds %q and %q", field, limit.Min, limit.Max)
 	}
 	if !valid || value < low || value > high {
-		return "", httpError{http.StatusBadRequest, fmt.Sprintf("%s must be between %s and %s in that format, got %q", field, limit.Min, limit.Max, override)}
+		return "", httpError{http.StatusBadRequest, fmt.Sprintf("%s must be between %s and %s in that format, got %q", field, limit.Min, limit.Max, quantity)}
 	}
-	return override, nil
+	return quantity, nil
 }
 
 func (srv *server) checkImage(image string) error {

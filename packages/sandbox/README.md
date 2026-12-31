@@ -114,6 +114,12 @@ credentials and send them to allowed hosts.
   to end existing sessions.
 - **`DELETE` the workspace itself to remove both volumes and its SSH host key** (`204`).
 
+To prevent stale edits, include the `resourceVersion` from `GET /api/workspaces/{id}` in the JSON
+body of `PUT` to `/keys` or [`/tools`](#workspace-tools), or `POST` to `/suspend` or `/resume`. If
+omitted, including on a bodyless `POST`, the API uses the version it reads during the request. Any
+change since that version, including a status update, returns `409` and saves nothing. Fetch the
+workspace again and review the change before retrying.
+
 ### Shared desktop
 
 You and an agent can share display `:1` inside a workspace on the updated `coding`, `web`, `video`
@@ -193,10 +199,6 @@ scp clip.mp4 workspace-app:/workspace/app/
 ssh workspace-app sandbox-run video-frame /workspace/app/clip.mp4 /workspace/app/first.png
 ```
 
-To prevent stale edits, include the `resourceVersion` from `GET /api/workspaces/{id}` in the `PUT`
-body. If anything on the Sandbox has changed, the API returns `409` and saves nothing. Omitting
-`resourceVersion` replaces the tools and device assignments without that check.
-
 If your connection drops or K3s replaces the workspace pod, reconnect and use
 [`sandbox-run runs`](#tool-workers) to find jobs and results. Workers belong to the workspace and
 can keep running. Choosing **Suspend** in the portal or calling `POST /api/workspaces/{id}/suspend`
@@ -222,18 +224,20 @@ free space.
 
 ### Compute MCP
 
-New managed workspaces with built-in images configure the `compute` stdio server for Codex
-(`/etc/codex/config.toml`), OpenCode (`OPENCODE_CONFIG` unless already set or the global config
-mentions `compute`) and Claude Code (`claude mcp add --scope user` on first use). T3 Code uses its
+New managed workspaces with built-in images configure the `compute` stdio server. Codex reads
+`/etc/codex/config.toml`. OpenCode uses the built-in server unless you set `OPENCODE_CONFIG` or
+define a global `compute` entry, even a disabled one. On first use, Claude Code runs
+`claude mcp add --scope user` and keeps any existing user-level `compute` server. T3 Code uses its
 provider's tools. Start a new agent session to pick up configuration changes. Offline claims lack
 gateway access. Older workspaces may lack the configuration or the run token. Save your files and
 create a new workspace for the built-in setup.
 
-Call `list_tools` to refresh grants. Use the workspace shell for `coding`. Call a worker such as
-`video-frame` with `{"input":"/workspace/app/clip.mp4"}` to get a run name. Check `run_status` with
-that name, then call `save_output` with the name and a new `path` under `/workspace` after
-`Succeeded`. Use `list_runs` to find jobs after a disconnect. Saving keeps the run. To cancel it or
-delete its saved result, use [`sandbox-run delete`](#tool-workers).
+Use `list_tools` to see current grants. Use the workspace shell for `coding`. Worker inputs and
+outputs require absolute paths under `/workspace`. Call `video-frame` with
+`{"input":"/workspace/app/clip.mp4"}` to get a run name. Check `run_status` with that name, then
+call `save_output` with the name and a new `path` after `Succeeded`. Use `list_runs` to find jobs
+after a disconnect. Saving keeps the run. To cancel it or delete its saved result, use
+[`sandbox-run delete`](#tool-workers).
 
 ### Personal devices
 

@@ -67,6 +67,11 @@
         Workspaces
       </a>
 
+      <p id="missing" role="status" hidden>
+        This workspace isn't available. It may have been deleted. Choose another one or create a new
+        workspace.
+      </p>
+
       <article id="detail" hidden>
         <header class="detail-header">
           <div>
@@ -346,7 +351,7 @@
                 <input type="radio" name="tool-mode" autocomplete="off" />
                 <span class="choice-name">Choose tools</span>
                 <span class="choice-text muted">
-                  Turn off the ones you don't want, or run some on your own computer.
+                  Turn each one on or off, or run some on your own computer.
                 </span>
               </label>
             </div>
@@ -409,7 +414,7 @@
                 <input
                   id="launch-cpu"
                   type="number"
-                  step="0.1"
+                  step="any"
                   required
                   aria-describedby="launch-cpu-hint"
                 />
@@ -420,7 +425,7 @@
                 <input
                   id="launch-memory"
                   type="number"
-                  step="0.5"
+                  step="any"
                   required
                   aria-describedby="launch-memory-hint"
                 />
@@ -431,7 +436,7 @@
                 <input
                   id="launch-storage"
                   type="number"
-                  step="1"
+                  step="any"
                   required
                   aria-describedby="launch-storage-hint storage-hint"
                 />
@@ -467,8 +472,8 @@
               replaces the profile's tools and can read your files and credentials. Include
               <code>/usr/sbin/sshd</code>, <code>/bin/sh</code>, env, grep, tr and a
               <code>sandbox</code> user with UID and GID 1000, a login shell and home
-              <code>/home/sandbox</code>. It gets only the tools you choose above, which also need
-              the <code>sandbox-run</code> client, curl and jq.
+              <code>/home/sandbox</code>. It gets only the tools you turn on yourself above, which
+              also need the <code>sandbox-run</code> client, curl and jq.
             </p>
           </div>
 
@@ -485,6 +490,7 @@
           file and returns one output file.
         </p>
         <p id="devices-status" role="status">Loading devices</p>
+        <p id="devices-error" class="error" role="alert"></p>
         <ul id="device-list" class="devices" aria-label="Paired devices"></ul>
 
         <details id="setup" class="disclosure">
@@ -651,6 +657,10 @@
           credentials.
         </p>
         <p class="error" role="alert"></p>
+        <p class="stale" role="status" hidden>
+          This workspace changed after you opened this. Cancel, check it and open this again to
+          retry.
+        </p>
         <div class="actions">
           <button type="button" class="button" command="close" commandfor="suspend-dialog">
             Cancel
@@ -673,6 +683,10 @@
           A custom image needs the <code>sandbox-run</code> client, curl and jq to use tools.
         </p>
         <p class="error" role="alert"></p>
+        <p class="stale" role="status" hidden>
+          This workspace changed after you opened this. Cancel, check it and open this again to
+          retry.
+        </p>
         <div class="actions">
           <button type="button" class="button" command="close" commandfor="tools-dialog">
             Cancel
@@ -731,6 +745,10 @@
           <p id="new-keys-hint" class="hint">One <code>.pub</code> key per line, up to 10.</p>
         </div>
         <p class="error" role="alert"></p>
+        <p class="stale" role="status" hidden>
+          This workspace changed after you opened this. Cancel, check it and open this again to
+          retry.
+        </p>
         <div class="actions">
           <button type="button" class="button" command="close" commandfor="keys-dialog">
             Cancel

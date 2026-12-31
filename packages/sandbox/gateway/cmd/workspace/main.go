@@ -76,8 +76,9 @@ func run(srv *server, relayAddress, usersPath string) error {
 			return fmt.Errorf("%s: %q is not one exact Tailscale login", usersPath, user)
 		}
 	}
-	if _, ok := parseQuantity(srv.maxStorage, byteUnits); !ok {
-		return fmt.Errorf("invalid --max-storage %q", srv.maxStorage)
+	minimum, _ := parseQuantity(minStorage, byteUnits)
+	if maximum, ok := parseQuantity(srv.maxStorage, byteUnits); !ok || maximum < minimum {
+		return fmt.Errorf("--max-storage must be at least %s, got %q", minStorage, srv.maxStorage)
 	}
 	if srv.relayHost, srv.relayPort, err = net.SplitHostPort(relayAddress); err != nil {
 		return fmt.Errorf("invalid --relay-address: %w", err)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sync"
 
@@ -33,6 +34,8 @@ var toolDescriptions = map[string]string{
 	"video-frame": "Extract the first frame of an MP4, MOV, MKV, WebM, AVI or MPEG-TS video as PNG.",
 	"ml-gpu":      "Run a Python script with PyTorch on a cluster NVIDIA GPU. It must write its result to the file named by os.environ['RUN_OUTPUT'].",
 }
+
+var builtinTools = []string{"list_tools", "list_runs", "run_status", "save_output"}
 
 type toolInfo struct {
 	Name        string `json:"name"`
@@ -125,13 +128,18 @@ func newServer() *server {
 		Description: "Save a succeeded run's output to a new file. The run is kept.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(false)},
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in outputRequest) (*mcp.CallToolResult, outputFile, error) {
+		if err := requireAbsolute(in.Path); err != nil {
+			return nil, outputFile{}, err
+		}
 		_, err := sandboxRun("output", in.Name, in.Path)
 		return nil, outputFile{in.Path}, err
 	})
 
 	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if method == "tools/list" {
+			// NOTE: a client may call a tool it remembers without listing tools on this connection.
+			call, isCall := req.(*mcp.CallToolRequest)
+			if method == "tools/list" || isCall && !slices.Contains(builtinTools, call.Params.Name) {
 				if _, err := srv.syncTools(); err != nil {
 					return nil, err
 				}
@@ -173,9 +181,20 @@ func (srv *server) addRunTool(name string) {
 		Description: toolDescriptions[name] + " Starts a run and returns its name without waiting; follow with run_status and save_output.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(name == "ardia")},
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in runInput) (*mcp.CallToolResult, runRef, error) {
+		if err := requireAbsolute(in.Input); err != nil {
+			return nil, runRef{}, err
+		}
 		out, err := sandboxRun("--detach", name, in.Input)
 		return nil, runRef{string(bytes.TrimSpace(out))}, err
 	})
+}
+
+// NOTE: clients share one server between directories, so a relative path is ambiguous.
+func requireAbsolute(path string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("path must be absolute: %q", path)
+	}
+	return nil
 }
 
 func sandboxRunJSON(result any, args ...string) error {
@@ -189,8 +208,6 @@ func sandboxRunJSON(result any, args ...string) error {
 // NOTE: takes no context, so a disconnect cannot interrupt a submission or a download.
 func sandboxRun(args ...string) ([]byte, error) {
 	cmd := exec.Command("sandbox-run", args...) // #nosec G204 -- fixed program without a shell, and it validates its arguments
-	// NOTE: clients share one server between directories, so make sandbox-run reject relative paths.
-	cmd.Dir = "/"
 	out, err := cmd.Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		return nil, fmt.Errorf("%w: %s", err, bytes.TrimSpace(exit.Stderr))
