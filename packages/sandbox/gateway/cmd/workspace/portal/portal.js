@@ -654,7 +654,9 @@ function renderDevices() {
     form.ariaLabel = `${device.name} settings`;
     if (!isSaving) pooled.checked = device.pooled;
     setText(find(form, '.choice-text', HTMLElement), getPooledText(device));
-    if (find(form, 'button', HTMLButtonElement).hidden) cost.value = String(device.costPerHour);
+    const save = find(form, 'button', HTMLButtonElement);
+    if (cost.valueAsNumber === device.costPerHour) save.hidden = true;
+    if (save.hidden) cost.value = cost.defaultValue = String(device.costPerHour);
     find(item, 'button', HTMLButtonElement).ariaLabel = `Remove ${device.name}`;
   }
 }
@@ -680,36 +682,50 @@ function handleDeviceSettings(form, id) {
   find(form, '.field label', HTMLLabelElement).htmlFor = cost.id;
 
   /** @param {{ pooled?: boolean, costPerHour?: number }} change */
-  function saveSettings(change) {
+  async function saveSettings(change) {
     const device = devices?.find((candidate) => candidate.id === id);
     if (!device) return;
-    const previous = { pooled: device.pooled, costPerHour: device.costPerHour };
+    const isCostChange = change.costPerHour !== undefined;
+    // NOTE: defaultValue keeps the cost this edit started from, so a refresh can't hide a newer one.
+    const previous = {
+      pooled: device.pooled,
+      costPerHour: isCostChange ? Number(cost.defaultValue) : device.costPerHour
+    };
     const settings = { ...previous, ...change };
-    void submit(
+    let problem = '';
+    await submit(
       path,
-      (problem) => {
+      (message) => {
+        problem = message;
         devicesPage.error.textContent = problem && `Can't change ${device.name}: ${problem}`;
       },
       async () => {
         await request('PUT', path, { ...settings, previous });
         devices = devices?.map((item) => (item.id === id ? { ...item, ...settings } : item));
+        if (isCostChange) cost.defaultValue = String(settings.costPerHour);
         if (cost.valueAsNumber !== settings.costPerHour) return;
         if (document.activeElement === save) cost.focus();
         save.hidden = true;
       }
     );
+
+    const latest = devices?.find((candidate) => candidate.id === id)?.costPerHour;
+    if (!problem || !isCostChange || save.hidden) return;
+    if (latest === undefined || latest === previous.costPerHour) return;
+    cost.defaultValue = String(latest);
+    devicesPage.error.textContent = `Can't change ${device.name}: the saved cost is now ${latest}. Save again to replace it.`;
   }
 
   pooled.addEventListener('click', (event) => {
     if (!devices || pendingPaths.has(path)) event.preventDefault();
   });
-  pooled.addEventListener('change', () => saveSettings({ pooled: pooled.checked }));
+  pooled.addEventListener('change', () => void saveSettings({ pooled: pooled.checked }));
   cost.addEventListener('input', () => {
     save.hidden = false;
   });
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    saveSettings({ costPerHour: cost.valueAsNumber });
+    void saveSettings({ costPerHour: cost.valueAsNumber });
   });
 }
 

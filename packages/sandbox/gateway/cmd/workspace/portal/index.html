@@ -393,6 +393,9 @@
 
       <form id="launch" novalidate hidden>
         <h1 id="launch-heading" tabindex="-1">New workspace</h1>
+        <p class="hint">
+          You can run two workspaces at once. Suspended ones don't count toward this limit.
+        </p>
         <p id="options-status" role="status">Loading profiles</p>
 
         <div id="launch-fields" hidden>
@@ -971,7 +974,18 @@
           <li>the workspace's SSH host key</li>
         </ul>
         <p>
-          Save a separate backup first. Afterwards, remove <code data-target-host></code> from your
+          To keep your files, save a snapshot to your computer first. While this workspace is
+          running, run this in your checkout of this repository.
+        </p>
+        <pre
+          tabindex="0"
+        >./scripts/cluster/main.sh workspace save <span data-target-host></span></pre>
+        <p class="hint">
+          <code>scripts/cluster/README.md</code> covers setup and restoring into a new workspace.
+          Snapshots include saved credentials but not saved browser data or tool runs.
+        </p>
+        <p>
+          After deleting, remove <code data-target-host></code> from your
           <code>~/.ssh/config</code>.
         </p>
         <div class="field">

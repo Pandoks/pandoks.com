@@ -588,6 +588,7 @@ pre {
   justify-self: start;
 }
 
+h1 + .hint,
 legend + .hint {
   margin-top: 0.25rem;
 }
