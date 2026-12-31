@@ -37,8 +37,7 @@ export const secrets = {
     }
   },
   hetzner: {
-    ApiKey: config.requireSecret('HetznerApiKey'),
-    K3sToken: config.requireSecret('HetznerK3sToken')
+    ApiKey: config.requireSecret('HetznerApiKey')
   },
   ovh: {
     ApplicationSecret: config.requireSecret('OvhApplicationSecret'),
@@ -49,6 +48,7 @@ export const secrets = {
     OauthClientSecret: config.requireSecret('TailscaleOauthClientSecret')
   },
   k8s: {
+    K3sToken: config.requireSecret('HetznerK3sToken'),
     grafana: {
       AdminPassword: config.requireSecret('KubernetesGrafanaAdminPassword')
     },

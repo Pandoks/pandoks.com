@@ -84,25 +84,32 @@ export async function readInventory<M>(): Promise<Inventory<M>> {
 
     const [, cluster, number] = slot;
     const assignment = resource.outputs?.output as
-      | Pick<PreviousNode<M & { provider: string }>, 'name' | 'role' | 'network' | 'machine'>
+      | Pick<
+          PreviousNode<M & { provider: string }>,
+          'name' | 'role' | 'network' | 'machine' | 'site'
+        >
       | undefined;
     if (
       typeof assignment?.name !== 'string' ||
       (assignment.role !== 'control-plane' && assignment.role !== 'worker') ||
       typeof assignment.machine?.provider !== 'string' ||
-      typeof assignment.network?.provider !== 'string' ||
-      typeof assignment.network.cidr !== 'string'
+      (assignment.network !== 'tailnet' &&
+        (typeof assignment.network?.cidr !== 'string' ||
+          (typeof assignment.network.provider !== 'string' &&
+            (typeof assignment.site?.cidr !== 'string' ||
+              typeof assignment.site.provider !== 'string'))))
     ) {
       throw invalid;
     }
 
-    const { name, role, network, machine } = assignment;
+    const { name, role, network, machine, site } = assignment;
     const nodes = clusters.get(cluster) ?? [];
     nodes.push({
       name,
       role,
       network,
       machine,
+      ...(site && { site }),
       number: Number(number),
       provisioned: resources.has(name),
       released: released.has(`${name}-release`)

@@ -11,7 +11,7 @@ const ETCD = String.raw`{.metadata.labels.node-role\.kubernetes\.io/etcd}`;
 const joining = new Map<string, Promise<unknown>>();
 
 function hasServers(cluster?: Cluster<Hardware>) {
-  return Object.values(cluster?.pools ?? {}).some(
+  return Object.values<Cluster<Hardware>['pools'][string]>(cluster?.pools ?? {}).some(
     ({ role, machines }) => role === 'control-plane' && machines.some(({ count }) => count > 0)
   );
 }
