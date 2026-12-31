@@ -142,6 +142,7 @@ func (r *runner) poll(ctx, accepting context.Context) error {
 
 	slots := make(chan struct{}, r.cfg.Slots)
 	lastFailure := ""
+poll:
 	for accepting.Err() == nil {
 		select {
 		case <-accepting.Done():
@@ -149,7 +150,7 @@ func (r *runner) poll(ctx, accepting context.Context) error {
 		case slots <- struct{}{}:
 		}
 
-		err := r.docker.checkSlots(accepting, r.cfg)
+		err := r.docker.checkSlots(accepting, r.cfg, r.cfg.Slots-1)
 		if accepting.Err() != nil {
 			break
 		}
@@ -161,7 +162,7 @@ func (r *runner) poll(ctx, accepting context.Context) error {
 		}
 		switch {
 		case ctx.Err() != nil:
-			return nil
+			break poll
 		case isRefused(err):
 			cancel()
 			return err
@@ -202,9 +203,9 @@ func (r *runner) poll(ctx, accepting context.Context) error {
 	}
 	if ctx.Err() == nil {
 		log.Print("taking no more jobs and stopping once the current ones finish; press Ctrl-C to cancel them")
-		if err := r.call(ctx, "/api/runner/"+r.cfg.ID+"/drain", nil, nil, nil, http.StatusNoContent); err != nil {
-			log.Printf("the server may still assign jobs to this device: %v", err)
-		}
+	}
+	if err := r.call(context.WithoutCancel(ctx), "/api/runner/"+r.cfg.ID+"/drain", nil, nil, nil, http.StatusNoContent); err != nil {
+		log.Printf("the server may still assign jobs to this device: %v", err)
 	}
 	return nil
 }

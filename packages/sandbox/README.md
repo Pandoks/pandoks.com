@@ -258,6 +258,10 @@ If you need no inbound Tailscale access, turn off **Allow incoming connections**
 `tailscale set --shields-up` on Linux. This blocks even your own remote SSH access over Tailscale.
 Your computer stays visible and can still poll for work.
 
+Before upgrading from a version without job slots, save your results and remove those devices from
+**My devices**. The gateway requires a slot count in every saved registration. Pair each device
+again with the new runner after upgrading.
+
 1. On your untagged computer, sign in to Tailscale with your invited account. Start Docker with
    Linux containers over a local Unix socket or Windows named pipe. In
    [My devices](https://dev-workspaces.tailb2c81d.ts.net/#devices), open **Add a device** and choose
@@ -268,9 +272,10 @@ Your computer stays visible and can still poll for work.
    enabled. Leave the terminal open. The runner opens no inbound port. Each job runs offline in a
    container with no host mounts. Agents get no host shell. Keep the pairing directory private. It
    must stay writable and support hard links. Allow 256 MiB per slot for temporary outputs. A crash
-   can leave `output-*` files there or a `workspace-runner-<device-id>-<slot>` container that blocks
-   a slot. Check for an active job before removing an abandoned container with
-   `docker rm --force <name>`. To restart, run the downloaded binary without arguments.
+   or a Docker timeout can leave `output-*` files there or a `workspace-runner-<device-id>-<slot>`
+   container that blocks a slot. On multi-slot GPU devices the GPU container ends in `-gpu`. Check
+   for active jobs before removing an abandoned container with `docker rm --force <name>`. To
+   restart, run the downloaded binary without arguments.
 3. Turn on **In my pool** for each device you want to share across your workspaces. Pairing alone
    leaves it off. Enter a cost in cents per hour and click **Save** to set priority. The gateway
    considers only your online pool members with the tool and a free slot. It picks the lowest cost,
@@ -319,10 +324,10 @@ a pool choice before pairing any devices.
 
 Turn off **In my pool** to stop new pool assignments. Leave the runner open to finish accepted work.
 Pins still apply. Before stopping the runner, stop sending it pinned jobs and wait for `busy` to
-reach zero. Ctrl-C cancels running jobs. On Linux and macOS, `SIGTERM` asks the gateway to mark the
-device offline after the current poll. Claimed jobs can finish. Queued jobs fail with
-`DeviceOffline`. Starting the runner again makes it available on its next poll. On Windows,
-`SIGTERM` cancels jobs.
+reach zero. Ctrl-C cancels active jobs. On Linux and macOS, `SIGTERM` lets claimed jobs finish. Give
+service managers more than the 45-minute job deadline to allow for cleanup. On Windows, `SIGTERM`
+cancels jobs. Both stops ask the gateway to mark the device offline. Once notified, the gateway
+fails queued jobs with `DeviceOffline`. Restarting the runner makes it available on its next poll.
 
 **Remove** (`DELETE /api/devices/{id}`) revokes the device, cancels unfinished work and deletes its
 pinned runs and results. Successful pooled results survive removal. To change images or slots,

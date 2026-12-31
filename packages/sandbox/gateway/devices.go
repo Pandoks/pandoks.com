@@ -58,8 +58,8 @@ var (
 	deviceNameRe  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 	deviceTokenRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-	errDeviceUnavailable = httpError{http.StatusForbidden, "the device assigned to this tool is not paired; assign another device or clear the assignment"}
-	errDeviceOffline     = httpError{http.StatusServiceUnavailable, "the device assigned to this tool is offline"}
+	errDeviceUnavailable = httpError{http.StatusForbidden, "the selected device is no longer paired; review the tool's device settings"}
+	errDeviceOffline     = httpError{http.StatusServiceUnavailable, "the selected device is offline"}
 	errPoolEmpty         = httpError{http.StatusForbidden, "none of your pooled devices offers this tool; add one to the pool or change the tool's assignment"}
 	errPoolBusy          = httpError{http.StatusServiceUnavailable, "none of your pooled devices for this tool is online with a free slot"}
 	errPoolInput         = httpError{http.StatusBadRequest, "personal devices only accept .blend files, not Python scripts"}
@@ -330,7 +330,9 @@ func (gw *runGateway) loadDevices() error {
 		return fmt.Errorf("parse %s: %w", devicesFile, err)
 	}
 	for _, dev := range gw.devices {
-		dev.Slots = max(dev.Slots, 1) // devices paired before slots existed
+		if dev.Slots < 1 || dev.Slots > maxDeviceSlots {
+			return fmt.Errorf("invalid slot count for %s in %s", dev.Name, devicesFile)
+		}
 	}
 	return nil
 }
