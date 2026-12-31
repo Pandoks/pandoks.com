@@ -660,9 +660,11 @@ stdout. `--detach` reads the input file or stdin and prints the run name immedia
 
 In a **managed workspace**, reconnect to the same workspace and check `sandbox-run runs` before
 retrying a submission. It lists accessible runs, including detached jobs, as
-`{"runs":[{"name":"run-abc","tool":"video-frame","phase":"Succeeded"}]}`. Blocking commands keep the
-run if interrupted or if output goes to stdout, even when redirected to a file. They delete it after
-saving to an explicit output path under `/workspace` or confirming worker failure.
+`{"runs":[{"name":"run-abc","tool":"video-frame","phase":"Succeeded"}]}`. Blocking commands delete
+the run only after saving to an explicit output path under `/workspace`. If they fail, are
+interrupted or write to stdout, even when redirected to a file, they keep it. A failure prints the
+recovery commands. Check `status` again, because a run reported as `Failed` can still finish storing
+its output and become `Succeeded`. If it stays `Failed`, delete it to free the tool for a retry.
 
 In a **temporary sandbox**, blocking commands delete the run on completion or if interrupted while
 waiting. If a status check or download fails, they keep the run and print its name on stderr. For
@@ -674,9 +676,9 @@ an active or retained run blocks the retry, the `409` response names it.
 
 Check `sandbox-run status <run-name>` for a retained run or one named in a submission error. On
 success, use `sandbox-run output <run-name> [<output-path>]` to save the result or stream it to
-stdout. Verify the output, then run `sandbox-run delete <run-name>` to free space. Failed detached
-cluster runs retain logs until deletion or expiry. For device failures, check the runner terminal
-for the error and `status` for the reason.
+stdout. Verify the output, then run `sandbox-run delete <run-name>` to free space. Failed cluster
+runs keep logs until deletion or expiry. For device failures, check the runner terminal for the
+error and `status` for the reason.
 
 ### Video frame (CPU)
 
