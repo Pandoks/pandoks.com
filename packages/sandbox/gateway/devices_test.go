@@ -209,7 +209,7 @@ func TestDeviceRunLifecycle(t *testing.T) {
 	h := newRunTestHarness(t, "blender", "video-frame")
 	dev := h.pair(t, aliceLogin, "render-box", "video-frame", "blender")
 	view := func(online bool) string {
-		return fmt.Sprintf(`{"devices":[{"id":%q,"name":"render-box","tools":["blender","video-frame"],"online":%t}]}`, dev.id, online)
+		return fmt.Sprintf(`{"devices":[{"id":%q,"name":"render-box","tools":["blender","video-frame"],"online":%t,"pooled":false,"costPerHour":0,"slots":1,"busy":0}]}`, dev.id, online)
 	}
 	if code, body := h.deviceReq(t, http.MethodGet, "/api/devices", aliceLogin, "", nil); code != http.StatusOK || body != view(false) {
 		t.Fatalf("devices before the first poll: code=%d body=%s", code, body)
@@ -353,6 +353,8 @@ func TestDeviceRegistrationLimits(t *testing.T) {
 		"cluster-only tool": {aliceLogin, token, `{"name":"box","tools":["ardia"]}`, 400},
 		"upper case name":   {aliceLogin, token, `{"name":"Box","tools":["blender"]}`, 400},
 		"long name":         {aliceLogin, token, `{"name":"` + strings.Repeat("a", 33) + `","tools":["blender"]}`, 400},
+		"no slots":          {aliceLogin, token, `{"name":"box","tools":["blender"],"slots":0}`, 400},
+		"too many slots":    {aliceLogin, token, `{"name":"box","tools":["blender"],"slots":5}`, 400},
 		"chosen id":         {aliceLogin, token, `{"id":"dev-aaaaaaaaaaaaaaaa","name":"box","tools":["blender"]}`, 400},
 		"oversized body":    {aliceLogin, token, `{"name":"box","tools":["blender"]}` + strings.Repeat(" ", maxRegisterBytes), 400},
 	} {
@@ -1100,23 +1102,131 @@ func TestDeviceRunsAreBoundedAndClaimedOnce(t *testing.T) {
 	}
 }
 
-func TestRestartFailsDeviceRunsClosed(t *testing.T) {
+func TestRestartResumesAcceptedDeviceRunsWithoutReplay(t *testing.T) {
+	h := newRunTestHarness(t, "blender")
+	dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
+	names := []string{"ws-a", "ws-b", "ws-c", "ws-d"}
+	for _, name := range names {
+		h.addOwnedWorkspace(name, aliceLogin, "blender")
+		h.assign(name, "blender", dev.id)
+	}
+	claimed, pending, expired := h.mustSubmit(t, "ws-a", "blender", "a"), h.mustSubmit(t, "ws-b", "blender", "b"), h.mustSubmit(t, "ws-c", "blender", "c")
+	// The device never hears of this claim, just as when the reply is lost.
+	h.mustClaim(t, dev, claimed, "blender")
+	var deadline time.Time
+	h.age(func() {
+		deadline = h.gw.deviceRuns[claimed].expiresAt
+		h.gw.deviceRuns[expired].expiresAt = time.Now()
+	})
+	h.wantStatus(t, "ws-c", expired, "Failed", "DeadlineExceeded")
+
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	unfinished := make(chan int, 1)
+	go func() {
+		code, _ := submitRun(t, h.workspaceSrv.URL+"/v1/runs/blender", "runs-ws-d", reader)
+		unfinished <- code
+	}()
+	_, _ = writer.Write([]byte("d"))
+	h.waitTransfers(t, 1)
+	uploading := ""
+	h.age(func() {
+		for name, run := range h.gw.deviceRuns {
+			if run.status.Phase == phaseUploading {
+				uploading = name
+			}
+		}
+	})
+	record, err := os.ReadFile(filepath.Join(h.dataDir, uploading, recordFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	if code := <-unfinished; code != http.StatusAccepted {
+		t.Fatalf("submit code=%d want 202", code)
+	}
+	// A crash before the submission was accepted leaves the record without a phase.
+	if err := os.WriteFile(filepath.Join(h.dataDir, uploading, recordFile), record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h.start(t, "blender")
+	for workspace, run := range map[string]string{"ws-c": expired, "ws-d": uploading} {
+		if code, _ := h.workspaceReq(t, workspace, http.MethodGet, "runs/"+run); code != http.StatusNotFound {
+			t.Errorf("run of %s came back after a restart: code=%d want 404", workspace, code)
+		}
+	}
+	h.wantStatus(t, "ws-a", claimed, "Running", "")
+	h.wantStatus(t, "ws-b", pending, "Pending", "")
+	h.age(func() {
+		if got := h.gw.deviceRuns[claimed].expiresAt; !got.Equal(deadline) {
+			t.Errorf("a restart moved the deadline from %v to %v", deadline, got)
+		}
+	})
+	if code, body := h.runnerReq(t, dev, http.MethodPost, "/next", ""); code != http.StatusNoContent {
+		t.Fatalf("next beside a resumed run code=%d body=%s want 204", code, body)
+	}
+	if code, _ := h.runnerReq(t, dev, http.MethodPost, "/runs/"+claimed+"/heartbeat", ""); code != http.StatusNoContent {
+		t.Fatalf("heartbeat after a restart code=%d want 204", code)
+	}
+	if code, _ := h.runnerReq(t, dev, http.MethodPut, "/runs/"+claimed+"/output", "png"); code != http.StatusNoContent {
+		t.Fatalf("output after a restart code=%d want 204", code)
+	}
+	h.wantOutput(t, "ws-a", claimed, "png")
+	h.mustClaim(t, dev, pending, "blender")
+
+	h.start(t, "blender")
+	h.age(func() { h.gw.deviceRuns[pending].leaseUntil = time.Now() })
+	h.wantStatus(t, "ws-b", pending, "Failed", "DeviceLost")
+	h.start(t, "blender")
+	if code, body := h.runnerReq(t, dev, http.MethodPost, "/next", ""); code != http.StatusNoContent {
+		t.Fatalf("a lost run was offered again: code=%d body=%s", code, body)
+	}
+	h.gw.gcOnce(context.Background())
+	h.wantNoFiles(t, pending)
+	h.wantNoFiles(t, uploading)
+	h.wantNoClaims(t)
+}
+
+func TestRestartNeverRenewsAClaimedLease(t *testing.T) {
 	h := newRunTestHarness(t, "blender")
 	dev := h.pairOnline(t, aliceLogin, "render-box", "blender")
 	h.addOwnedWorkspace("ws-a", aliceLogin, "blender")
 	h.assign("ws-a", "blender", dev.id)
 	run := h.mustSubmit(t, "ws-a", "blender", "scene")
 	h.mustClaim(t, dev, run, "blender")
+	path := filepath.Join(h.dataDir, run, recordFile)
+	expireSavedLease := func() {
+		t.Helper()
+		var record map[string]any
+		data, err := os.ReadFile(path)
+		if err == nil {
+			err = json.Unmarshal(data, &record)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		record["leaseUntil"] = time.Now().Add(-time.Second)
+		if data, err = json.Marshal(record); err == nil {
+			err = os.WriteFile(path, data, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 
+	expireSavedLease()
+	if code, _ := h.runnerReq(t, dev, http.MethodPost, "/runs/"+run+"/heartbeat", ""); code != http.StatusNoContent {
+		t.Fatalf("heartbeat code=%d want 204", code)
+	}
 	h.start(t, "blender")
-	if code, _ := h.runnerReq(t, dev, http.MethodPut, "/runs/"+run+"/output", "png"); code != http.StatusNotFound {
-		t.Errorf("output after restart code=%d want 404", code)
+	h.wantStatus(t, "ws-a", run, "Running", "")
+
+	expireSavedLease()
+	h.start(t, "blender")
+	if code, _ := h.runnerReq(t, dev, http.MethodPut, "/runs/"+run+"/output", "png"); code != http.StatusConflict {
+		t.Errorf("output after the lease and a restart code=%d want 409", code)
 	}
-	if code, _ := h.workspaceReq(t, "ws-a", http.MethodGet, "runs/"+run); code != http.StatusNotFound {
-		t.Errorf("status after restart code=%d want 404", code)
-	}
-	h.gw.gcOnce(context.Background())
+	h.wantStatus(t, "ws-a", run, "Failed", "DeviceLost")
 	h.wantNoFiles(t, run)
-	h.wantNoClaims(t)
-	h.mustClaim(t, dev, h.mustSubmit(t, "ws-a", "blender", "again"), "blender")
 }

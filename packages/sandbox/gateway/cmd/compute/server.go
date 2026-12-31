@@ -22,15 +22,20 @@ Code in this workspace with your own shell; use these tools for work that needs 
    If it is missing from your tools, run "sandbox-run --detach NAME INPUT" in the shell.
 3. Call run_status until phase is Succeeded or Failed, then use save_output to keep a successful result in the project.
 
+The owner decides whether a tool runs on the cluster, on one paired device or on any eligible device in their pool. You cannot choose or change this.
+A run is placed once, when you submit it, and never moves or restarts elsewhere, even if its device goes offline. For automatically placed runs, target is the device ID or "cluster".
+A pool device is eligible while it is online, offers the tool and has a free slot. If none is, the submission fails unless the owner also allows the cluster. Tell the owner instead of resubmitting in a loop.
+
 Runs belong to the workspace, so any agent or subagent can find them with list_runs and continue them, even after a disconnect.
-Nothing here cancels or deletes a run. If the tool is busy, check list_runs before attempting another job.
+Nothing here cancels or deletes a run. If the tool is busy or a submission gets no reply, check list_runs before attempting another job.
 Only use "sandbox-run delete NAME" with the owner's approval. It cancels active work and permanently removes the saved result.`
 
 var toolDescriptions = map[string]string{
 	"coding":      "Use the shell in this workspace to edit, build and test code.",
 	"ardia":       "Run a CommonJS Playwright script in a fresh Ardia browser. Connect with chromium.connectOverCDP('http://127.0.0.1:9222') from playwright-core and write the result to process.env.RUN_OUTPUT. It cannot reach this workspace's localhost.",
-	"blender":     "Render frame 1 of a packed .blend file to PNG on CPU, or on the cluster run a Blender Python script that writes to os.environ['RUN_OUTPUT'].",
+	"blender":     "Render frame 1 of a packed .blend file to PNG on CPU, or on the cluster only, run a Blender Python script that writes to os.environ['RUN_OUTPUT']. Personal devices reject scripts.",
 	"blender-gpu": "Render frame 1 of a packed .blend file to PNG on an NVIDIA GPU. Python scripts are rejected.",
+	"js-check":    "Check the syntax of one JavaScript ES module with Node.js on a personal device. It does not run the code, resolve imports or accept TypeScript.",
 	"video-frame": "Extract the first frame of an MP4, MOV, MKV, WebM, AVI or MPEG-TS video as PNG.",
 	"ml-gpu":      "Run a Python script with PyTorch on a cluster NVIDIA GPU. It must write its result to the file named by os.environ['RUN_OUTPUT'].",
 }
@@ -58,13 +63,15 @@ type runStatus struct {
 	Phase    string `json:"phase"`
 	ExitCode *int   `json:"exitCode"`
 	Reason   string `json:"reason"`
+	Target   string `json:"target,omitempty" jsonschema:"where an automatically placed run was sent: a device ID or cluster"`
 }
 
 type runList struct {
 	Runs []struct {
-		Name  string `json:"name"`
-		Tool  string `json:"tool"`
-		Phase string `json:"phase"`
+		Name   string `json:"name"`
+		Tool   string `json:"tool"`
+		Phase  string `json:"phase"`
+		Target string `json:"target,omitempty" jsonschema:"where an automatically placed run was sent: a device ID or cluster"`
 	} `json:"runs"`
 }
 
@@ -115,7 +122,7 @@ func newServer() *server {
 
 	mcp.AddTool(srv.Server, &mcp.Tool{
 		Name:        "run_status",
-		Description: "Get a run's phase: Pending, Running, Succeeded or Failed.",
+		Description: "Get a run's phase (Pending, Running, Succeeded or Failed) and, if it was placed automatically, its target.",
 		Annotations: readOnly,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in runRef) (*mcp.CallToolResult, runStatus, error) {
 		var status runStatus

@@ -67,9 +67,23 @@ type workspaceView struct {
 }
 
 type toolRun struct {
-	Name  string `json:"name"`
-	Tool  string `json:"tool"`
-	Phase string `json:"phase"`
+	Name   string `json:"name"`
+	Tool   string `json:"tool"`
+	Phase  string `json:"phase"`
+	Target string `json:"target"`
+}
+
+type personalDevice struct{ owner, id, secret string }
+
+type deviceView struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Tools       []string `json:"tools"`
+	Online      bool     `json:"online"`
+	Pooled      bool     `json:"pooled"`
+	CostPerHour int      `json:"costPerHour"`
+	Slots       int      `json:"slots"`
+	Busy        int      `json:"busy"`
 }
 
 func runLocal(name string, arguments ...string) (string, error) {
@@ -294,6 +308,65 @@ Host *
 		Eventually(func() (string, error) {
 			return runSSH(aliceConfig, alice.SSH.Host, "sandbox-run status "+run+" | jq -r .phase")
 		}).WithTimeout(3 * time.Minute).Should(Equal(phase + "\n"))
+	}
+
+	callRunner := func(device personalDevice, method, path, body string) (int, string) {
+		GinkgoHelper()
+		request, err := http.NewRequest(method, "http://127.0.0.1:"+apiPort+"/api/runner"+path, strings.NewReader(body))
+		Expect(err).NotTo(HaveOccurred())
+		request.Host = "localhost:18080"
+		request.Header.Set("Tailscale-User-Login", device.owner)
+		request.Header.Set("Authorization", "Bearer "+device.secret)
+		if path == "/register" {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = response.Body.Close() }()
+		content, err := io.ReadAll(response.Body)
+		Expect(err).NotTo(HaveOccurred())
+		return response.StatusCode, string(content)
+	}
+
+	mustCallRunner := func(device personalDevice, method, path, body string, wantStatus int) string {
+		GinkgoHelper()
+		status, response := callRunner(device, method, path, body)
+		Expect(status).To(Equal(wantStatus), "%s %s as %s: %s", method, path, device.owner, response)
+		return response
+	}
+
+	register := func(owner string, registration map[string]any) personalDevice {
+		GinkgoHelper()
+		body, err := json.Marshal(registration)
+		Expect(err).NotTo(HaveOccurred())
+		secret := make([]byte, 32)
+		_, err = rand.Read(secret)
+		Expect(err).NotTo(HaveOccurred())
+		device := personalDevice{owner: owner, secret: hex.EncodeToString(secret)}
+		response := mustCallRunner(device, "POST", "/register", string(body), http.StatusCreated)
+		var registered deviceView
+		Expect(json.Unmarshal([]byte(response), &registered)).To(Succeed())
+		Expect(registered.ID).To(MatchRegexp(`^dev-[a-z0-9]{16}$`))
+		device.id = registered.ID
+		DeferCleanup(func() {
+			status, _ := callAPI("DELETE", "/api/devices/"+device.id, nil, "Tailscale-User-Login: "+owner)
+			Expect(status).To(BeElementOf("204", "404"))
+		})
+		return device
+	}
+
+	listDevices := func(owner string) []deviceView {
+		GinkgoHelper()
+		var list struct {
+			Devices []deviceView `json:"devices"`
+		}
+		Expect(json.Unmarshal([]byte(callAs(owner, "GET", "/api/devices", nil, "200")), &list)).To(Succeed())
+		return list.Devices
+	}
+
+	expectIdle := func(device personalDevice) {
+		GinkgoHelper()
+		mustCallRunner(device, "POST", "/"+device.id+"/next", "", http.StatusNoContent)
 	}
 
 	BeforeAll(func() {
@@ -582,78 +655,17 @@ const { chromium } = require("playwright-core");
 	})
 
 	It("keeps a personal device and its jobs private to their owner until it is revoked", func() {
-		type personalDevice struct{ owner, id, secret string }
-		type deviceView struct {
-			ID     string   `json:"id"`
-			Name   string   `json:"name"`
-			Tools  []string `json:"tools"`
-			Online bool     `json:"online"`
-		}
-
 		beDenied := And(BeNumerically(">=", 400), BeNumerically("<", 500))
 		// curl exits 22 when the gateway refuses a request, while a broken SSH connection exits 255.
 		beRefused := MatchError(ContainSubstring("exit status 22"))
 
-		callRunner := func(device personalDevice, method, path, body string) (int, string) {
-			GinkgoHelper()
-			request, err := http.NewRequest(method, "http://127.0.0.1:"+apiPort+"/api/runner"+path, strings.NewReader(body))
-			Expect(err).NotTo(HaveOccurred())
-			request.Host = "localhost:18080"
-			request.Header.Set("Tailscale-User-Login", device.owner)
-			request.Header.Set("Authorization", "Bearer "+device.secret)
-			if path == "/register" {
-				request.Header.Set("Content-Type", "application/json")
-			}
-			response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
-			Expect(err).NotTo(HaveOccurred())
-			defer func() { _ = response.Body.Close() }()
-			content, err := io.ReadAll(response.Body)
-			Expect(err).NotTo(HaveOccurred())
-			return response.StatusCode, string(content)
-		}
-		mustCallRunner := func(device personalDevice, method, path, body string, wantStatus int) string {
-			GinkgoHelper()
-			status, response := callRunner(device, method, path, body)
-			Expect(status).To(Equal(wantStatus), "%s %s as %s: %s", method, path, device.owner, response)
-			return response
-		}
-
-		register := func(owner, name string) personalDevice {
-			GinkgoHelper()
-			secret := make([]byte, 32)
-			_, err := rand.Read(secret)
-			Expect(err).NotTo(HaveOccurred())
-			device := personalDevice{owner: owner, secret: hex.EncodeToString(secret)}
-			response := mustCallRunner(device, "POST", "/register", fmt.Sprintf(`{"name":%q,"tools":["video-frame"]}`, name), http.StatusCreated)
-			var registered deviceView
-			Expect(json.Unmarshal([]byte(response), &registered)).To(Succeed())
-			Expect(registered.ID).To(MatchRegexp(`^dev-[a-z0-9]{16}$`))
-			device.id = registered.ID
-			DeferCleanup(func() {
-				status, _ := callAPI("DELETE", "/api/devices/"+device.id, nil, "Tailscale-User-Login: "+owner)
-				Expect(status).To(BeElementOf("204", "404"))
-			})
-			return device
-		}
-		listDevices := func(owner string) []deviceView {
-			GinkgoHelper()
-			var list struct {
-				Devices []deviceView `json:"devices"`
-			}
-			Expect(json.Unmarshal([]byte(callAs(owner, "GET", "/api/devices", nil, "200")), &list)).To(Succeed())
-			return list.Devices
-		}
-		expectIdle := func(device personalDevice) {
-			GinkgoHelper()
-			mustCallRunner(device, "POST", "/"+device.id+"/next", "", http.StatusNoContent)
-		}
-
 		Expect(listClusterRuns()).To(BeEmpty())
 
 		deviceName := uniqueName("e2e-device")
-		aliceDevice, bobDevice := register(aliceLogin, deviceName), register(bobLogin, uniqueName("e2e-device"))
+		aliceDevice := register(aliceLogin, map[string]any{"name": deviceName, "tools": []string{"video-frame"}})
+		bobDevice := register(bobLogin, map[string]any{"name": uniqueName("e2e-device"), "tools": []string{"video-frame"}})
 		expectIdle(aliceDevice)
-		aliceView := deviceView{ID: aliceDevice.id, Name: deviceName, Tools: []string{"video-frame"}, Online: true}
+		aliceView := deviceView{ID: aliceDevice.id, Name: deviceName, Tools: []string{"video-frame"}, Online: true, Slots: 1}
 		Expect(listDevices(aliceLogin)).To(ContainElement(aliceView))
 		Expect(listDevices(bobLogin)).NotTo(ContainElement(HaveField("ID", aliceDevice.id)))
 
@@ -739,6 +751,92 @@ const { chromium } = require("playwright-core");
 		Expect(listClusterRuns()).To(Equal(clusterRun))
 		mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run delete "+clusterRun)
 		waitForWorkerRemoval(clusterRun)
+		setTools()
+	})
+
+	It("pools only the owner's opted-in devices and reaches the cluster only when the owner allows it", func() {
+		tools := []string{"blender", "video-frame"}
+		cheapName := uniqueName("e2e-cheap")
+		cheap := register(aliceLogin, map[string]any{"name": cheapName, "tools": tools, "slots": 2})
+		costly := register(aliceLogin, map[string]any{"name": uniqueName("e2e-costly"), "tools": tools})
+		bobDevice := register(bobLogin, map[string]any{"name": uniqueName("e2e-bob"), "tools": tools})
+
+		setPool := func(device personalDevice, pooled bool, costPerHour int) {
+			GinkgoHelper()
+			callAs(device.owner, "PUT", "/api/devices/"+device.id, map[string]any{"pooled": pooled, "costPerHour": costPerHour}, "204")
+		}
+		routeVideo := func(route string) {
+			GinkgoHelper()
+			callAs(aliceLogin, "PUT", "/api/workspaces/"+alice.ID+"/tools", map[string]any{
+				"tools": tools, "deviceByTool": map[string]string{"blender": "devices", "video-frame": route},
+			}, "200")
+		}
+		// Polling keeps every device online and proves that no earlier job was queued on the wrong one.
+		submit := func(tool, input string) (string, error) {
+			GinkgoHelper()
+			for _, device := range []personalDevice{cheap, costly, bobDevice} {
+				expectIdle(device)
+			}
+			run, err := runSSH(aliceConfig, alice.SSH.Host, "sandbox-run --detach "+tool+" "+input)
+			return strings.TrimSpace(run), err
+		}
+		submitTo := func(device personalDevice, tool, input string) string {
+			GinkgoHelper()
+			run, err := submit(tool, input)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(mustCallRunner(device, "POST", "/"+device.id+"/next", "", http.StatusOK)).To(
+				MatchJSON(fmt.Sprintf(`{"name":%q,"tool":%q}`, run, tool)))
+			return run
+		}
+		runPath := func(device personalDevice, run string) string { return "/" + device.id + "/runs/" + run }
+
+		callAs(bobLogin, "PUT", "/api/devices/"+cheap.id, map[string]any{"pooled": true, "costPerHour": 1}, "404")
+		cheapView := deviceView{ID: cheap.id, Name: cheapName, Tools: tools, Slots: 2}
+		Expect(listDevices(aliceLogin)).To(ContainElement(cheapView))
+		setPool(cheap, true, 10)
+		setPool(costly, true, 20)
+		setPool(bobDevice, true, 0)
+
+		mustSSH(aliceConfig, alice.SSH.Host, "printf BLENDER >/workspace/scene.blend")
+		routeVideo("devices")
+		videoRun := submitTo(cheap, "video-frame", "/workspace/clip.mkv")
+		setPool(cheap, false, 10)
+		// The opted-out device is cheaper and still has a free slot.
+		blenderRun := submitTo(costly, "blender", "/workspace/scene.blend")
+		cheapView.Online, cheapView.CostPerHour, cheapView.Busy = true, 10, 1
+		Expect(listDevices(aliceLogin)).To(ContainElement(cheapView))
+		Expect(listToolRuns(aliceConfig, alice)).To(ConsistOf(
+			toolRun{Name: videoRun, Tool: "video-frame", Phase: "Running", Target: cheap.id},
+			toolRun{Name: blenderRun, Tool: "blender", Phase: "Running", Target: costly.id}))
+
+		mustCallRunner(cheap, "POST", runPath(cheap, videoRun)+"/heartbeat", "", http.StatusNoContent)
+		mustCallRunner(cheap, "PUT", runPath(cheap, videoRun)+"/output", "drained output", http.StatusNoContent)
+		Expect(mustSSH(aliceConfig, alice.SSH.Host, fmt.Sprintf(
+			"sandbox-run output %[1]s /workspace/drained.out && cat /workspace/drained.out && sandbox-run delete %[1]s", videoRun))).To(Equal("drained output"))
+
+		mustCallRunner(costly, "POST", runPath(costly, blenderRun)+"/heartbeat", "", http.StatusNoContent)
+		_, err := submit("video-frame", "/workspace/clip.mkv")
+		Expect(err).To(And(MatchError(ContainSubstring("exit status 22")), Not(MatchError(ContainSubstring("active or retained run")))))
+		Expect(listClusterRuns()).To(BeEmpty())
+
+		routeVideo("devices-or-cluster")
+		clusterRun, err := submit("video-frame", "/workspace/clip.mkv")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(listClusterRuns()).To(Equal(clusterRun))
+		mustCallRunner(costly, "PUT", runPath(costly, blenderRun)+"/output", "render", http.StatusNoContent)
+		mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run delete "+blenderRun)
+		waitForToolRun(clusterRun, "Succeeded")
+		Expect(mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run status "+clusterRun+" | jq -r .target")).To(Equal("cluster"))
+		mustSSH(aliceConfig, alice.SSH.Host, fmt.Sprintf("sandbox-run output %[1]s /workspace/fallback.png && sandbox-run delete %[1]s", clusterRun))
+		expectGreenFrame("fallback.png")
+		waitForWorkerRemoval(clusterRun)
+
+		preferredRun := submitTo(costly, "video-frame", "/workspace/clip.mkv")
+		mustSSH(aliceConfig, alice.SSH.Host, "sandbox-run delete "+preferredRun)
+
+		routeVideo(cheap.id)
+		submitTo(cheap, "video-frame", "/workspace/clip.mkv")
+		Expect(listClusterRuns()).To(BeEmpty())
 		setTools()
 	})
 

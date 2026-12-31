@@ -27,12 +27,20 @@ const (
 	maxTransferBytes       = 256 << 20
 	maxDeviceResponseBytes = 1 << 20
 	runnersDir             = "/opt/runners"
+	nextRunPattern         = "POST /api/runner/{id}/next"
+	nextRunPreference      = "wait=10"
+
+	routeDevices          = "devices"
+	routeDevicesOrCluster = "devices-or-cluster"
 )
 
 var (
 	deviceIDRe     = regexp.MustCompile(`^dev-[a-z0-9]{16}$`)
 	runNameRe      = regexp.MustCompile(`^run-[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?$`)
 	runnerBearerRe = regexp.MustCompile(`^Bearer [0-9a-f]{64}$`)
+
+	// NOTE: must match deviceTools in sandbox-gateway, which refuses to register any other tool.
+	deviceTools = []string{"blender", "blender-gpu", "js-check", "video-frame"}
 
 	runnerFiles = []string{
 		"workspace-runner-linux-amd64",
@@ -60,9 +68,11 @@ type gatewayRoute struct {
 
 var gatewayRoutes = []gatewayRoute{
 	{"GET /api/devices", false, 0, gatewayCallTimeout},
+	{"PUT /api/devices/{id}", false, maxRequestBytes, gatewayCallTimeout},
 	{"DELETE /api/devices/{id}", false, 0, gatewayCallTimeout},
 	{"POST /api/runner/register", true, maxRequestBytes, gatewayCallTimeout},
-	{"POST /api/runner/{id}/next", true, 0, gatewayCallTimeout},
+	{nextRunPattern, true, 0, gatewayCallTimeout},
+	{"POST /api/runner/{id}/drain", true, 0, gatewayCallTimeout},
 	{"POST /api/runner/{id}/runs/{name}/heartbeat", true, 0, gatewayCallTimeout},
 	{"GET /api/runner/{id}/runs/{name}/input", true, 0, transferTimeout},
 	{"PUT /api/runner/{id}/runs/{name}/output", true, maxTransferBytes, transferTimeout},
@@ -86,6 +96,8 @@ func (route *gatewayRoute) check(r *http.Request) error {
 		return httpError{http.StatusBadRequest, "a request body is not allowed"}
 	case r.ContentLength > route.bodyLimit:
 		return httpError{http.StatusRequestEntityTooLarge, "payload exceeds maximum size"}
+	case !route.runner && route.bodyLimit > 0 && !isJSON(r.Header.Get("Content-Type")):
+		return httpError{http.StatusUnsupportedMediaType, "Content-Type must be application/json"}
 	}
 
 	authorization := r.Header.Values("Authorization")
@@ -98,6 +110,11 @@ func (route *gatewayRoute) check(r *http.Request) error {
 	return nil
 }
 
+func isJSON(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	return err == nil && mediaType == "application/json"
+}
+
 func (srv *server) proxyToGateway(route gatewayRoute) http.Handler {
 	proxy := &httputil.ReverseProxy{
 		Transport: srv.gatewayTransport,
@@ -108,6 +125,9 @@ func (srv *server) proxyToGateway(route gatewayRoute) http.Handler {
 				if value := proxied.In.Header.Get(name); value != "" {
 					proxied.Out.Header.Set(name, value)
 				}
+			}
+			if route.pattern == nextRunPattern && slices.Equal(proxied.In.Header.Values("Prefer"), []string{nextRunPreference}) {
+				proxied.Out.Header.Set("Prefer", nextRunPreference)
 			}
 		},
 		ModifyResponse: normalizeGatewayResponse,
@@ -161,7 +181,7 @@ func normalizeGatewayResponse(resp *http.Response) error {
 		return fmt.Errorf("sandbox-gateway returned status %d", resp.StatusCode)
 	}
 
-	if mediaType, _, _ := mime.ParseMediaType(contentType); mediaType == "application/json" {
+	if isJSON(contentType) {
 		return nil
 	}
 	message, err := io.ReadAll(io.LimitReader(resp.Body, maxRequestBytes))
@@ -209,24 +229,45 @@ func (srv *server) encodeDevices(ctx context.Context, owner string, tools []stri
 	if len(deviceByTool) == 0 {
 		return "{}", nil
 	}
-	devices, err := srv.listDevices(ctx, owner)
-	if err != nil {
-		return "", err
-	}
-	for tool, id := range deviceByTool {
-		if !slices.Contains(tools, tool) {
+
+	pins := map[string]string{}
+	for tool, route := range deviceByTool {
+		switch {
+		case !slices.Contains(tools, tool):
 			return "", httpError{http.StatusBadRequest, fmt.Sprintf("deviceByTool names %q, which is not in tools", tool)}
+		case route != routeDevices && route != routeDevicesOrCluster:
+			pins[tool] = route
+		case !slices.Contains(deviceTools, tool):
+			return "", httpError{http.StatusBadRequest, fmt.Sprintf("tool %q cannot run on devices; choose from %v or remove it from deviceByTool", tool, deviceTools)}
+		case route == routeDevicesOrCluster && !slices.Contains(srv.availableTools(), tool):
+			return "", httpError{http.StatusBadRequest, fmt.Sprintf("tool %q is not available on the cluster; use %q", tool, routeDevices)}
 		}
-		index := slices.IndexFunc(devices, func(found device) bool { return found.ID == id })
-		if index < 0 {
-			return "", httpError{http.StatusBadRequest, fmt.Sprintf("device %q for tool %q is not one of your devices; choose another device or remove it from deviceByTool", id, tool)}
-		}
-		if !slices.Contains(devices[index].Tools, tool) {
-			return "", httpError{http.StatusBadRequest, fmt.Sprintf("device %q does not offer tool %q", id, tool)}
-		}
+	}
+	if err := srv.checkPins(ctx, owner, pins); err != nil {
+		return "", err
 	}
 	data, err := json.Marshal(deviceByTool, json.Deterministic(true))
 	return string(data), err
+}
+
+func (srv *server) checkPins(ctx context.Context, owner string, pins map[string]string) error {
+	if len(pins) == 0 {
+		return nil
+	}
+	devices, err := srv.listDevices(ctx, owner)
+	if err != nil {
+		return err
+	}
+	for tool, id := range pins {
+		index := slices.IndexFunc(devices, func(found device) bool { return found.ID == id })
+		if index < 0 {
+			return httpError{http.StatusBadRequest, fmt.Sprintf("device %q for tool %q is not one of your devices; choose another device or remove it from deviceByTool", id, tool)}
+		}
+		if !slices.Contains(devices[index].Tools, tool) {
+			return httpError{http.StatusBadRequest, fmt.Sprintf("device %q does not offer tool %q", id, tool)}
+		}
+	}
+	return nil
 }
 
 func (srv *server) handleRunnerDownload(w http.ResponseWriter, r *http.Request) {

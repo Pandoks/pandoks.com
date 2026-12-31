@@ -185,8 +185,9 @@ volumes.
 
 At launch, **Automatic** (omit `tools` and `deviceByTool`) grants a built-in image every cluster
 tool listed by `GET /api/options` at creation. Custom images get none by default. **Choose tools**
-to grant a specific list (`"tools":[]` for none) or assign a [personal device](#personal-devices).
-Every agent in the workspace can use those tools. Existing grants stay unchanged.
+to grant a specific list (`"tools":[]` for none), or choose a
+[personal device or pool](#personal-devices). Every agent in the workspace can call the tools you
+grant. Only you choose where they run.
 
 Use **Edit tools** or `PUT /api/workspaces/{id}/tools` to replace the list without restarting the
 workspace. For the new `app` workspace above, substitute its ID for `<id>` and run these commands
@@ -206,11 +207,12 @@ cancels unfinished jobs even if you resume immediately. Successful outputs remai
 resume and after a gateway restart as long as the gateway disk survives. Deleting the workspace
 discards its results.
 
-Send `{"tools":[]}` to revoke all tools. Revoking a tool or changing its assignment blocks status,
-output reads and worker transfers for the old assignment. The gateway checks workers every minute
-and on device polls and heartbeats. Cluster workers, including Ardia with its HTTPS access, can keep
-running until terminated. Restoring the grant and assignment restores access to saved results.
-`sandbox-run delete <run-name>` still works while access is revoked.
+Send `{"tools":[]}` to revoke all tools. Revoking a tool blocks status and output reads until you
+restore the grant. Changing its assignment also blocks access to previous results unless they came
+from a pool selection. Both changes cancel unfinished work on revalidation. The gateway checks
+workers every minute and on device polls and heartbeats. Cluster workers, including Ardia with its
+HTTPS access, can keep running until terminated. `sandbox-run delete <run-name>` still works while
+access is revoked.
 
 Each workspace can have one active or failed run **per tool**. Successful results free that slot.
 Cluster workers have a [separate quota](../../k3s/overlays/sandbox/quota.yaml) from workspaces,
@@ -236,68 +238,103 @@ Use `list_tools` to see current grants. Use the workspace shell for `coding`. Wo
 outputs require absolute paths under `/workspace`. Call `video-frame` with
 `{"input":"/workspace/app/clip.mp4"}` to get a run name. Check `run_status` with that name, then
 call `save_output` with the name and a new `path` after `Succeeded`. Use `list_runs` to find jobs
-after a disconnect. Saving keeps the run. To cancel it or delete its saved result, use
-[`sandbox-run delete`](#tool-workers).
+after a disconnect or a submission with no reply. For pooled runs, both `run_status` and `list_runs`
+show the chosen `target` (device ID or `cluster`). Saving keeps the run. To cancel it or delete its
+saved result, use [`sandbox-run delete`](#tool-workers).
 
 ### Personal devices
 
-Pair your computer to run `video-frame` or render packed `.blend` files with `blender` (CPU) or
-`blender-gpu` (NVIDIA). The workspace and agents stay in K3s. Ardia, Python scripts and temporary
-sandbox jobs always need cluster workers. Use only trusted inputs and a
-[trusted tailnet](../../k3s/README.md#workspace-access). The shared gateway stores job inputs and
-outputs in plaintext, so cluster operators can read them.
+**Only my pool** keeps tool execution off K3s. Your workspace and agents still run there. **Cluster
+operators can read job inputs and outputs** because the shared gateway stores them in plaintext. Use
+only trusted inputs and a [trusted tailnet](../../k3s/README.md#workspace-access).
+
+Devices can extract a frame (`video-frame`) or render a packed `.blend` file (`blender` or NVIDIA
+`blender-gpu`). The device-only `js-check` returns a syntax report for one JavaScript ES module
+without running it or resolving imports. Ardia, Python scripts and temporary sandbox jobs require
+cluster workers.
 
 If you need no inbound Tailscale access, turn off **Allow incoming connections** in
 [Tailscale preferences](https://tailscale.com/docs/features/client/manage-preferences) or run
 `tailscale set --shields-up` on Linux. This blocks even your own remote SSH access over Tailscale.
 Your computer stays visible and can still poll for work.
 
-1. On your untagged computer, sign in to Tailscale with your invited account. Download the unsigned
-   runner from **My devices** for Linux, macOS or Windows (amd64 or arm64). The signed-in download
-   path is `/api/downloads/workspace-runner-{linux|darwin|windows}-{amd64|arm64}` with `.exe` on
-   Windows. Keep platform security enabled. On Linux or macOS, rename it `workspace-runner` and run
-   `chmod +x workspace-runner`. On Windows, rename it `workspace-runner.exe` and enter the pairing
-   command on one line in PowerShell without the trailing backslashes.
-2. Use Docker with Linux containers over a local Unix socket or Windows named pipe. From
-   `packages/sandbox` in a trusted checkout, run `pnpm local:build:workspace-video` for video or
-   `pnpm local:build:blender` for Blender. Pair with at least one local image ID. The filesystem
-   holding the pairing file must support hard links. If you built both, run these commands from the
-   download directory.
+1. On your untagged computer, sign in to Tailscale with your invited account. Start Docker with
+   Linux containers over a local Unix socket or Windows named pipe. In
+   [My devices](https://dev-workspaces.tailb2c81d.ts.net/#devices), open **Add a device** and choose
+   your OS, processor, tools and **Jobs at once**. Start with one. Each job can use 2 CPUs and 4 GiB
+   of memory. Only one GPU job can run per registration.
+2. Follow the portal commands to build the images from a trusted checkout, download the unsigned
+   runner for Linux, macOS or Windows (amd64 or arm64), pair and start it. Keep platform security
+   enabled. Leave the terminal open. The runner opens no inbound port. Each job runs offline in a
+   container with no host mounts. Agents get no host shell. Keep the pairing directory private. It
+   must stay writable and support hard links. Allow 256 MiB per slot for temporary outputs. A crash
+   can leave `output-*` files there or a `workspace-runner-<device-id>-<slot>` container that blocks
+   a slot. Check for an active job before removing an abandoned container with
+   `docker rm --force <name>`. To restart, run the downloaded binary without arguments.
+3. Turn on **In my pool** for each device you want to share across your workspaces. Pairing alone
+   leaves it off. Enter a cost in cents per hour and click **Save** to set priority. The gateway
+   considers only your online pool members with the tool and a free slot. It picks the lowest cost,
+   then the fewest busy slots, then the lowest device ID. Cost defaults to zero. Nobody is billed.
+4. In **New workspace** or **Edit tools**, choose **Only my pool** to reject jobs when no device
+   qualifies, or **My pool, then the shared cluster** to allow K3s when the cluster offers the tool.
+   At launch a pool preset enables every tool it supports, even with a custom image. On edit it
+   keeps existing pins, turns off unsupported tools and leaves disabled tools off. Review the list
+   before saving. You can pin a tool to one device even outside the pool. A pin queues when busy and
+   fails when offline. Jobs never move or replay after assignment.
+5. Try `sandbox-run video-frame /workspace/app/clip.mp4 /workspace/app/device.png` in the workspace
+   with the [example clip](#workspace-tools) and `video-frame` enabled.
 
-   ```sh
-   ./workspace-runner pair --server https://dev-workspaces.tailb2c81d.ts.net --name render-box \
-     --video-image "$(docker image inspect --format '{{.Id}}' localhost:12345/workspace-video:latest)" \
-     --blender-image "$(docker image inspect --format '{{.Id}}' localhost:12345/sandbox-blender:latest)"
-   ./workspace-runner
-   ```
+For manual setup, download `/api/downloads/workspace-runner-{linux|darwin|windows}-{amd64|arm64}`
+(add `.exe` on Windows). Pass `pair --server <portal-url> --name <device-name>` and at least one
+local image ID with `--video-image` (`workspace-video`), `--blender-image` (`sandbox-blender`) or
+`--coding-image` (`workspace-coding`). `--slots` accepts 1–4 and defaults to 1. Add
+`--runtime runsc` for gVisor if configured. On Linux or macOS you can use the same `--config <path>`
+for `pair` and `run`. For the [local port forward](#ssh-access), use
+`--server http://localhost:18080 --local-login alice@example.com`.
 
-   The runner uses Docker's default runtime. Add `--runtime runsc` when pairing to use gVisor if
-   configured. `--gpu` requires both a CUDA-capable NVIDIA GPU accessible to Docker and a Blender
-   image with CUDA support. The bundled amd64 image uses the official Blender build. CUDA on arm64
-   is unverified. Pairing doesn't test CUDA. Device GPU runs are independent of the cluster GPU
-   flag. Apple GPU acceleration is unavailable. For the [local port forward](#ssh-access), use
-   `--server http://localhost:18080 --local-login alice@example.com`.
+`--gpu` requires Docker access to a CUDA-capable NVIDIA GPU and a Blender image with CUDA support.
+The runner renders a test scene at pairing and startup. The bundled amd64 image uses the official
+Blender build. CUDA on arm64 is unverified. macOS cannot offer GPU jobs. Device GPU access is
+independent of the cluster GPU flag.
 
-3. Leave the runner open. It polls for one job at a time and opens no inbound port. Keep the pairing
-   file private. Restart the runner without arguments to reuse it. On Windows, use only the default
-   path. On Linux or macOS you can pass the same `--config <path>` to `pair` and `run`. In **New
-   workspace** or **Edit tools**, choose `render-box` for `video-frame`. In the workspace, run
-   `sandbox-run video-frame /workspace/app/clip.mp4 /workspace/app/device.png` to send the clip to
-   your device and save the first frame. The offline container receives no host mounts and agents
-   get no host shell.
+`GET /api/devices` lists your devices, `pooled`, `costPerHour`, `slots` and `busy`. The busy count
+includes input uploads, queued jobs and running jobs. To add a device to your pool and let one
+workspace use only your pool for video, substitute the two IDs below. The first request requires
+both settings (cost from 0 to 1,000,000 whole cents per hour). The second replaces **all** tools and
+assignments for that workspace.
 
-`GET /api/devices` lists your devices. Include `deviceByTool` alongside `tools` on creation or when
-updating tools, for example
-`{"tools":["video-frame"],"deviceByTool":{"video-frame":"<device-id>"}}`. Each update replaces the
-tool list and all assignments. Omitting a device assignment selects K3s for that tool.
+```sh
+curl -fsS -X PUT "$api/devices/<device-id>" --json '{"pooled":true,"costPerHour":5}'
+curl -fsS -X PUT "$api/workspaces/<id>/tools" \
+  --json '{"tools":["video-frame"],"deviceByTool":{"video-frame":"devices"}}'
+```
 
-A gateway restart loses device jobs without stored output and their failure reports. If status shows
+To avoid overwriting a more recent edit, include the settings you last read as
+`"previous":{"pooled":false,"costPerHour":0}` in the first request. On HTTP 409, refresh before
+saving again.
+
+For tools also listed by `GET /api/options`, use `devices-or-cluster` to allow K3s as a second
+choice. Set a `dev-…` ID for a pin or omit the tool from `deviceByTool` for K3s alone. You can save
+a pool choice before pairing any devices.
+
+Turn off **In my pool** to stop new pool assignments. Leave the runner open to finish accepted work.
+Pins still apply. Before stopping the runner, stop sending it pinned jobs and wait for `busy` to
+reach zero. Ctrl-C cancels running jobs. On Linux and macOS, `SIGTERM` asks the gateway to mark the
+device offline after the current poll. Claimed jobs can finish. Queued jobs fail with
+`DeviceOffline`. Starting the runner again makes it available on its next poll. On Windows,
+`SIGTERM` cancels jobs.
+
+**Remove** (`DELETE /api/devices/{id}`) revokes the device, cancels unfinished work and deletes its
+pinned runs and results. Successful pooled results survive removal. To change images or slots,
+remove the device, stop the runner and delete the config file printed during pairing. Pair again,
+then add the new ID to your pool or update your pins.
+
+A running job keeps its original deadline across a gateway restart if its next heartbeat reaches the
+gateway before its 30-second lease expires. A restart can interrupt an input download or output
+upload and fail the job. Queued jobs allow 30 seconds for the device to reconnect. A restart also
+loses failure reports and submissions the gateway has yet to accept. If status shows
 `VerifyingOutput`, the gateway has the file and needs to recheck the grant. Wait for `Succeeded`
-before suspending. Jobs never move to K3s if a device goes offline. **Removing a device deletes its
-runs, including saved gateway outputs.** To pair again, including to update pinned images, stop the
-runner, choose **Remove** in **My devices** (or `DELETE /api/devices/{id}`) and delete the local
-config file at the path printed during pairing. Pair again, start the runner and select the new
-device by name in **Edit tools**. In the API, use its new ID.
+before suspending.
 
 ### Offline claims
 
@@ -369,10 +406,11 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
 - **Personal devices (`:8083`)** receive work through `workspace-access`. The gateway checks the
   runner credential, owner, running workspace, tool grant and `sandbox.pandoks.com/device-by-tool`
   assignment. Removing the tool or changing its assignment cancels unfinished work on revalidation,
-  including at the next heartbeat. A failed heartbeat stops the local job immediately. If the runner
-  disappears, the gateway fails the run when its 30-second lease expires. Each container is limited
-  to 2 CPUs and 4 GiB. Runs have a 45-minute deadline. The gateway allows four active or failed runs
-  per owner and eight across all owners. Failed device runs expire after five minutes.
+  including at the next heartbeat. Idle polls with `Prefer: wait=10` wait up to ten seconds. A
+  wake-up (`200 {}`) tells the runner to poll again to claim work. The runner sends heartbeats every
+  five seconds and stops the job on refusal or expiry of its 30-second lease. Runs have a 45-minute
+  deadline. The gateway allows four active or failed device runs per owner and eight across all
+  owners. Failed device runs expire after five minutes.
 - **Tool runs**: temporary jobs (`:8080`) and managed workspaces (`:8082`) can call `GET /v1/tools`,
   `POST /v1/runs/{tool}`, `GET /v1/runs/{name}`, `GET /v1/runs/{name}/output` (only after
   `Succeeded` with `exitCode` 0 for cluster workers or `null` for devices), and

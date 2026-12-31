@@ -538,6 +538,11 @@ func TestCreateGrantsClusterToolsUnlessToldOtherwise(t *testing.T) {
 		}
 	}
 
+	optIn := map[string]any{"name": "opt-in", "profile": "coding", "publicKeys": []string{key}, "image": image, "deviceByTool": map[string]string{"blender": "devices"}}
+	if status, body := call(t, handler, alice, "POST", "/api/workspaces", optIn); status != http.StatusBadRequest || !strings.Contains(body["error"].(string), "is not in tools") {
+		t.Errorf("custom image with a route but no tools = %d %v, want 400", status, body)
+	}
+
 	null := map[string]any{"name": "null", "profile": "coding", "publicKeys": []string{key}, "tools": nil}
 	if status, body := call(t, handler, alice, "POST", "/api/workspaces", null); status != http.StatusBadRequest || !strings.Contains(body["error"].(string), "tools must be a list") {
 		t.Errorf("null = %d %v, want 400", status, body)

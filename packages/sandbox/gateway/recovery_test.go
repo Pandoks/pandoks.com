@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -57,7 +58,11 @@ func (h *runTestHarness) wantRuns(t *testing.T, workspace string, want ...runVie
 		t.Fatalf("runs of %s code=%d body=%s want %v", workspace, code, body, want)
 	}
 	for _, view := range want {
-		if !strings.Contains(body, fmt.Sprintf(`{"name":%q,"tool":%q,"phase":%q}`, view.Name, view.Tool, view.Phase)) {
+		wanted, err := json.Marshal(view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(body, string(wanted)) {
 			t.Fatalf("runs of %s=%s want %v", workspace, body, view)
 		}
 	}
@@ -77,7 +82,7 @@ func TestClusterRunOutlivesPodGatewayAndWorker(t *testing.T) {
 		t.Fatalf("worker input without a workspace pod code=%d body=%q", code, body)
 	}
 	h.replacePod("ws-a", "pod-replacement")
-	h.wantRuns(t, "ws-a", runView{run, "blender", "Pending"})
+	h.wantRuns(t, "ws-a", runView{run, "blender", "Pending", ""})
 
 	h.finishClusterRun(t, run, "png")
 	h.start(t, "blender")
@@ -85,7 +90,7 @@ func TestClusterRunOutlivesPodGatewayAndWorker(t *testing.T) {
 	if code, body := h.workspaceReq(t, "ws-a", http.MethodGet, "runs/"+run); code != http.StatusOK || body != clusterSucceeded {
 		t.Fatalf("status after the worker was reclaimed code=%d body=%s", code, body)
 	}
-	h.wantRuns(t, "ws-a", runView{run, "blender", "Succeeded"})
+	h.wantRuns(t, "ws-a", runView{run, "blender", "Succeeded", ""})
 	h.wantOutput(t, "ws-a", run, "png")
 }
 
@@ -192,8 +197,8 @@ func TestSuspensionBetweenChecksEndsWorkButKeepsResults(t *testing.T) {
 	h.wantOutput(t, "ws-a", deviceResult, "frame")
 	h.mustClaim(t, dev, nextDevice, "blender-gpu")
 	h.wantRuns(t, "ws-a",
-		runView{clusterResult, "blender", "Succeeded"}, runView{deviceResult, "video-frame", "Succeeded"},
-		runView{next, "blender", "Pending"}, runView{nextDevice, "blender-gpu", "Running"})
+		runView{clusterResult, "blender", "Succeeded", ""}, runView{deviceResult, "video-frame", "Succeeded", ""},
+		runView{next, "blender", "Pending", ""}, runView{nextDevice, "blender-gpu", "Running", ""})
 }
 
 func TestSuspensionDuringAnUploadDiscardsIt(t *testing.T) {
@@ -355,7 +360,7 @@ func TestLostClaimReplyKeepsTheRun(t *testing.T) {
 			h.claimFault = ""
 			h.mu.Unlock()
 			for range 2 {
-				h.wantRuns(t, "ws-a", runView{run, "blender", "Pending"})
+				h.wantRuns(t, "ws-a", runView{run, "blender", "Pending", ""})
 				if code, body := h.workspaceReq(t, "ws-a", http.MethodGet, "runs/"+run); code != http.StatusOK || !strings.Contains(body, `"phase":"Pending"`) {
 					t.Errorf("status of an unsettled run code=%d body=%s", code, body)
 				}
@@ -372,7 +377,7 @@ func TestLostClaimReplyKeepsTheRun(t *testing.T) {
 				h.mustSubmit(t, "ws-a", "blender", "again")
 				return
 			}
-			h.wantRuns(t, "ws-a", runView{run, "blender", "Pending"})
+			h.wantRuns(t, "ws-a", runView{run, "blender", "Pending", ""})
 			if code, body := doReq(t, http.MethodGet, h.workSrv.URL+"/input", "tok-"+run, nil, nil); code != http.StatusOK || string(body) != "scene" {
 				t.Fatalf("input code=%d body=%q", code, body)
 			}
@@ -475,7 +480,7 @@ func TestFinishedWorkerFreesItsToolButAnActiveOneDoesNot(t *testing.T) {
 	if h.hasClaim(first) || !h.hasClaim(second) {
 		t.Fatalf("claims kept: finished=%t active=%t", h.hasClaim(first), h.hasClaim(second))
 	}
-	h.wantRuns(t, "ws-a", runView{first, "blender", "Succeeded"}, runView{second, "blender", "Pending"})
+	h.wantRuns(t, "ws-a", runView{first, "blender", "Succeeded", ""}, runView{second, "blender", "Pending", ""})
 
 	if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+first); code != http.StatusNoContent {
 		t.Fatalf("delete of a reclaimed run code=%d want 204", code)
@@ -598,7 +603,7 @@ func TestDeviceResultSurvivesRestartAndAnAPIOutage(t *testing.T) {
 			h.gw.gcOnce(context.Background())
 			setAPI("")
 			h.wantOutput(t, "ws-a", run, "png")
-			h.wantRuns(t, "ws-a", runView{run, "blender", "Succeeded"})
+			h.wantRuns(t, "ws-a", runView{run, "blender", "Succeeded", ""})
 			if code, _ := h.runnerReq(t, dev, http.MethodPost, "/next", ""); code != http.StatusNoContent {
 				t.Fatalf("a finished run was offered again: code=%d", code)
 			}
@@ -634,9 +639,9 @@ func TestRunListShowsOnlyTheCallersGrantedRuns(t *testing.T) {
 		t.Fatalf("fail code=%d want 204", code)
 	}
 
-	ardia := runView{active, "ardia", "Running"}
-	h.wantRuns(t, "ws-a", runView{failed, "blender", "Failed"}, ardia, runView{deviceRun, "video-frame", "Failed"})
-	h.wantRuns(t, "ws-b", runView{bobRun, "blender", "Pending"})
+	ardia := runView{active, "ardia", "Running", ""}
+	h.wantRuns(t, "ws-a", runView{failed, "blender", "Failed", ""}, ardia, runView{deviceRun, "video-frame", "Failed", ""})
+	h.wantRuns(t, "ws-b", runView{bobRun, "blender", "Pending", ""})
 	h.wantRuns(t, "ws-sibling")
 	h.setTools("ws-a", "ardia")
 	h.wantRuns(t, "ws-a", ardia)
@@ -856,7 +861,7 @@ func TestDeleteCannotOvertakeASubmission(t *testing.T) {
 	if got := <-submitted; got != (result{http.StatusAccepted, run}) {
 		t.Fatalf("submission=%v want 202 for %s", got, run)
 	}
-	h.wantRuns(t, "ws-a", runView{run, "blender", "Pending"})
+	h.wantRuns(t, "ws-a", runView{run, "blender", "Pending", ""})
 	if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+run); code != http.StatusNoContent {
 		t.Errorf("delete after the submission code=%d want 204", code)
 	}
@@ -875,7 +880,7 @@ func TestSuspensionHidesAnUnsettledRun(t *testing.T) {
 	h.annotate("ws-a", annotationSuspensionID, "later")
 	h.wantRuns(t, "ws-a")
 	next := h.mustSubmit(t, "ws-a", "blender", "x")
-	h.wantRuns(t, "ws-a", runView{next, "blender", "Pending"})
+	h.wantRuns(t, "ws-a", runView{next, "blender", "Pending", ""})
 }
 
 func TestConflictExplainsWhatHoldsTheTool(t *testing.T) {
@@ -1147,7 +1152,7 @@ func TestSettlingStartsWhenTheClaimIsRequested(t *testing.T) {
 
 	run := filepath.Base(filepath.Dir(upload))
 	h.gw.gcOnce(context.Background())
-	h.wantRuns(t, "ws-a", runView{run, "blender", "Pending"})
+	h.wantRuns(t, "ws-a", runView{run, "blender", "Pending", ""})
 	if code, _ := h.workspaceReq(t, "ws-a", http.MethodDelete, "runs/"+run); code != http.StatusConflict {
 		t.Errorf("delete of an unsettled run code=%d want 409", code)
 	}

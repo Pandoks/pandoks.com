@@ -78,9 +78,11 @@ func TestDeviceProxyForwardsOnlyIdentityAndCredential(t *testing.T) {
 	runner := "/api/runner/" + aliceCPU
 	for _, tc := range []struct{ method, path, body string }{
 		{"GET", "/api/devices", ""},
+		{"PUT", "/api/devices/" + aliceCPU, `{"pooled":true,"costPerHour":0}`},
 		{"DELETE", "/api/devices/" + aliceCPU, ""},
 		{"POST", "/api/runner/register", `{"name":"render-box"}`},
 		{"POST", runner + "/next", ""},
+		{"POST", runner + "/drain", ""},
 		{"POST", runner + "/runs/run-abc/heartbeat", ""},
 		{"GET", runner + "/runs/run-abc/input", ""},
 		{"PUT", runner + "/runs/run-abc/output", "rendered"},
@@ -88,11 +90,15 @@ func TestDeviceProxyForwardsOnlyIdentityAndCredential(t *testing.T) {
 	} {
 		sent := map[string]string{
 			"Cookie": "session=1", "X-Forwarded-For": "10.0.0.1", "Tailscale-User-Name": "Mallory", "Connection": identityHeader + ", Authorization",
+			"Prefer": "wait=10",
 		}
 		want := http.Header{identityHeader: {alice}}
 		if strings.HasPrefix(tc.path, "/api/runner/") {
 			sent["Authorization"] = testBearer
 			want.Set("Authorization", testBearer)
+		}
+		if tc.path == runner+"/next" {
+			want.Set("Prefer", "wait=10")
 		}
 		if tc.body != "" {
 			sent["Content-Type"] = "application/json"
@@ -115,6 +121,13 @@ func TestDeviceProxyForwardsOnlyIdentityAndCredential(t *testing.T) {
 			t.Errorf("%s %s response headers = %v", tc.method, tc.path, header)
 		}
 	}
+
+	for _, preference := range []string{"wait=100", "wait=10, respond-async"} {
+		status, _, _ := send(t, access, "POST", runner+"/next", map[string]string{"Authorization": testBearer, "Prefer": preference}, nil)
+		if status != http.StatusOK || headers.Get("Prefer") != "" {
+			t.Errorf("next with Prefer %q = %d, forwarded %v", preference, status, headers)
+		}
+	}
 }
 
 func TestDeviceProxyRefusesEverythingElse(t *testing.T) {
@@ -123,6 +136,7 @@ func TestDeviceProxyRefusesEverythingElse(t *testing.T) {
 
 	next := "/api/runner/" + aliceCPU + "/next"
 	run := "/api/runner/" + aliceCPU + "/runs/run-abc"
+	settings, jsonType := "/api/devices/"+aliceCPU, map[string]string{"Content-Type": "application/json"}
 	for _, tc := range []struct {
 		name, method, path string
 		headers            map[string]string
@@ -136,6 +150,12 @@ func TestDeviceProxyRefusesEverythingElse(t *testing.T) {
 		{"chunked body on a bodyless route", "POST", next, map[string]string{"Authorization": testBearer}, io.MultiReader(strings.NewReader("x")), 400},
 		{"cross-site revoke", "DELETE", "/api/devices/" + aliceCPU, map[string]string{"Sec-Fetch-Site": "cross-site"}, nil, 403},
 		{"malformed device", "DELETE", "/api/devices/dev-1", nil, nil, 404},
+		{"uninvited settings", "PUT", settings, map[string]string{"Content-Type": "application/json", identityHeader: mallory}, strings.NewReader("{}"), 403},
+		{"settings with a credential", "PUT", settings, map[string]string{"Content-Type": "application/json", "Authorization": testBearer}, strings.NewReader("{}"), 400},
+		{"settings with a query", "PUT", settings + "?pooled=true", jsonType, strings.NewReader("{}"), 400},
+		{"settings that are not JSON", "PUT", settings, map[string]string{"Content-Type": "text/plain"}, strings.NewReader("{}"), 415},
+		{"oversized settings", "PUT", settings, jsonType, strings.NewReader(strings.Repeat("x", maxRequestBytes+1)), 413},
+		{"settings of a malformed device", "PUT", "/api/devices/devices", jsonType, strings.NewReader("{}"), 404},
 		{"no credential", "POST", next, nil, nil, 401},
 		{"short credential", "POST", next, map[string]string{"Authorization": "Bearer abc"}, nil, 401},
 		{"malformed run", "GET", "/api/runner/" + aliceCPU + "/runs/devices.json/input", map[string]string{"Authorization": testBearer}, nil, 404},
@@ -319,6 +339,75 @@ func TestToolsRunOnlyOnTheOwnersDevices(t *testing.T) {
 	delete(annotations, annotationDevices)
 	if _, view := call(t, handler, alice, "GET", "/api/workspaces/"+id, nil); !reflect.DeepEqual(view["deviceByTool"], map[string]any{}) {
 		t.Errorf("a workspace without the annotation shows %v", view["deviceByTool"])
+	}
+}
+
+func TestToolsShareTheOwnersDevices(t *testing.T) {
+	gatewayUp := false
+	srv, fake, _ := newDeviceServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		if !gatewayUp {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"devices":[{"id":%q,"tools":["blender"]}]}`, aliceCPU)
+	})
+	handler, key := srv.publicHandler(), newUserKey(t).public
+	save := func(method, path string, tools []string, routes map[string]string) (int, map[string]any) {
+		body := map[string]any{"tools": tools, "deviceByTool": routes}
+		if method == "POST" {
+			body["name"], body["profile"], body["publicKeys"] = fmt.Sprintf("app-%d", len(fake.objects)), "coding", []string{key}
+		}
+		return call(t, handler, alice, method, path, body)
+	}
+	id := mustCreate(t, handler, alice, "app", key)["id"].(string)
+	requests := [][2]string{{"POST", "/api/workspaces"}, {"PUT", "/api/workspaces/" + id + "/tools"}}
+
+	tools := []string{"ardia", "blender", "blender-gpu", "js-check", "video-frame"}
+	routes := map[string]string{"blender": "devices-or-cluster", "blender-gpu": "devices", "js-check": "devices", "video-frame": "devices"}
+	for _, request := range requests {
+		status, view := save(request[0], request[1], tools, routes)
+		if status >= 300 || len(view["tools"].([]any)) != len(tools) || fmt.Sprint(view["deviceByTool"]) != fmt.Sprint(routes) {
+			t.Fatalf("%s without a gateway = %d %v, want %v", request[0], status, view, routes)
+		}
+		annotations := fake.objects[sandboxesPath+"/"+view["id"].(string)]["metadata"].(map[string]any)["annotations"].(map[string]any)
+		want := `{"blender":"devices-or-cluster","blender-gpu":"devices","js-check":"devices","video-frame":"devices"}`
+		if annotations["sandbox.pandoks.com/device-by-tool"] != want {
+			t.Errorf("%s stored %v, want %s", request[0], annotations, want)
+		}
+	}
+
+	gatewayUp = true
+	for name, tc := range map[string]struct {
+		tools   []string
+		routes  map[string]string
+		message string
+	}{
+		"cluster-only tool":         {[]string{"ardia"}, map[string]string{"ardia": "devices"}, `tool "ardia" cannot run on devices`},
+		"cluster-only fallback":     {[]string{"ardia"}, map[string]string{"ardia": "devices-or-cluster"}, `tool "ardia" cannot run on devices`},
+		"unknown tool":              {[]string{"shell"}, map[string]string{"shell": "devices"}, `tool "shell" cannot run on devices`},
+		"fallback to a disabled":    {[]string{"video-frame"}, map[string]string{"video-frame": "devices-or-cluster"}, `tool "video-frame" is not available on the cluster`},
+		"fallback without GPUs":     {[]string{"blender-gpu"}, map[string]string{"blender-gpu": "devices-or-cluster"}, `tool "blender-gpu" is not available on the cluster`},
+		"device-only fallback":      {[]string{"js-check"}, map[string]string{"js-check": "devices-or-cluster"}, `tool "js-check" is not available on the cluster`},
+		"device-only on cluster":    {[]string{"js-check"}, map[string]string{}, `tool "js-check" is not available`},
+		"tool not granted":          {[]string{"ardia"}, map[string]string{"blender": "devices"}, "is not in tools"},
+		"misspelled":                {[]string{"blender"}, map[string]string{"blender": "Devices"}, "is not one of your devices"},
+		"another's pin beside pool": {[]string{"blender", "video-frame"}, map[string]string{"blender": bobGPU, "video-frame": "devices"}, "is not one of your devices"},
+	} {
+		for _, request := range requests {
+			if status, got := save(request[0], request[1], tc.tools, tc.routes); status != http.StatusBadRequest || !strings.Contains(fmt.Sprint(got["error"]), tc.message) {
+				t.Errorf("%s: %s = %d %v, want 400 with %q", name, request[0], status, got, tc.message)
+			}
+		}
+	}
+
+	mixed := map[string]string{"blender": aliceCPU, "video-frame": "devices"}
+	if status, view := save("PUT", requests[1][1], []string{"blender", "video-frame"}, mixed); status != http.StatusOK || fmt.Sprint(view["deviceByTool"]) != fmt.Sprint(mixed) {
+		t.Errorf("pin beside pool = %d %v, want %v", status, view, mixed)
+	}
+	srv.gpu = true
+	fallback := map[string]string{"blender-gpu": "devices-or-cluster"}
+	if status, view := save("PUT", requests[1][1], []string{"blender-gpu"}, fallback); status != http.StatusOK || fmt.Sprint(view["deviceByTool"]) != fmt.Sprint(fallback) {
+		t.Errorf("fallback to cluster GPUs = %d %v, want %v", status, view, fallback)
 	}
 }
 

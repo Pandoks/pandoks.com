@@ -95,6 +95,7 @@ func TestChangesForAnotherUserAreRefused(t *testing.T) {
 		{"POST", path + "/suspend", ""},
 		{"POST", path + "/resume", ""},
 		{"DELETE", path, ""},
+		{"PUT", "/api/devices/" + aliceCPU, `{"pooled":true,"costPerHour":0}`},
 		{"DELETE", "/api/devices/" + aliceCPU, ""},
 	} {
 		for _, expected := range []string{bob, ""} {

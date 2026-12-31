@@ -164,9 +164,12 @@ worker cleanup and count toward the owner's storage quota until deleted.
 
 [Personal devices](../packages/sandbox/README.md#personal-devices) poll the portal over HTTPS from
 an untagged device under the owner's invited login. Only `workspace-access` may reach the gateway's
-device API on `:8083`. A gateway restart preserves stored outputs, including those awaiting grant
-verification. It loses device jobs without stored output and device failure reports. Device GPU
-access is independent of the cluster flag below.
+device API on `:8083`. Owners can pin tools to one device or opt devices into a private pool and
+assign tools to it. Even when all workers run on personal devices, the workspace stays on K3s and
+the gateway stores inputs and outputs in plaintext. A gateway restart restores queued jobs and
+running jobs with unexpired leases without replaying them. Stored outputs survive, including those
+awaiting grant verification. Interrupted file transfers can fail a job. Device failure reports and
+unaccepted uploads are lost. Device GPU access is independent of the cluster flag below.
 
 After preparing the NVIDIA nodes described above, add `--gpu` to the `workspace-access` Deployment
 in the target overlay to offer `hardware: gpu` and the `blender-gpu` and

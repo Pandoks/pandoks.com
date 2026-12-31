@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"io/fs"
 	"log"
 	"maps"
+	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -28,46 +30,87 @@ const (
 	reasonVerifying         = "VerifyingOutput"
 	maxRegisterBytes        = 4 << 10
 	maxDevicesPerOwner      = 16
+	maxDeviceSlots          = 4
+	maxCostPerHour          = 1_000_000
 	maxRunsPerOwner         = 4
 	maxDeviceRuns           = 8
 	deviceLease             = 30 * time.Second
 	deviceRunDeadline       = 45 * time.Minute
 	deviceRunExpiryInterval = 5 * time.Second
+	nextRunWait             = 10 * time.Second
+	preferNextRunWait       = "wait=10"
 
 	phaseUploading = "Uploading"
 	phasePending   = "Pending"
 	phaseRunning   = "Running"
 	phaseSucceeded = "Succeeded"
 	phaseFailed    = "Failed"
+
+	poolDevices          = "devices"
+	poolDevicesOrCluster = "devices-or-cluster"
+	targetCluster        = "cluster"
+	gpuTool              = "blender-gpu"
 )
 
 var (
-	deviceTools = []string{"blender", "blender-gpu", "video-frame"}
+	deviceTools = []string{"blender", gpuTool, "js-check", "video-frame"}
 
 	deviceNameRe  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 	deviceTokenRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 	errDeviceUnavailable = httpError{http.StatusForbidden, "the device assigned to this tool is not paired; assign another device or clear the assignment"}
 	errDeviceOffline     = httpError{http.StatusServiceUnavailable, "the device assigned to this tool is offline"}
+	errPoolEmpty         = httpError{http.StatusForbidden, "none of your pooled devices offers this tool; add one to the pool or change the tool's assignment"}
+	errPoolBusy          = httpError{http.StatusServiceUnavailable, "none of your pooled devices for this tool is online with a free slot"}
+	errPoolInput         = httpError{http.StatusBadRequest, "personal devices only accept .blend files, not Python scripts"}
+	errDeviceChanged     = httpError{http.StatusConflict, "the device settings changed since you loaded them; reload and try again"}
 	errDeviceDenied      = httpError{http.StatusForbidden, "device is not paired or its credential is invalid"}
 	errDeviceRunInactive = httpError{http.StatusConflict, "run is not active"}
 )
 
 type device struct {
-	Owner     string   `json:"owner"`
-	Name      string   `json:"name"`
-	Tools     []string `json:"tools"`
-	TokenHash string   `json:"tokenHash"`
-	seenAt    time.Time
+	Owner       string   `json:"owner"`
+	Name        string   `json:"name"`
+	Tools       []string `json:"tools"`
+	TokenHash   string   `json:"tokenHash"`
+	Slots       int      `json:"slots"`
+	Pooled      bool     `json:"pooled"`
+	CostPerHour int      `json:"costPerHour"` // in cents
+	Draining    bool     `json:"draining"`    // the runner takes no work until its next poll, whatever it still finishes
+	seenAt      time.Time
+	waits       int
+	wake        chan struct{} // closed once a queued run can start or the device is removed
 }
 
-func (dev *device) isOnline(now time.Time) bool { return now.Sub(dev.seenAt) < deviceLease }
+func (dev *device) wakeWaits() {
+	if dev.wake != nil {
+		close(dev.wake)
+		dev.wake = nil
+	}
+}
+
+func (dev *device) isOnline(now time.Time) bool {
+	return !dev.Draining && now.Sub(dev.seenAt) < deviceLease
+}
 
 type deviceView struct {
-	ID     string   `json:"id"`
-	Name   string   `json:"name"`
-	Tools  []string `json:"tools"`
-	Online bool     `json:"online"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Tools       []string `json:"tools"`
+	Online      bool     `json:"online"`
+	Pooled      bool     `json:"pooled"`
+	CostPerHour int      `json:"costPerHour"`
+	Slots       int      `json:"slots"`
+	Busy        int      `json:"busy"`
+}
+
+type deviceSettings struct {
+	Pooled      *bool `json:"pooled"`
+	CostPerHour *int  `json:"costPerHour"`
+}
+
+func (settings *deviceSettings) isComplete() bool {
+	return settings.Pooled != nil && settings.CostPerHour != nil
 }
 
 // deviceRun is guarded by runGateway.mu, except for the fields before resultCtx, which never change.
@@ -96,10 +139,17 @@ func (run *deviceRun) isVerifying() bool { return run.status.Reason == reasonVer
 
 func (run *deviceRun) isActive() bool { return run.status.Phase == phaseRunning && !run.isVerifying() }
 
+func (run *deviceRun) holdsSlot() bool {
+	return run.status.Phase == phaseUploading || run.status.Phase == phasePending || run.isActive()
+}
+
+func isPool(route string) bool { return route == poolDevices || route == poolDevicesOrCluster }
+
 func (gw *runGateway) deviceHandler() http.Handler {
 	mux := http.NewServeMux()
 	for pattern, handler := range map[string]func(http.ResponseWriter, *http.Request, string) error{
 		"GET /api/devices":          gw.handleListDevices,
+		"PUT /api/devices/{id}":     gw.handleUpdateDevice,
 		"DELETE /api/devices/{id}":  gw.handleDeleteDevice,
 		"POST /api/runner/register": gw.handleRegisterDevice,
 	} {
@@ -112,13 +162,18 @@ func (gw *runGateway) deviceHandler() http.Handler {
 		}))
 	}
 
-	mux.HandleFunc("POST /api/runner/{id}/next", handleErr(func(w http.ResponseWriter, r *http.Request) error {
-		deviceID, err := gw.authenticateDevice(r)
-		if err != nil {
-			return err
-		}
-		return gw.handleNextRun(w, r, deviceID)
-	}))
+	for pattern, handler := range map[string]func(http.ResponseWriter, *http.Request, string) error{
+		"POST /api/runner/{id}/next":  gw.handleNextRun,
+		"POST /api/runner/{id}/drain": gw.handleDrainDevice,
+	} {
+		mux.HandleFunc(pattern, handleErr(func(w http.ResponseWriter, r *http.Request) error {
+			deviceID, err := gw.authenticateDevice(r)
+			if err != nil {
+				return err
+			}
+			return handler(w, r, deviceID)
+		}))
+	}
 	for pattern, handler := range map[string]func(http.ResponseWriter, *http.Request, *deviceRun) error{
 		"POST /api/runner/{id}/runs/{name}/heartbeat": gw.handleRunHeartbeat,
 		"GET /api/runner/{id}/runs/{name}/input":      gw.handleRunInput,
@@ -274,10 +329,14 @@ func (gw *runGateway) loadDevices() error {
 	if err := json.Unmarshal(data, &gw.devices); err != nil {
 		return fmt.Errorf("parse %s: %w", devicesFile, err)
 	}
+	for _, dev := range gw.devices {
+		dev.Slots = max(dev.Slots, 1) // devices paired before slots existed
+	}
 	return nil
 }
 
-func (gw *runGateway) loadDeviceResults() error {
+// loadDeviceRuns restores results and accepted runs, but not submissions that were never acknowledged.
+func (gw *runGateway) loadDeviceRuns() error {
 	names, err := gw.listRunDirs()
 	if err != nil {
 		return err
@@ -297,21 +356,37 @@ func (gw *runGateway) loadDeviceResults() error {
 		if stored {
 			_ = gw.root.Remove(path.Join(name, "input"))
 		}
-		if _, paired := gw.devices[record.DeviceID]; !paired {
+		_, paired := gw.devices[record.DeviceID]
+		if record.DeviceID == "" || (!paired && (record.Pool == "" || !stored)) {
+			continue
+		}
+		unverified, err := gw.hasFile(name, unverifiedFile)
+		if err != nil {
+			return err
+		}
+		accepted, err := gw.hasFile(name, "input")
+		if err != nil {
+			return err
+		}
+
+		if !stored && !unverified && (!accepted || record.Phase == "") {
 			continue
 		}
 
-		run := newDeviceRun(name, record, phaseSucceeded)
-		run.status.Reason = "Completed"
-		if !stored {
-			if _, err := gw.root.Stat(path.Join(name, unverifiedFile)); errors.Is(err, fs.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return err
-			}
+		run := newDeviceRun(name, record, record.Phase)
+		switch {
+		case stored:
+			run.status = runStatusResponse{Phase: phaseSucceeded, Reason: "Completed"}
+			run.cancel()
+		case unverified:
 			run.status = runStatusResponse{Phase: phaseRunning, Reason: reasonVerifying}
+			run.cancel()
+		default:
+			run.expiresAt, run.leaseUntil = record.ExpiresAt, record.LeaseUntil
+			if record.Phase == phasePending {
+				run.leaseUntil = time.Now().Add(deviceLease) // for the device to reach the restarted gateway
+			}
 		}
-		run.cancel()
 		gw.deviceRuns[name] = run
 	}
 	return nil
@@ -323,7 +398,11 @@ func (gw *runGateway) handleListDevices(w http.ResponseWriter, _ *http.Request, 
 	gw.mu.Lock()
 	for id, dev := range gw.devices {
 		if dev.Owner == owner {
-			views = append(views, deviceView{ID: id, Name: dev.Name, Tools: dev.Tools, Online: dev.isOnline(now)})
+			busy, _ := gw.countSlots(id, "", (*deviceRun).holdsSlot)
+			views = append(views, deviceView{
+				ID: id, Name: dev.Name, Tools: dev.Tools, Online: dev.isOnline(now),
+				Pooled: dev.Pooled, CostPerHour: dev.CostPerHour, Slots: dev.Slots, Busy: busy,
+			})
 		}
 	}
 	gw.mu.Unlock()
@@ -337,10 +416,11 @@ func (gw *runGateway) handleRegisterDevice(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return err
 	}
-	var request struct {
+	request := struct {
 		Name  string   `json:"name"`
 		Tools []string `json:"tools"`
-	}
+		Slots int      `json:"slots"`
+	}{Slots: 1}
 	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, maxRegisterBytes), &request, json.RejectUnknownMembers(true)); err != nil {
 		return httpError{http.StatusBadRequest, "invalid request body"}
 	}
@@ -351,6 +431,9 @@ func (gw *runGateway) handleRegisterDevice(w http.ResponseWriter, r *http.Reques
 	if len(request.Tools) == 0 || len(slices.Compact(slices.Clone(request.Tools))) != len(request.Tools) ||
 		slices.ContainsFunc(request.Tools, func(tool string) bool { return !slices.Contains(deviceTools, tool) }) {
 		return httpError{http.StatusBadRequest, "tools must be a unique, non-empty subset of " + strings.Join(deviceTools, ", ")}
+	}
+	if request.Slots < 1 || request.Slots > maxDeviceSlots {
+		return httpError{http.StatusBadRequest, fmt.Sprintf("slots must be between 1 and %d", maxDeviceSlots)}
 	}
 
 	gw.mu.Lock()
@@ -370,14 +453,52 @@ func (gw *runGateway) handleRegisterDevice(w http.ResponseWriter, r *http.Reques
 	}
 
 	id := "dev-" + strings.ToLower(rand.Text()[:16])
-	devices := maps.Clone(gw.devices)
-	devices[id] = &device{Owner: owner, Name: request.Name, Tools: request.Tools, TokenHash: tokenHash}
-	if err := gw.saveJSON(devicesFile, devices); err != nil {
+	dev := &device{Owner: owner, Name: request.Name, Tools: request.Tools, TokenHash: tokenHash, Slots: request.Slots}
+	if err := gw.saveDevice(id, dev); err != nil {
 		return err
 	}
-	gw.devices = devices
 	log.Printf("device registered id=%q name=%q tools=%q", id, request.Name, request.Tools) // #nosec G706 -- name and tools are validated and quoted
 	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
+	return nil
+}
+
+// handleUpdateDevice only affects later placements, so runs a device already accepted still finish.
+func (gw *runGateway) handleUpdateDevice(w http.ResponseWriter, r *http.Request, owner string) error {
+	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
+		return httpError{http.StatusUnsupportedMediaType, "Content-Type must be application/json"}
+	}
+	var request struct {
+		deviceSettings
+		Previous *deviceSettings `json:"previous"`
+	}
+	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, maxRegisterBytes), &request, json.RejectUnknownMembers(true)); err != nil {
+		return httpError{http.StatusBadRequest, "invalid request body"}
+	}
+	if !request.isComplete() || *request.CostPerHour < 0 || *request.CostPerHour > maxCostPerHour {
+		return httpError{http.StatusBadRequest, fmt.Sprintf("pooled and costPerHour are required, and costPerHour must be between 0 and %d cents", maxCostPerHour)}
+	}
+	previous := request.Previous
+	if previous != nil && !previous.isComplete() {
+		return httpError{http.StatusBadRequest, "previous needs both pooled and costPerHour"}
+	}
+
+	id := r.PathValue("id")
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	dev, ok := gw.devices[id]
+	if !ok || dev.Owner != owner {
+		return httpError{http.StatusNotFound, "device not found"}
+	}
+	if previous != nil && (*previous.Pooled != dev.Pooled || *previous.CostPerHour != dev.CostPerHour) {
+		return errDeviceChanged
+	}
+	updated := *dev
+	updated.Pooled, updated.CostPerHour = *request.Pooled, *request.CostPerHour
+	if err := gw.saveDevice(id, &updated); err != nil {
+		return err
+	}
+	log.Printf("device updated id=%q pooled=%t cost_per_hour=%d", id, updated.Pooled, updated.CostPerHour) // #nosec G706 -- id matched a generated device ID and is quoted
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
@@ -393,9 +514,10 @@ func (gw *runGateway) handleDeleteDevice(w http.ResponseWriter, r *http.Request,
 	if err := gw.saveJSON(devicesFile, devices); err != nil {
 		return err
 	}
+	gw.devices[id].wakeWaits()
 	gw.devices = devices
 	for name, run := range gw.deviceRuns {
-		if run.DeviceID == id {
+		if run.DeviceID == id && (run.Pool == "" || run.status.Phase != phaseSucceeded) {
 			gw.dropDeviceRun(name)
 		}
 	}
@@ -404,10 +526,43 @@ func (gw *runGateway) handleDeleteDevice(w http.ResponseWriter, r *http.Request,
 	return nil
 }
 
+func (gw *runGateway) handleDrainDevice(w http.ResponseWriter, _ *http.Request, deviceID string) error {
+	if err := gw.setDraining(deviceID, true); err != nil {
+		return err
+	}
+	log.Printf("device draining id=%q", deviceID) // #nosec G706 -- id matched a generated device ID and is quoted
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (gw *runGateway) setDraining(deviceID string, draining bool) error {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	dev, ok := gw.devices[deviceID]
+	if !ok {
+		return errDeviceDenied
+	}
+	if dev.Draining == draining {
+		return nil
+	}
+	updated := *dev
+	updated.Draining = draining
+	return gw.saveDevice(deviceID, &updated)
+}
+
 func (gw *runGateway) handleNextRun(w http.ResponseWriter, r *http.Request, deviceID string) error {
+	if err := gw.setDraining(deviceID, false); err != nil {
+		return err
+	}
 	for {
-		run := gw.getNextDeviceRun(deviceID)
+		run, wake, err := gw.getNextDeviceRun(deviceID)
+		if err != nil {
+			return err
+		}
 		if run == nil {
+			if r.Header.Get("Prefer") == preferNextRunWait {
+				return gw.waitForRun(w, r, deviceID, wake)
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		}
@@ -417,7 +572,11 @@ func (gw *runGateway) handleNextRun(w http.ResponseWriter, r *http.Request, devi
 			}
 			return err
 		}
-		if !gw.claimDeviceRun(run) {
+		claimed, err := gw.claimDeviceRun(run)
+		if err != nil {
+			return err
+		}
+		if !claimed {
 			continue
 		}
 		log.Printf("device run claimed name=%q tool=%q device=%q", run.name, run.Tool, deviceID) // #nosec G706 -- names are generated or validated and quoted
@@ -426,39 +585,74 @@ func (gw *runGateway) handleNextRun(w http.ResponseWriter, r *http.Request, devi
 	}
 }
 
-func (gw *runGateway) getNextDeviceRun(deviceID string) *deviceRun {
-	gw.mu.Lock()
-	defer gw.mu.Unlock()
-	gw.expireDeviceRuns()
-	var next *deviceRun
-	for _, run := range gw.deviceRuns {
-		if run.DeviceID != deviceID {
-			continue
+// waitForRun only tells the runner to poll again, because a claim sent over a connection that died while waiting would be lost.
+func (gw *runGateway) waitForRun(w http.ResponseWriter, r *http.Request, deviceID string, wake <-chan struct{}) error {
+	addWait := func(change int) (waits int, paired bool) {
+		gw.mu.Lock()
+		defer gw.mu.Unlock()
+		dev, paired := gw.devices[deviceID]
+		if !paired {
+			return 0, false
 		}
-		if run.isActive() {
-			return nil
-		}
-		if run.status.Phase == phasePending && (next == nil || run.expiresAt.Before(next.expiresAt)) {
-			next = run
+		dev.waits += change
+		return dev.waits, true
+	}
+
+	waits, paired := addWait(1)
+	woken := false
+	if paired && waits <= maxDeviceSlots {
+		timeout := time.NewTimer(nextRunWait)
+		defer timeout.Stop()
+		select {
+		case <-wake:
+			woken = true
+		case <-timeout.C:
+		case <-r.Context().Done():
 		}
 	}
-	return next
+	if _, paired = addWait(-1); !paired {
+		return errDeviceDenied
+	}
+	if woken {
+		writeJSON(w, http.StatusOK, struct{}{})
+		return nil
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
-func (gw *runGateway) claimDeviceRun(run *deviceRun) bool {
+// getNextDeviceRun also returns a channel that closes when a queued run can start after this lookup or the device is removed.
+func (gw *runGateway) getNextDeviceRun(deviceID string) (next *deviceRun, wake <-chan struct{}, err error) {
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
 	gw.expireDeviceRuns()
-	for _, other := range gw.deviceRuns {
-		if other.DeviceID == run.DeviceID && other.isActive() {
-			return false
-		}
+	dev, ok := gw.devices[deviceID]
+	if !ok {
+		return nil, nil, errDeviceDenied
 	}
+	if dev.wake == nil {
+		dev.wake = make(chan struct{})
+	}
+	return gw.findClaimableRun(deviceID), dev.wake, nil
+}
+
+// claimDeviceRun saves the claim before the device learns of it, so neither a lost reply nor a restart offers the run again.
+func (gw *runGateway) claimDeviceRun(run *deviceRun) (bool, error) {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	gw.expireDeviceRuns()
 	if gw.deviceRuns[run.name] != run || run.status.Phase != phasePending {
-		return false
+		return false, nil
 	}
-	run.status.Phase, run.leaseUntil = phaseRunning, time.Now().Add(deviceLease)
-	return true
+	if _, free := gw.countSlots(run.DeviceID, run.Tool, (*deviceRun).isActive); !free {
+		return false, nil
+	}
+	leaseUntil := time.Now().Add(deviceLease)
+	if err := gw.saveDeviceRun(run, phaseRunning, leaseUntil); err != nil {
+		return false, err
+	}
+	run.status.Phase, run.leaseUntil = phaseRunning, leaseUntil
+	return true, nil
 }
 
 func (gw *runGateway) updateActiveRun(run *deviceRun, update func()) error {
@@ -476,8 +670,17 @@ func (gw *runGateway) updateActiveRun(run *deviceRun, update func()) error {
 }
 
 func (gw *runGateway) handleRunHeartbeat(w http.ResponseWriter, _ *http.Request, run *deviceRun) error {
-	if err := gw.updateActiveRun(run, func() { run.leaseUntil = time.Now().Add(deviceLease) }); err != nil {
+	var saveErr error
+	if err := gw.updateActiveRun(run, func() {
+		leaseUntil := time.Now().Add(deviceLease)
+		if saveErr = gw.saveDeviceRun(run, phaseRunning, leaseUntil); saveErr == nil {
+			run.leaseUntil = leaseUntil
+		}
+	}); err != nil {
 		return err
+	}
+	if saveErr != nil {
+		return saveErr
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
@@ -546,6 +749,7 @@ func (gw *runGateway) publishDeviceOutput(run *deviceRun, tmpRel string, verifie
 			gw.finishDeviceRun(run, phaseSucceeded, "Completed")
 		} else {
 			run.status.Reason = reasonVerifying
+			gw.wakeForClaimableRun(run.DeviceID)
 		}
 	}); err != nil {
 		return err
@@ -561,10 +765,16 @@ func (gw *runGateway) handleRunFailure(w http.ResponseWriter, _ *http.Request, r
 	return nil
 }
 
+// reserveDeviceRun also chooses the device of a pooled run, under the same lock that enforces every limit.
 func (gw *runGateway) reserveDeviceRun(name string, record runRecord) (*deviceRun, error) {
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
 	gw.expireDeviceRuns()
+	if record.Pool != "" {
+		if record.DeviceID = gw.choosePooledDevice(record.Owner, record.Tool); record.DeviceID == "" {
+			return nil, errPoolBusy
+		}
+	}
 	dev, ok := gw.devices[record.DeviceID]
 	if !ok {
 		return nil, errDeviceUnavailable
@@ -578,7 +788,7 @@ func (gw *runGateway) reserveDeviceRun(name string, record runRecord) (*deviceRu
 			continue
 		}
 		total++
-		if gw.devices[run.DeviceID].Owner == dev.Owner {
+		if run.Owner == record.Owner {
 			owned++
 		}
 	}
@@ -601,7 +811,11 @@ func (gw *runGateway) queueDeviceRun(run *deviceRun) error {
 	if !gw.devices[run.DeviceID].isOnline(time.Now()) {
 		return errDeviceOffline
 	}
+	if err := gw.saveDeviceRun(run, phasePending, time.Time{}); err != nil {
+		return err
+	}
 	run.status.Phase = phasePending
+	gw.wakeForClaimableRun(run.DeviceID)
 	return nil
 }
 
@@ -613,29 +827,106 @@ func (gw *runGateway) removeDeviceRun(name string) {
 
 // The functions below require gw.mu to be held.
 
+func (gw *runGateway) saveDevice(id string, dev *device) error {
+	devices := maps.Clone(gw.devices)
+	devices[id] = dev
+	if err := gw.saveJSON(devicesFile, devices); err != nil {
+		return err
+	}
+	gw.devices = devices
+	return nil
+}
+
+// choosePooledDevice returns the cheapest usable device of owner's pool, then the least busy one, or "" without one.
+func (gw *runGateway) choosePooledDevice(owner, tool string) string {
+	now := time.Now()
+	chosen, chosenBusy := "", 0
+	for id, dev := range gw.devices {
+		if dev.Owner != owner || !dev.Pooled || !dev.isOnline(now) || !slices.Contains(dev.Tools, tool) {
+			continue
+		}
+		busy, free := gw.countSlots(id, tool, (*deviceRun).holdsSlot)
+		if !free {
+			continue
+		}
+		if chosen == "" || cmp.Or(cmp.Compare(dev.CostPerHour, gw.devices[chosen].CostPerHour), cmp.Compare(busy, chosenBusy), cmp.Compare(id, chosen)) < 0 {
+			chosen, chosenBusy = id, busy
+		}
+	}
+	return chosen
+}
+
+// countSlots counts a device's runs that occupy a slot and reports whether tool may take another: a GPU runs one job at a time.
+func (gw *runGateway) countSlots(deviceID, tool string, occupies func(*deviceRun) bool) (busy int, free bool) {
+	gpuBusy := false
+	for _, run := range gw.deviceRuns {
+		if run.DeviceID == deviceID && occupies(run) {
+			busy++
+			gpuBusy = gpuBusy || run.Tool == gpuTool
+		}
+	}
+	return busy, busy < gw.devices[deviceID].Slots && (tool != gpuTool || !gpuBusy)
+}
+
+// findClaimableRun returns the oldest queued run that has a free slot on the device.
+func (gw *runGateway) findClaimableRun(deviceID string) *deviceRun {
+	var next *deviceRun
+	for _, run := range gw.deviceRuns {
+		if run.DeviceID != deviceID || run.status.Phase != phasePending || (next != nil && !run.expiresAt.Before(next.expiresAt)) {
+			continue
+		}
+		if _, free := gw.countSlots(deviceID, run.Tool, (*deviceRun).isActive); free {
+			next = run
+		}
+	}
+	return next
+}
+
+// wakeForClaimableRun leaves polls held while queued runs still wait for a slot or the GPU.
+func (gw *runGateway) wakeForClaimableRun(deviceID string) {
+	if dev, ok := gw.devices[deviceID]; ok && gw.findClaimableRun(deviceID) != nil {
+		dev.wakeWaits()
+	}
+}
+
+func (gw *runGateway) saveDeviceRun(run *deviceRun, phase string, leaseUntil time.Time) error {
+	record := run.runRecord
+	record.Phase, record.ExpiresAt, record.LeaseUntil = phase, run.expiresAt, leaseUntil
+	return gw.saveJSON(path.Join(run.name, recordFile), record)
+}
+
 func (gw *runGateway) dropDeviceRun(name string) {
 	if run, ok := gw.deviceRuns[name]; ok {
 		run.drop()
 		delete(gw.deviceRuns, name)
-		_ = gw.root.RemoveAll(name)
+		gw.removeRunFiles(name)
+		gw.wakeForClaimableRun(run.DeviceID)
 	}
+}
+
+// removeRunFiles also syncs the removal, so that a crash cannot bring an ended run back.
+func (gw *runGateway) removeRunFiles(name string) {
+	_ = gw.root.RemoveAll(name)
+	_ = gw.syncDir(".")
 }
 
 func (gw *runGateway) finishDeviceRun(run *deviceRun, phase, reason string) {
 	run.status = runStatusResponse{Phase: phase, Reason: reason}
 	run.expiresAt = time.Now().Add(runResultTTLSeconds * time.Second)
 	run.cancel()
+	gw.wakeForClaimableRun(run.DeviceID)
 	if phase == phaseSucceeded {
 		_ = gw.root.Remove(path.Join(run.name, "input"))
 		return
 	}
-	_ = gw.root.RemoveAll(run.name)
+	gw.removeRunFiles(run.name)
 	log.Printf("device run failed name=%q tool=%q device=%q reason=%q", run.name, run.Tool, run.DeviceID, reason) // #nosec G706 -- names are generated or validated and quoted
 }
 
 func (gw *runGateway) expireDeviceRuns() {
 	now := time.Now()
 	for name, run := range gw.deviceRuns {
+		dev := gw.devices[run.DeviceID] // nil only for a result that outlived its device
 		switch {
 		case run.status.Phase == phaseUploading || run.status.Phase == phaseSucceeded || run.isVerifying():
 		case run.status.Phase == phaseFailed:
@@ -646,7 +937,7 @@ func (gw *runGateway) expireDeviceRuns() {
 			gw.finishDeviceRun(run, phaseFailed, "DeadlineExceeded")
 		case run.status.Phase == phaseRunning && !now.Before(run.leaseUntil):
 			gw.finishDeviceRun(run, phaseFailed, "DeviceLost")
-		case run.status.Phase == phasePending && !gw.devices[run.DeviceID].isOnline(now):
+		case run.status.Phase == phasePending && !dev.isOnline(now) && (dev.Draining || !now.Before(run.leaseUntil)):
 			gw.finishDeviceRun(run, phaseFailed, "DeviceOffline")
 		}
 	}

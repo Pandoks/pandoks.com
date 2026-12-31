@@ -2,23 +2,30 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 const (
+	slowProbe  = 5 * time.Second
 	testRun    = "run-abc123"
 	testDevice = "dev-0123456789abcdef"
 	testBlend  = "BLENDER-v503"
@@ -26,7 +33,7 @@ const (
 
 var (
 	testImage     = "sha256:" + strings.Repeat("a", 64)
-	testContainer = strings.Repeat("c", 64)
+	testContainer = strings.Repeat("1", 64) // in slot 1
 )
 
 // TestMain lets the test binary stand in for the docker CLI found on PATH.
@@ -47,7 +54,17 @@ func fakeDocker(logPath string, args []string) int {
 	if args[0] == "--host" {
 		args = args[2:]
 	}
+	// A file per slot stands for its container, whose ID repeats the slot number.
+	slotFile := func(slot byte) string { return filepath.Join(filepath.Dir(logPath), "slot-"+string(slot)) }
+	last := args[len(args)-1]
 	switch args[0] {
+	case "ps":
+		if os.Getenv("FAKE_DOCKER") == "slow-ps" {
+			time.Sleep(slowProbe)
+		}
+		slots, _ := filepath.Glob(slotFile('*'))
+		_, _ = os.Stdout.WriteString(strings.Join(slots, "\n"))
+		return 0
 	case "context":
 		if os.Getenv("FAKE_DOCKER") == "context-fail" {
 			_, _ = os.Stderr.WriteString("invalid bind address format: foo://user:hunter2@example.com\n")
@@ -59,13 +76,22 @@ func fakeDocker(logPath string, args []string) int {
 		if os.Getenv("FAKE_DOCKER") == "create-fail" {
 			return 1
 		}
-		_, _ = os.Stdout.WriteString(testContainer + "\n")
+		name := args[slices.Index(args, "--name")+1]
+		slot := name[len(name)-1]
+		file, err := os.OpenFile(slotFile(slot), os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "Conflict. The container name %q is already in use by container\n", name)
+			return 1
+		}
+		_ = file.Close()
+		_, _ = os.Stdout.WriteString(strings.Repeat(string(slot), 64) + "\n")
 		return 0
 	case "rm":
 		if mode := os.Getenv("FAKE_DOCKER"); mode == "removing" || mode == "stuck" {
 			_, _ = os.Stderr.WriteString("removal of container is already in progress\n")
 			return 1
 		}
+		_ = os.Remove(slotFile(last[0]))
 		return 0
 	}
 
@@ -85,6 +111,7 @@ func fakeDocker(logPath string, args []string) int {
 		input, _ := io.ReadAll(os.Stdin)
 		_, _ = os.Stdout.Write(append([]byte("rendered "), input...))
 	}
+	_ = os.Remove(slotFile(last[0]))
 	return 0
 }
 
@@ -120,9 +147,12 @@ func installFakeDocker(t *testing.T, mode string) (host string, readCalls func()
 	}
 }
 
-func newTestRunner(server *httptest.Server) *runner {
-	r := newRunner(&config{Server: server.URL, ID: testDevice, Secret: strings.Repeat("b", 64), VideoImage: testImage, BlenderImage: testImage}, docker{})
-	r.http.Transport = server.Client().Transport
+func newTestRunner(t *testing.T, server *httptest.Server) *runner {
+	t.Helper()
+	r := newRunner(&config{ID: testDevice, Secret: strings.Repeat("b", 64), VideoImage: testImage, BlenderImage: testImage, CodingImage: testImage, Slots: 1}, docker{}, t.TempDir())
+	if server != nil {
+		r.cfg.Server, r.http.Transport = server.URL, server.Client().Transport
+	}
 	return r
 }
 
@@ -135,13 +165,14 @@ func TestRunJob(t *testing.T) {
 		wantCalls                 string
 	}{
 		{name: "uploads the container output", tool: "blender", input: testBlend, docker: "removing", wantOutput: "rendered " + testBlend, wantCalls: "create start"},
+		{name: "checks scripts", tool: "js-check", input: "import os", wantOutput: "rendered import os", wantCalls: "create start"},
 		{name: "container failure", tool: "video-frame", input: "clip", docker: "fail", wantError: "exit status 1", wantCalls: "create start rm"},
 		{name: "failed cleanup", tool: "video-frame", input: "clip", docker: "stuck", wantError: "removal of container is already in progress", wantCalls: "create start rm"},
 		{name: "lost lease stops the container", tool: "video-frame", input: "clip", docker: "hang", heartbeatStatus: http.StatusConflict, wantError: "heartbeat: HTTP 409", wantCalls: "create start rm"},
 		{name: "failed create removes nothing", tool: "video-frame", input: "clip", docker: "create-fail", wantError: "docker create", wantCalls: "create"},
 		{name: "oversized output", tool: "video-frame", input: "clip", docker: "flood", wantError: "too large", wantCalls: "create start rm"},
 		{name: "truncated input", tool: "video-frame", input: "clip", truncateInput: true, wantError: "unexpected EOF", wantCalls: "create start rm"},
-		{name: "blender refuses scripts", tool: "blender", input: "import os", wantError: "not a .blend"},
+		{name: "blender refuses scripts", tool: "blender", input: "import os", wantError: "not a .blend", wantCalls: "create rm"},
 		{name: "tool this device does not offer", tool: "blender-gpu", input: testBlend, wantError: "does not offer"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -177,6 +208,9 @@ func TestRunJob(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				output = string(data)
+				if r.ContentLength != int64(len(data)) {
+					t.Errorf("Content-Length = %d for %d bytes", r.ContentLength, len(data))
+				}
 				w.WriteHeader(http.StatusNoContent)
 			})
 			mux.HandleFunc("POST "+base+"/fail", func(w http.ResponseWriter, _ *http.Request) {
@@ -188,9 +222,9 @@ func TestRunJob(t *testing.T) {
 			server := httptest.NewTLSServer(mux)
 			defer server.Close()
 
-			r := newTestRunner(server)
+			r := newTestRunner(t, server)
 			r.docker = docker
-			err = r.runJob(t.Context(), job{Name: testRun, Tool: test.tool})
+			err = r.runJob(t.Context(), job{Name: testRun, Tool: test.tool}, time.Now())
 			if test.wantError == "" && err != nil || test.wantError != "" && (err == nil || !strings.Contains(err.Error(), test.wantError)) {
 				t.Fatalf("runJob error = %v, want %q", err, test.wantError)
 			}
@@ -198,6 +232,9 @@ func TestRunJob(t *testing.T) {
 			defer mu.Unlock()
 			if output != test.wantOutput || failed != (test.wantError != "") {
 				t.Fatalf("uploaded %q (want %q), reported failure = %t", output, test.wantOutput, failed)
+			}
+			if leftovers, err := os.ReadDir(r.outputDir); err != nil || len(leftovers) != 0 {
+				t.Errorf("leftover outputs = %v, %v", leftovers, err)
 			}
 
 			var calls []string
@@ -218,6 +255,106 @@ func TestRunJob(t *testing.T) {
 				t.Errorf("docker calls = %q, want %q", got, test.wantCalls)
 			}
 		})
+	}
+}
+
+func TestGPUJobWaitsForCleanup(t *testing.T) {
+	_, readCalls := installFakeDocker(t, "hang")
+	docker, err := findDocker(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	countCalls := func(name string) int { return strings.Count(strings.Join(readCalls(), "\n"), " "+name+" ") }
+	waitForStart := func(ctx context.Context, count int) {
+		for ctx.Err() == nil && countCalls("start") < count {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	waiting := make(chan struct{}, 10)
+	mux := http.NewServeMux()
+	base := "/api/runner/" + testDevice + "/runs/"
+	mux.HandleFunc("POST "+base+"run-deleted/heartbeat", func(w http.ResponseWriter, _ *http.Request) {
+		for range 2 {
+			select {
+			case <-ctx.Done():
+			case <-waiting:
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	mux.HandleFunc("POST "+base+"run-next/heartbeat", func(w http.ResponseWriter, _ *http.Request) {
+		waiting <- struct{}{}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET "+base+"{name}/input", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, testBlend) })
+	mux.HandleFunc("POST "+base+"{name}/fail", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+	first, second := newTestRunner(t, server), newTestRunner(t, server) // as in two processes with one pairing
+	for _, r := range []*runner{first, second} {
+		r.docker, r.cfg.GPU, r.cfg.Slots = docker, true, 2
+	}
+
+	var jobs sync.WaitGroup
+	jobs.Go(func() { _ = first.runJob(ctx, job{Name: "run-deleted", Tool: "blender-gpu"}, time.Now()) })
+	waitForStart(ctx, 1)
+	jobs.Go(func() { _ = second.runJob(ctx, job{Name: "run-next", Tool: "blender-gpu"}, time.Now()) })
+	waitForStart(ctx, 2)
+	cancel()
+	jobs.Wait()
+
+	var calls []string
+	for _, call := range readCalls()[1:] {
+		if name := strings.Fields(call)[2]; name != "create" {
+			calls = append(calls, name)
+		}
+	}
+	if got, want := strings.Join(calls, " "), "start rm start rm"; got != want {
+		t.Errorf("docker calls = %q, want %q", got, want)
+	}
+}
+
+func TestAbandonedContainerHoldsSlot(t *testing.T) {
+	_, readCalls := installFakeDocker(t, "")
+	docker, err := findDocker(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newTestRunner(t, nil)
+	r.docker, r.cfg.GPU = docker, true
+	if _, err := docker.createContainer(t.Context(), r.cfg, "blender-gpu"); err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		if err := docker.checkGPU(ctx, r.cfg); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("GPU check beside a GPU container = %v", err)
+		}
+
+		polls := 0
+		r.http.Transport = transport(func(*http.Request) (int, string, error) {
+			polls++
+			return http.StatusForbidden, "", nil
+		})
+		ctx, cancel = context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := r.poll(ctx, ctx); err != nil || polls != 0 {
+			t.Errorf("poll = %v after %d polls without a free slot", err, polls)
+		}
+		r.cfg.Slots = 2
+		if err := r.poll(t.Context(), t.Context()); !isRefused(err) || polls != 1 {
+			t.Errorf("poll = %v after %d polls with a free slot", err, polls)
+		}
+	})
+	for _, call := range readCalls() {
+		if strings.Contains(call, " rm ") || strings.Contains(call, " start ") {
+			t.Errorf("touched a container it did not create: %q", call)
+		}
 	}
 }
 
@@ -250,9 +387,12 @@ func checkIsolation(t *testing.T, tool, createArgs string) {
 	}
 
 	wantCommand := []string{"-i HOME=", "timeout --signal=KILL 2700"}
-	if tool == "video-frame" {
+	switch tool {
+	case "js-check":
+		wantCommand = append(wantCommand, "/usr/local/bin/node --input-type=module --check < /workspace/input")
+	case "video-frame":
 		wantCommand = append(wantCommand, "-protocol_whitelist file", "-format_whitelist mov,matroska,avi,mpegts")
-	} else {
+	default:
 		wantCommand = append(wantCommand, "--factory-startup --disable-autoexec")
 	}
 	for _, want := range wantCommand {
@@ -287,7 +427,7 @@ func TestFindDockerRefusesOtherEndpoints(t *testing.T) {
 }
 
 func TestGPUOnlyForGPUTool(t *testing.T) {
-	cfg := &config{VideoImage: testImage, BlenderImage: testImage, GPU: true}
+	cfg := &config{VideoImage: testImage, BlenderImage: testImage, CodingImage: testImage, GPU: true}
 	tools := cfg.tools()
 	if !slices.Contains(tools, "blender-gpu") {
 		t.Fatalf("tools = %q, want blender-gpu", tools)
@@ -300,6 +440,49 @@ func TestGPUOnlyForGPUTool(t *testing.T) {
 	}
 }
 
+func TestGPUNeedsTestRender(t *testing.T) {
+	for _, test := range []struct{ docker, wantError, wantCalls string }{
+		{docker: "", wantCalls: "create rm create start"},
+		{docker: "fail", wantError: "blender-gpu cannot render with CUDA here", wantCalls: "create rm create start rm"},
+	} {
+		_, readCalls := installFakeDocker(t, test.docker)
+		docker, err := findDocker(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = docker.checkContainers(t.Context(), &config{BlenderImage: testImage, GPU: true, Slots: 1})
+		if test.wantError == "" && err != nil || test.wantError != "" && (err == nil || !strings.Contains(err.Error(), test.wantError)) {
+			t.Errorf("checkContainers = %v, want %q", err, test.wantError)
+		}
+		var calls []string
+		for _, call := range readCalls()[1:] {
+			calls = append(calls, strings.Fields(call)[2])
+		}
+		if got := strings.Join(calls, " "); got != test.wantCalls {
+			t.Errorf("docker calls = %q, want %q", got, test.wantCalls)
+		}
+	}
+}
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+func TestFullDiskStopsContainer(t *testing.T) {
+	_, readCalls := installFakeDocker(t, "flood")
+	docker, err := findDocker(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = docker.runContainer(t.Context(), testContainer, "video-frame", http.NoBody, fullDisk{})
+	if err == nil || !strings.Contains(err.Error(), "no space left on device") {
+		t.Errorf("runContainer error = %v, want the write failure", err)
+	}
+	if calls := readCalls(); !strings.HasSuffix(calls[len(calls)-1], "rm --force --volumes "+testContainer) {
+		t.Errorf("the container was not removed: %q", calls)
+	}
+}
+
 func TestRedirectKeepsSecret(t *testing.T) {
 	redirected := false
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected = true }))
@@ -307,20 +490,340 @@ func TestRedirectKeepsSecret(t *testing.T) {
 	server := httptest.NewTLSServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
 	defer server.Close()
 
-	_, err := newTestRunner(server).register(t.Context(), "render-box")
+	_, err := newTestRunner(t, server).register(t.Context(), "render-box")
 	if err == nil || redirected {
 		t.Fatalf("register error = %v, followed redirect = %t", err, redirected)
 	}
 }
 
-func TestPollStopsWhenRevoked(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer server.Close()
+// transport answers requests inside a synctest bubble, where real connections would stop the fake clock.
+type transport func(*http.Request) (status int, body string, err error)
 
-	if err := newTestRunner(server).poll(t.Context()); !isRefused(err) {
-		t.Fatalf("poll error = %v, want a refusal", err)
+func (answer transport) RoundTrip(r *http.Request) (*http.Response, error) {
+	status, body, err := answer(r)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+}
+
+func TestPollPace(t *testing.T) {
+	installFakeDocker(t, "")
+	docker, err := findDocker(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		answers := []struct {
+			hold   time.Duration
+			status int
+			body   string
+		}{
+			{0, http.StatusNoContent, ""},                // no long-polling
+			{10 * time.Second, http.StatusNoContent, ""}, // idle for the whole hold
+			{time.Second, http.StatusOK, "{}"},           // woken
+			{time.Second, http.StatusServiceUnavailable, ""},
+			{time.Minute, 0, ""}, // stalled
+			{0, http.StatusForbidden, ""},
+		}
+		var polledAt []time.Duration
+		r := newTestRunner(t, nil)
+		r.docker = docker
+		r.http.Transport = transport(func(req *http.Request) (int, string, error) {
+			if got := req.Header.Get("Prefer"); got != "wait=10" {
+				t.Errorf("Prefer = %q", got)
+			}
+			answer := answers[len(polledAt)]
+			polledAt = append(polledAt, time.Since(started))
+			select {
+			case <-req.Context().Done():
+				return 0, "", req.Context().Err()
+			case <-time.After(answer.hold):
+				return answer.status, answer.body, nil
+			}
+		})
+
+		if err := r.poll(t.Context(), t.Context()); !isRefused(err) {
+			t.Fatalf("poll error = %v, want a refusal", err)
+		}
+		want := []time.Duration{0, 3 * time.Second, 13 * time.Second, 14 * time.Second, 17 * time.Second, 32 * time.Second}
+		if !slices.Equal(polledAt, want) {
+			t.Errorf("polled at %v, want %v", polledAt, want)
+		}
+	})
+}
+
+func TestPollRunsJobsInSlots(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		stop       func(cancel, drain func(), refuse *bool)
+		wantCancel bool
+		wantRefuse bool
+	}{
+		{name: "drain finishes jobs", stop: func(_, drain func(), _ *bool) { drain() }},
+		{name: "interrupt cancels jobs", stop: func(cancel, _ func(), _ *bool) { cancel() }, wantCancel: true},
+		{name: "revocation cancels jobs", stop: func(_, _ func(), refuse *bool) { *refuse = true }, wantCancel: true, wantRefuse: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			installFakeDocker(t, "")
+			docker, err := findDocker(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				accepting, drain := context.WithCancel(ctx)
+				defer drain()
+
+				var mu sync.Mutex
+				var refuse bool
+				var claimed, failed, canceled, drains int
+				finish := make(chan struct{})
+				r := newTestRunner(t, nil)
+				r.docker, r.cfg.Slots = docker, 3
+				r.http.Transport = transport(func(req *http.Request) (int, string, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					switch {
+					case strings.HasSuffix(req.URL.Path, "/next"):
+						if refuse {
+							return http.StatusForbidden, "", nil
+						}
+						if claimed-failed >= r.cfg.Slots {
+							t.Error("polled without a free slot")
+						}
+						if claimed == 5 {
+							return http.StatusNoContent, "", nil
+						}
+						claimed++
+						return http.StatusOK, fmt.Sprintf(`{"name":"run-%d","tool":"video-frame"}`, claimed), nil
+					case strings.HasSuffix(req.URL.Path, "/input"):
+						mu.Unlock()
+						defer mu.Lock()
+						select {
+						case <-req.Context().Done():
+							mu.Lock()
+							canceled++
+							mu.Unlock()
+							return 0, "", req.Context().Err()
+						case <-finish:
+							return http.StatusInternalServerError, "", nil
+						}
+					case strings.HasSuffix(req.URL.Path, "/fail"):
+						failed++
+					case strings.HasSuffix(req.URL.Path, "/drain"):
+						drains++
+					}
+					return http.StatusNoContent, "", nil
+				})
+				check := func(wantClaimed, wantFailed int) {
+					t.Helper()
+					synctest.Wait()
+					mu.Lock()
+					defer mu.Unlock()
+					if claimed != wantClaimed || failed != wantFailed {
+						t.Fatalf("claimed %d and ended %d jobs, want %d and %d", claimed, failed, wantClaimed, wantFailed)
+					}
+				}
+
+				stopped := make(chan error, 1)
+				go func() { stopped <- r.poll(ctx, accepting) }()
+				time.Sleep(5 * time.Second)
+				check(3, 0)
+				finish <- struct{}{}
+				check(4, 1)
+				finish <- struct{}{}
+				finish <- struct{}{}
+				time.Sleep(5 * time.Second)
+				check(5, 3)
+
+				mu.Lock()
+				test.stop(cancel, drain, &refuse)
+				mu.Unlock()
+				time.Sleep(5 * time.Second)
+				if !test.wantCancel {
+					check(5, 3)
+					close(finish)
+				}
+				check(5, 5)
+				if err := <-stopped; isRefused(err) != test.wantRefuse || (err != nil) != test.wantRefuse {
+					t.Errorf("poll error = %v, want a refusal: %t", err, test.wantRefuse)
+				}
+				if (drains == 1) == test.wantCancel {
+					t.Errorf("announced %d drains, want one only for a graceful stop", drains)
+				}
+				if (canceled == 2) != test.wantCancel {
+					t.Errorf("canceled %d of the 2 running jobs, want all: %t", canceled, test.wantCancel)
+				}
+			})
+		})
+	}
+}
+
+func TestSlowSlotProbe(t *testing.T) {
+	_, readCalls := installFakeDocker(t, "slow-ps")
+	docker, err := findDocker(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	t.Run("drain stops it without another poll", func(t *testing.T) {
+		accepting, drain := context.WithCancel(t.Context())
+		defer drain()
+		var posts []string
+		r := newTestRunner(t, nil)
+		r.docker = docker
+		r.http.Transport = transport(func(req *http.Request) (int, string, error) {
+			posts = append(posts, path.Base(req.URL.Path))
+			return http.StatusNoContent, "", nil
+		})
+		var drainedAt time.Time
+		go func() {
+			for !strings.Contains(strings.Join(readCalls(), "\n"), " ps ") {
+				time.Sleep(10 * time.Millisecond)
+			}
+			drainedAt = time.Now()
+			drain()
+		}()
+
+		err := r.poll(t.Context(), accepting)
+		if elapsed := time.Since(drainedAt); err != nil || !slices.Equal(posts, []string{"drain"}) || elapsed >= slowProbe {
+			t.Errorf("poll = %v %s after the drain, having sent %q, want only a drain at once", err, elapsed, posts)
+		}
+	})
+
+	t.Run("does not count towards the lease", func(t *testing.T) {
+		accepting, drain := context.WithCancel(t.Context())
+		defer drain()
+		r := newTestRunner(t, nil)
+		r.docker = docker
+		r.http.Transport = transport(func(req *http.Request) (int, string, error) {
+			if path.Base(req.URL.Path) != "next" {
+				return http.StatusNoContent, "", nil
+			}
+			drain()
+			return http.StatusOK, `{"name":"run-1","tool":"not-offered"}`, nil
+		})
+
+		logged.Reset()
+		err := r.poll(t.Context(), accepting)
+		// The logged duration starts with the lease.
+		match := regexp.MustCompile(`failed after (\S+):`).FindStringSubmatch(logged.String())
+		if err != nil || match == nil {
+			t.Fatalf("poll = %v, logged %q", err, logged.String())
+		}
+		if elapsed, err := time.ParseDuration(match[1]); err != nil || elapsed >= slowProbe {
+			t.Errorf("lease began %s before the job ended, %v, so it includes the slot probe", elapsed, err)
+		}
+	})
+}
+
+func TestDrainRunsJobClaimedMeanwhile(t *testing.T) {
+	installFakeDocker(t, "")
+	docker, err := findDocker(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		accepting, drain := context.WithTimeout(t.Context(), time.Second)
+		defer drain()
+		polls, ended := 0, false
+		drained := make(chan struct{})
+		r := newTestRunner(t, nil)
+		r.docker = docker
+		r.http.Transport = transport(func(req *http.Request) (int, string, error) {
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/next"):
+				polls++
+				select {
+				case <-req.Context().Done():
+					return 0, "", req.Context().Err()
+				case <-time.After(2 * time.Second):
+					return http.StatusOK, `{"name":"run-1","tool":"video-frame"}`, nil
+				}
+			case strings.HasSuffix(req.URL.Path, "/drain"):
+				close(drained)
+			case strings.HasSuffix(req.URL.Path, "/input"):
+				select {
+				case <-req.Context().Done():
+					t.Error("waited for the job before announcing the drain")
+				case <-drained:
+				}
+				return http.StatusInternalServerError, "", nil
+			case strings.HasSuffix(req.URL.Path, "/fail"):
+				ended = true
+			}
+			return http.StatusNoContent, "", nil
+		})
+
+		if err := r.poll(t.Context(), accepting); err != nil || polls != 1 || !ended {
+			t.Fatalf("poll = %v after %d polls, job ended = %t, want its one claimed job to end", err, polls, ended)
+		}
+	})
+}
+
+func TestHeartbeatKeepsLease(t *testing.T) {
+	const stalled = 0
+	for _, test := range []struct {
+		name      string
+		answer    func(elapsed time.Duration) int
+		wantUntil time.Duration
+	}{
+		{"brief outage", func(elapsed time.Duration) int {
+			if elapsed > 10*time.Second && elapsed < 30*time.Second {
+				return http.StatusBadGateway
+			}
+			return http.StatusNoContent
+		}, jobTimeout},
+		{"brief stall", func(elapsed time.Duration) int {
+			if elapsed == 10*time.Second {
+				return stalled
+			}
+			return http.StatusNoContent
+		}, jobTimeout},
+		{"no answer since the claim", func(time.Duration) int { return stalled }, deviceLease},
+		{"lasting outage", func(elapsed time.Duration) int {
+			if elapsed > 10*time.Second {
+				return http.StatusBadGateway
+			}
+			return http.StatusNoContent
+		}, 10*time.Second + deviceLease},
+		{"refusal", func(elapsed time.Duration) int {
+			if elapsed > 10*time.Second {
+				return http.StatusConflict
+			}
+			return http.StatusNoContent
+		}, 15 * time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				claimedAt := time.Now()
+				r := newTestRunner(t, nil)
+				r.http.Transport = transport(func(req *http.Request) (int, string, error) {
+					status := test.answer(time.Since(claimedAt))
+					if status == stalled {
+						<-req.Context().Done()
+						return 0, "", req.Context().Err()
+					}
+					return status, "", nil
+				})
+				ctx, stop := context.WithTimeout(t.Context(), jobTimeout)
+				defer stop()
+				ctx, cancel := context.WithCancelCause(ctx)
+				defer cancel(nil)
+
+				go r.heartbeat(ctx, "", claimedAt, cancel)
+				<-ctx.Done()
+				if got := time.Since(claimedAt); got != test.wantUntil {
+					t.Errorf("job ran for %s, want %s: %v", got, test.wantUntil, context.Cause(ctx))
+				}
+			})
+		})
 	}
 }
 
@@ -346,12 +849,41 @@ func TestValidate(t *testing.T) {
 		{"image flag", config{Server: "https://example.com", BlenderImage: "--privileged"}, false},
 		{"GPU without blender", config{Server: "https://example.com", VideoImage: testImage, GPU: true}, false},
 		{"other runtime", config{Server: "https://example.com", VideoImage: testImage, Runtime: "runc"}, false},
+		{"only a coding image", config{Server: "https://example.com", CodingImage: testImage}, true},
+		{"coding image tag", config{Server: "https://example.com", CodingImage: "workspace-coding:latest"}, false},
+		{"most slots", config{Server: "https://example.com", VideoImage: testImage, Slots: 4}, true},
+		{"too many slots", config{Server: "https://example.com", VideoImage: testImage, Slots: 5}, false},
+		{"negative slots", config{Server: "https://example.com", VideoImage: testImage, Slots: -1}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			test.cfg.Slots = cmp.Or(test.cfg.Slots, 1)
 			if err := test.cfg.validate(); (err == nil) != test.ok {
 				t.Fatalf("validate = %v, want ok = %t", err, test.ok)
 			}
 		})
+	}
+}
+
+func TestRunNeedsWritableOutputDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows ignores directory modes")
+	}
+	installFakeDocker(t, "")
+	path := filepath.Join(t.TempDir(), "pairing", "config.json")
+	file, err := createConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config{Server: "https://example.com", ID: testDevice, Secret: newSecret(), VideoImage: testImage, Slots: 1}
+	if err := errors.Join(cfg.save(file, path), os.Chmod(filepath.Dir(path), 0o500)); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(filepath.Dir(path), 0o700) }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := runCommand(ctx, []string{"--config", path}); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("run = %v, want a permission error", err)
 	}
 }
 
@@ -369,7 +901,7 @@ func TestSavedPairing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("an interrupted pairing blocks the next one: %v", err)
 	}
-	want := config{Server: "https://example.com", ID: testDevice, Secret: newSecret(), VideoImage: testImage}
+	want := config{Server: "https://example.com", ID: testDevice, Secret: newSecret(), VideoImage: testImage, Slots: 2}
 	if err := want.save(file, path); err != nil {
 		t.Fatal(err)
 	}
@@ -386,6 +918,14 @@ func TestSavedPairing(t *testing.T) {
 	}
 	if kept, _ := os.ReadFile(path); !bytes.Equal(saved, kept) {
 		t.Fatal("a second pairing changed the first")
+	}
+
+	withoutSlots := bytes.Replace(saved, []byte(`,"slots":2`), nil, 1)
+	if err := os.WriteFile(path, withoutSlots, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := loadConfig(path); err != nil || got.Slots != 1 {
+		t.Fatalf("a pairing from before slots existed = %v, %v, want 1 slot", got, err)
 	}
 
 	if runtime.GOOS == "windows" {

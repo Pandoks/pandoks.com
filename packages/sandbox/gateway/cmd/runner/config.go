@@ -16,7 +16,10 @@ import (
 	"strings"
 )
 
-const localServer = "http://localhost:18080"
+const (
+	localServer = "http://localhost:18080"
+	maxSlots    = 4
+)
 
 var (
 	deviceNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
@@ -33,8 +36,10 @@ type config struct {
 	Secret       string `json:"secret"`
 	VideoImage   string `json:"videoImage,omitzero"`
 	BlenderImage string `json:"blenderImage,omitzero"`
+	CodingImage  string `json:"codingImage,omitzero"`
 	GPU          bool   `json:"gpu,omitzero"`
 	Runtime      string `json:"runtime,omitzero"`
+	Slots        int    `json:"slots"`
 }
 
 func newSecret() string {
@@ -98,7 +103,7 @@ func loadConfig(path string) (*config, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := &config{}
+	cfg := &config{Slots: 1}
 	if err := json.Unmarshal(data, cfg, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("%s is not a valid pairing; delete it and pair again: %w", path, err)
 	}
@@ -130,9 +135,10 @@ func (cfg *config) validate() error {
 		return fmt.Errorf("--local-login must be one Tailscale login, such as alice@example.com, with %s", localServer)
 	case !isLocal && cfg.LocalLogin != "":
 		return fmt.Errorf("--local-login only works with %s; elsewhere Tailscale identifies you", localServer)
-	case cfg.VideoImage == "" && cfg.BlenderImage == "":
-		return errors.New("--video-image or --blender-image is required")
-	case cfg.VideoImage != "" && !imageRe.MatchString(cfg.VideoImage), cfg.BlenderImage != "" && !imageRe.MatchString(cfg.BlenderImage):
+	case cfg.VideoImage == "" && cfg.BlenderImage == "" && cfg.CodingImage == "":
+		return errors.New("--video-image, --blender-image or --coding-image is required")
+	case cfg.VideoImage != "" && !imageRe.MatchString(cfg.VideoImage), cfg.BlenderImage != "" && !imageRe.MatchString(cfg.BlenderImage),
+		cfg.CodingImage != "" && !imageRe.MatchString(cfg.CodingImage):
 		return errors.New("images must be local image IDs, sha256: and 64 lowercase hex digits")
 	case cfg.GPU && cfg.BlenderImage == "":
 		return errors.New("--gpu needs --blender-image")
@@ -140,8 +146,19 @@ func (cfg *config) validate() error {
 		return errors.New("--gpu needs an NVIDIA GPU, which Docker cannot reach on macOS")
 	case cfg.Runtime != "" && cfg.Runtime != "runsc":
 		return errors.New("--runtime must be runsc or left out")
+	case cfg.Slots < 1 || cfg.Slots > maxSlots:
+		return fmt.Errorf("--slots must be between 1 and %d", maxSlots)
 	}
 	return nil
+}
+
+// containerName is unique in Docker, so a slot stays taken across runner processes until its container is gone.
+func (cfg *config) containerName(slot string) string {
+	return "workspace-runner-" + cmp.Or(cfg.ID, "pairing") + "-" + slot
+}
+
+func (cfg *config) limits() string {
+	return fmt.Sprintf("%d job(s) at once with 2 CPUs and 4 GiB of memory each", cfg.Slots)
 }
 
 func (cfg *config) tools() []string {
@@ -154,6 +171,9 @@ func (cfg *config) tools() []string {
 	}
 	if cfg.GPU {
 		tools = append(tools, "blender-gpu")
+	}
+	if cfg.CodingImage != "" {
+		tools = append(tools, "js-check")
 	}
 	return tools
 }

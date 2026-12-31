@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -19,8 +20,12 @@ import (
 )
 
 const (
-	dockerTimeout  = time.Minute
-	maxStderrBytes = 4 << 10
+	dockerTimeout   = time.Minute
+	gpuCheckTimeout = 5 * time.Minute
+	slotInterval    = time.Second
+	maxStderrBytes  = 4 << 10
+
+	gpuCheck = "blender-gpu check" // never offered to the server
 
 	containerScript = `set -eu
 cat > /workspace/input
@@ -28,6 +33,18 @@ cat > /workspace/input
 [ ! -L /workspace/output-0001 ]
 [ -f /workspace/output-0001 ]
 exec cat /workspace/output-0001`
+
+	jsCheckScript = `/usr/local/bin/node --input-type=module --check < /workspace/input > /tmp/errors 2>&1
+status=$?
+case "${status}" in
+  0) echo 'Valid ES module syntax.' ;;
+  1) echo 'Invalid ES module syntax:' && cat /tmp/errors ;;
+  *) cat /tmp/errors >&2 && exit "${status}" ;;
+esac > /workspace/output-0001`
+
+	gpuCheckScene = `import bpy
+bpy.context.scene.cycles.samples = 1
+bpy.context.scene.render.resolution_percentage = 5`
 )
 
 var (
@@ -43,12 +60,13 @@ var ffmpegCommand = []string{
 	"/workspace/output-0001",
 }
 
-func blenderCommand(device string) []string {
-	return []string{
-		"blender", "--background", "--factory-startup", "--disable-autoexec", "--threads", "2",
-		"/workspace/input", "--engine", "CYCLES", "--render-format", "PNG", "--use-extension", "0",
+func blenderCommand(device string, scene ...string) []string {
+	command := []string{"blender", "--background", "--factory-startup", "--disable-autoexec", "--threads", "2"}
+	command = append(command, scene...)
+	return append(command,
+		"--engine", "CYCLES", "--render-format", "PNG", "--use-extension", "0",
 		"--render-output", "/workspace/output-####", "--render-frame", "1", "--", "--cycles-device", device,
-	}
+	)
 }
 
 type docker struct{ path, host string }
@@ -108,12 +126,17 @@ func (cfg *config) createArgs(tool string) []string {
 		args = append(args, "--runtime", cfg.Runtime)
 	}
 
-	image, command := cfg.BlenderImage, blenderCommand("CPU")
+	image, command := cfg.BlenderImage, blenderCommand("CPU", "/workspace/input")
 	switch tool {
+	case "js-check":
+		image, command = cfg.CodingImage, []string{"/bin/sh", "-c", jsCheckScript}
 	case "video-frame":
 		image, command = cfg.VideoImage, ffmpegCommand
 	case "blender-gpu":
-		command = blenderCommand("CUDA")
+		command = blenderCommand("CUDA", "/workspace/input")
+		args = append(args, "--gpus", "all")
+	case gpuCheck:
+		command = blenderCommand("CUDA", "--python-exit-code", "1", "--python-expr", gpuCheckScene)
 		args = append(args, "--gpus", "all")
 	}
 
@@ -130,6 +153,12 @@ func (d docker) checkContainers(ctx context.Context, cfg *config) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if tool == "blender-gpu" {
+			if err := d.checkGPU(ctx, cfg); err != nil {
+				return fmt.Errorf("%s cannot render with CUDA here: %w", tool, err)
+			}
+			continue
+		}
 		container, err := d.createContainer(ctx, cfg, tool)
 		if err != nil {
 			return fmt.Errorf("%s cannot run here: %w", tool, err)
@@ -141,8 +170,58 @@ func (d docker) checkContainers(ctx context.Context, cfg *config) error {
 	return nil
 }
 
+// checkGPU renders Blender's default scene, because Docker can grant a GPU that Blender cannot use.
+func (d docker) checkGPU(ctx context.Context, cfg *config) error {
+	container, err := d.createContainer(ctx, cfg, gpuCheck)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, gpuCheckTimeout)
+	defer cancel()
+	_, err = d.runContainer(ctx, container, gpuCheck, http.NoBody, io.Discard)
+	return err
+}
+
+// checkSlots keeps the runner from claiming jobs while containers of a crashed or second runner hold every slot.
+func (d docker) checkSlots(ctx context.Context, cfg *config) error {
+	output, err := d.query(ctx, "ps", "--all", "--filter", "name="+cfg.containerName(""), "--format", "{{.Names}}")
+	if err != nil {
+		return err
+	}
+	if names := strings.Fields(string(output)); len(names) >= cfg.Slots {
+		return fmt.Errorf("containers %q hold every slot; if no other workspace-runner is running, remove them with docker rm --force", names)
+	}
+	return nil
+}
+
+// createContainer waits for a free slot.
 func (d docker) createContainer(ctx context.Context, cfg *config, tool string) (string, error) {
-	output, err := d.output(ctx, cfg.createArgs(tool)...)
+	slots := cfg.Slots
+	if tool == "blender-gpu" || tool == gpuCheck {
+		slots = 1 // the only GPU slot, which other tools take last
+	}
+	for waiting := false; ; waiting = true {
+		var taken error
+		for slot := slots; slot > 0; slot-- {
+			container, err := d.createNamed(ctx, cfg, tool, cfg.containerName(strconv.Itoa(slot)))
+			if err == nil || !strings.Contains(err.Error(), "is already in use") {
+				return container, err
+			}
+			taken = err
+		}
+		if !waiting {
+			log.Printf("%s waits for a slot; if no other workspace-runner is running, remove the container with docker rm --force: %v", tool, taken)
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(slotInterval):
+		}
+	}
+}
+
+func (d docker) createNamed(ctx context.Context, cfg *config, tool, name string) (string, error) {
+	output, err := d.output(ctx, slices.Insert(cfg.createArgs(tool), 1, "--name", name)...)
 	if err != nil {
 		return "", err
 	}
@@ -160,7 +239,11 @@ func (d docker) removeContainer(ctx context.Context, container string) error {
 
 // output outlives a canceled ctx, so that a job never loses track of a container it created.
 func (d docker) output(ctx context.Context, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dockerTimeout)
+	return d.query(context.WithoutCancel(ctx), args...)
+}
+
+func (d docker) query(ctx context.Context, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, dockerTimeout)
 	defer cancel()
 	output, err := d.command(ctx, args...).Output()
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -169,25 +252,22 @@ func (d docker) output(ctx context.Context, args ...string) ([]byte, error) {
 	return output, err
 }
 
-func (d docker) runContainer(ctx context.Context, cfg *config, tool string, body io.ReadCloser) (output []byte, err error) {
-	input := bufio.NewReader(http.MaxBytesReader(nil, body, maxFileBytes))
-	if tool != "video-frame" {
-		magic, err := input.Peek(7)
-		if !isBlend(magic) {
-			return nil, errors.Join(errors.New("input is not a .blend file"), err)
-		}
-	}
-
-	container, err := d.createContainer(ctx, cfg, tool)
-	if err != nil {
-		return nil, err
-	}
+// runContainer returns the size of the output, which is only complete without an error, and removes the container.
+func (d docker) runContainer(ctx context.Context, container, tool string, body io.ReadCloser, output io.Writer) (size int64, err error) {
 	defer func() {
 		// NOTE: a successful start returns once --rm has removed the container, and removing it again can fail.
 		if err != nil {
 			err = errors.Join(err, d.removeContainer(ctx, container))
 		}
 	}()
+
+	input := bufio.NewReader(http.MaxBytesReader(nil, body, maxFileBytes))
+	if tool == "blender" || tool == "blender-gpu" {
+		magic, err := input.Peek(7)
+		if !isBlend(magic) {
+			return 0, errors.Join(errors.New("input is not a .blend file"), err)
+		}
+	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -198,20 +278,20 @@ func (d docker) runContainer(ctx context.Context, cfg *config, tool string, body
 	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return 0, err
 	}
 
-	output, err = io.ReadAll(http.MaxBytesReader(nil, stdout, maxFileBytes))
+	size, err = io.Copy(output, http.MaxBytesReader(nil, stdout, maxFileBytes))
 	if err != nil {
 		cancel()
 	}
 	if err := errors.Join(err, cmd.Wait()); err != nil {
-		return nil, fmt.Errorf("container failed: %w (stderr %q)", err, stderr.data)
+		return 0, fmt.Errorf("container failed: %w (stderr %q)", err, stderr.data)
 	}
-	return output, nil
+	return size, nil
 }
 
 func isBlend(magic []byte) bool {

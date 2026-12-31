@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -52,6 +54,7 @@ type runStatusResponse struct {
 	Phase    string `json:"phase"`
 	ExitCode *int   `json:"exitCode"`
 	Reason   string `json:"reason"`
+	Target   string `json:"target,omitzero"`
 }
 
 var (
@@ -98,6 +101,18 @@ type runRecord struct {
 	Parent       ownerReference `json:"parent"`
 	SuspensionID string         `json:"suspensionID"`
 	Unconfirmed  bool           `json:"unconfirmed"` // Kubernetes has not acknowledged the claim
+	Pool         string         `json:"pool"`        // policy that chose DeviceID, or the cluster when that is empty
+	Phase        string         `json:"phase"`       // of an accepted device run without output
+	ExpiresAt    time.Time      `json:"expiresAt"`
+	LeaseUntil   time.Time      `json:"leaseUntil"`
+}
+
+// target names where a pool placed a run, and is empty without a pool.
+func (record *runRecord) target() string {
+	if record.Pool == "" {
+		return ""
+	}
+	return cmp.Or(record.DeviceID, targetCluster)
 }
 
 type ownedRun struct {
@@ -110,9 +125,10 @@ type ownedRun struct {
 }
 
 type runView struct {
-	Name  string `json:"name"`
-	Tool  string `json:"tool"`
-	Phase string `json:"phase"`
+	Name   string `json:"name"`
+	Tool   string `json:"tool"`
+	Phase  string `json:"phase"`
+	Target string `json:"target,omitzero"`
 }
 
 func newRunGateway(kube *kubeClient, dataDir string, tools map[string]struct{}) (*runGateway, error) {
@@ -137,8 +153,8 @@ func newRunGateway(kube *kubeClient, dataDir string, tools map[string]struct{}) 
 	if err := gw.loadDevices(); err != nil {
 		return nil, fmt.Errorf("load devices: %w", err)
 	}
-	if err := gw.loadDeviceResults(); err != nil {
-		return nil, fmt.Errorf("load device results: %w", err)
+	if err := gw.loadDeviceRuns(); err != nil {
+		return nil, fmt.Errorf("load device runs: %w", err)
 	}
 	return gw, nil
 }
@@ -379,37 +395,68 @@ func (gw *runGateway) checkActiveRun(parent *runParent, record runRecord) error 
 	if parent.annotations[annotationSuspensionID] != record.SuspensionID {
 		return errSuspended
 	}
-	return gw.checkRun(parent, record)
+	if err := gw.checkRun(parent, record); err != nil || record.Pool == "" {
+		return err
+	}
+	return gw.checkRoute(parent, record)
 }
 
+// checkRun reports whether parent may see a run. Pooled runs outlive a changed assignment or a removed device, but not the grant.
 func (gw *runGateway) checkRun(parent *runParent, record runRecord) error {
 	if parent.annotations[annotationWorkspaceOwner] != record.Owner {
 		return errOwnerChanged
 	}
-	return gw.checkRoute(parent, record.Tool, record.DeviceID)
+	if record.Pool != "" && claimAllowsTool(parent.annotations, record.Tool) {
+		return nil
+	}
+	return gw.checkRoute(parent, record)
 }
 
-// checkRoute reports whether parent may still run tool on deviceID, or on the cluster when deviceID is empty.
-func (gw *runGateway) checkRoute(parent *runParent, tool, deviceID string) error {
-	assigned, pinned := parent.deviceByTool[tool]
-	_, enabled := gw.tools[tool]
-	if !claimAllowsTool(parent.annotations, tool) || (!pinned && !enabled) {
+// checkRoute reports whether parent may still run a tool where record placed it.
+func (gw *runGateway) checkRoute(parent *runParent, record runRecord) error {
+	route, assigned := parent.deviceByTool[record.Tool]
+	_, enabled := gw.tools[record.Tool]
+	onCluster := !assigned || record.target() == targetCluster
+	if !claimAllowsTool(parent.annotations, record.Tool) || (onCluster && !enabled) {
 		return errToolNotGranted
 	}
-	if assigned != deviceID {
+	if route != cmp.Or(record.Pool, record.DeviceID) {
 		return errRouteChanged
 	}
-	if !pinned {
+	if onCluster {
 		return nil
 	}
 
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
-	dev, ok := gw.devices[deviceID]
-	if !ok || dev.Owner != parent.annotations[annotationWorkspaceOwner] || !slices.Contains(dev.Tools, tool) {
+	dev, ok := gw.devices[record.DeviceID]
+	if !ok || dev.Owner != parent.annotations[annotationWorkspaceOwner] || !slices.Contains(dev.Tools, record.Tool) {
 		return errDeviceUnavailable
 	}
 	return nil
+}
+
+// checkTool reports whether parent may submit runs of tool, though its devices may be offline or busy.
+func (gw *runGateway) checkTool(parent *runParent, tool string) error {
+	route := parent.deviceByTool[tool]
+	if !isPool(route) {
+		return gw.checkRoute(parent, runRecord{Tool: tool, DeviceID: route})
+	}
+	if !claimAllowsTool(parent.annotations, tool) {
+		return errToolNotGranted
+	}
+	if _, enabled := gw.tools[tool]; enabled && route == poolDevicesOrCluster && slices.Contains(deviceTools, tool) {
+		return nil
+	}
+
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	for _, dev := range gw.devices {
+		if dev.Pooled && dev.Owner == parent.annotations[annotationWorkspaceOwner] && slices.Contains(dev.Tools, tool) {
+			return nil
+		}
+	}
+	return errPoolEmpty
 }
 
 func (gw *runGateway) getWorkspaceParent(ctx context.Context, name, uid string) (*runParent, error) {
@@ -563,7 +610,7 @@ func (gw *runGateway) handleListTools(w http.ResponseWriter, _ *http.Request, ca
 	tools := slices.AppendSeq(slices.Collect(maps.Keys(gw.tools)), maps.Keys(caller.deviceByTool))
 	slices.Sort(tools)
 	granted := slices.DeleteFunc(slices.Compact(tools), func(tool string) bool {
-		return gw.checkRoute(caller, tool, caller.deviceByTool[tool]) != nil
+		return gw.checkTool(caller, tool) != nil
 	})
 	writeJSON(w, http.StatusOK, map[string][]string{"tools": granted})
 	return nil
@@ -598,7 +645,7 @@ func (gw *runGateway) handleListRuns(w http.ResponseWriter, r *http.Request, cal
 		if err != nil {
 			return err
 		}
-		views = append(views, runView{Name: name, Tool: run.Tool, Phase: status.Phase})
+		views = append(views, runView{Name: name, Tool: run.Tool, Phase: status.Phase, Target: run.target()})
 	}
 	writeJSON(w, http.StatusOK, map[string][]runView{"runs": views})
 	return nil
@@ -609,8 +656,9 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 	if !isValidToolName(tool) {
 		return httpError{http.StatusBadRequest, "invalid tool name"}
 	}
-	deviceID, pinned := caller.deviceByTool[tool]
-	if _, enabled := gw.tools[tool]; !enabled && !pinned {
+	route, assigned := caller.deviceByTool[tool]
+	_, enabled := gw.tools[tool]
+	if !enabled && !assigned {
 		return httpError{http.StatusNotFound, "tool is not enabled"}
 	}
 	if !claimAllowsTool(caller.annotations, tool) {
@@ -619,7 +667,7 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 		}
 		return httpError{http.StatusForbidden, "sandbox claim is not authorized for tool"}
 	}
-	if err := gw.checkRoute(caller, tool, deviceID); err != nil {
+	if err := gw.checkTool(caller, tool); err != nil {
 		return err
 	}
 	shutdownAt, err := childShutdownTime(caller.shutdownTime)
@@ -634,12 +682,12 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 	if caller.isWorkspace() {
 		slot += "/" + tool
 	}
-	errBusy := func(name, assigned string) error {
+	errBusy := func(name string, other runRecord) error {
 		holder, advice := "sandbox claim already has an active or retained run", "wait for %[1]s to finish or delete it with sandbox-run delete %[1]s"
 		if caller.isWorkspace() {
 			holder = "workspace already has an active or retained run for this tool"
 		}
-		if assigned != deviceID {
+		if other.Pool == "" && other.DeviceID != route {
 			advice = "%[1]s started under the tool's previous assignment, so sandbox-run runs hides it; delete it with sandbox-run delete %[1]s"
 		}
 		return httpError{http.StatusConflict, holder + ": " + fmt.Sprintf(advice, name)}
@@ -647,9 +695,13 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 
 	runName := "run-" + strings.ToLower(rand.Text()[:16])
 	record := runRecord{
-		Tool: tool, DeviceID: deviceID, Parent: caller.ref,
+		Tool: tool, Parent: caller.ref,
 		Owner: caller.annotations[annotationWorkspaceOwner], SuspensionID: caller.annotations[annotationSuspensionID],
-		Unconfirmed: !pinned,
+	}
+	if isPool(route) {
+		record.Pool = route
+	} else {
+		record.DeviceID = route
 	}
 	gw.mu.Lock()
 	gw.expireDeviceRuns()
@@ -665,7 +717,7 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 			gw.dropDeviceRun(name)
 			continue
 		}
-		conflict = errBusy(name, run.DeviceID)
+		conflict = errBusy(name, run.runRecord)
 	}
 	if conflict == nil {
 		gw.inFlight[slot] = runName
@@ -703,7 +755,8 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 			return httpError{http.StatusConflict, name + " is still stopping; try again once its worker is gone"}
 		}
 		if !replaceable {
-			return errBusy(name, "")
+			other, _ := gw.readRecord(name)
+			return errBusy(name, other)
 		}
 		if err := gw.cancelWorker(r.Context(), name); err != nil {
 			return err
@@ -714,23 +767,38 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 		return err
 	}
 	if settling != "" {
-		return errBusy(settling, "")
+		other, _ := gw.readRecord(settling)
+		return errBusy(settling, other)
 	}
 
 	uploadCtx := r.Context()
 	var run *deviceRun
-	if pinned {
-		if run, err = gw.reserveDeviceRun(runName, record); err != nil {
+	if assigned {
+		forDevice := true
+		if record.Pool != "" {
+			if forDevice, err = peekDeviceInput(w, r, tool); err != nil {
+				return err
+			}
+		}
+		err = errPoolInput
+		if forDevice {
+			run, err = gw.reserveDeviceRun(runName, record)
+		}
+		if err != nil && (record.Pool != poolDevicesOrCluster || !enabled) {
 			return err
 		}
-		uploadCtx = run.ctx
+	}
+	if run != nil {
+		record, uploadCtx = run.runRecord, run.ctx
+	} else {
+		record.Unconfirmed = true
 	}
 	if err := gw.createRunDir(runName, record); err != nil {
 		return err
 	}
 	written, err := gw.writeFileAtomic(w, r.WithContext(uploadCtx), runName, "input", nil)
 	if err != nil {
-		if pinned && run.ctx.Err() != nil {
+		if run != nil && run.ctx.Err() != nil {
 			return errDeviceUnavailable
 		}
 		return err
@@ -745,12 +813,12 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 			return err
 		}
 	}
-	if pinned {
+	if run != nil {
 		if err := gw.queueDeviceRun(run); err != nil {
 			return err
 		}
 		cleanup = false
-		log.Printf("device run submitted name=%q tool=%q device=%q owner=%q bytes=%d", runName, tool, deviceID, caller.ref.Name, written) // #nosec G706 -- tool is validated DNS label and quoted
+		log.Printf("device run submitted name=%q tool=%q device=%q owner=%q bytes=%d", runName, tool, run.DeviceID, caller.ref.Name, written) // #nosec G706 -- tool is validated DNS label and quoted
 		writeJSON(w, http.StatusAccepted, map[string]string{"name": runName})
 		return nil
 	}
@@ -812,6 +880,7 @@ func (gw *runGateway) handleGetRun(w http.ResponseWriter, r *http.Request, calle
 	if err != nil {
 		return err
 	}
+	status.Target = run.target()
 	writeJSON(w, http.StatusOK, status)
 	return nil
 }
@@ -1023,6 +1092,26 @@ func childShutdownTime(parentShutdownRaw string) (time.Time, error) {
 	return shutdownAt, nil
 }
 
+// peekDeviceInput reports whether a device accepts the input: Blender runs Python scripts too, but only on the cluster.
+func peekDeviceInput(w http.ResponseWriter, r *http.Request, tool string) (bool, error) {
+	if tool != "blender" && tool != gpuTool {
+		return true, nil
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(transferTimeout))
+	input := bufio.NewReader(r.Body)
+	magic, err := input.Peek(7)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, httpError{http.StatusBadRequest, "incomplete request body"}
+	}
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{input, r.Body}
+	return slices.ContainsFunc([]string{"BLENDER", "\x28\xb5\x2f\xfd", "\x1f\x8b"}, func(prefix string) bool {
+		return bytes.HasPrefix(magic, []byte(prefix))
+	}), nil
+}
+
 type uploadBody struct {
 	io.ReadCloser
 	received func() bool
@@ -1232,8 +1321,10 @@ func (gw *runGateway) readRecord(name string) (runRecord, error) {
 	return record, nil
 }
 
-func (gw *runGateway) hasOutput(name string) (bool, error) {
-	_, err := gw.root.Stat(path.Join(name, "output"))
+func (gw *runGateway) hasOutput(name string) (bool, error) { return gw.hasFile(name, "output") }
+
+func (gw *runGateway) hasFile(name, fileName string) (bool, error) {
+	_, err := gw.root.Stat(path.Join(name, fileName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}

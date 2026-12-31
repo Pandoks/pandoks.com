@@ -10,13 +10,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"syscall"
 )
 
 const usageText = `Usage:
   workspace-runner                        Run jobs with the saved pairing
   workspace-runner run [--config PATH]    Same, for services and other config files (not on Windows)
-  workspace-runner pair --server URL --name NAME [--video-image ID] [--blender-image ID] [options]
+  workspace-runner pair --server URL --name NAME [--video-image ID] [--blender-image ID] [--coding-image ID] [options]
 
 Run "workspace-runner <pair|run> --help" for all options.
 `
@@ -30,7 +32,12 @@ func main() {
 		command, args = args[0], args[1:]
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	cancelSignals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	// NOTE: Windows sends SIGTERM when the console closes and kills the process seconds later, so jobs cannot finish there.
+	if command == "run" && runtime.GOOS != "windows" {
+		cancelSignals = cancelSignals[:1]
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), cancelSignals...)
 	defer stop()
 	var err error
 	switch command {
@@ -64,16 +71,22 @@ func runCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	docker, err := findDocker(ctx)
+	accepting, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
+	defer stop()
+	docker, err := findDocker(accepting)
 	if err != nil {
 		return err
 	}
-	if err := docker.checkContainers(ctx, cfg); err != nil {
+	r := newRunner(cfg, docker, filepath.Dir(*path))
+	if err := r.checkOutputDir(); err != nil {
+		return err
+	}
+	if err := docker.checkContainers(accepting, cfg); err != nil {
 		return err
 	}
 
-	log.Printf("%s is ready for %q from %s; press Ctrl-C to stop", cfg.ID, cfg.tools(), cfg.Server)
-	err = newRunner(cfg, docker).poll(ctx)
+	log.Printf("%s is ready for %q from %s, running up to %s; press Ctrl-C to stop", cfg.ID, cfg.tools(), cfg.Server, cfg.limits())
+	err = r.poll(ctx, accepting)
 	if status, ok := errors.AsType[statusError](err); ok && status.code == http.StatusForbidden {
 		return fmt.Errorf("the server refused this device: %w\nIf you revoked it, delete %s and pair again", err, *path)
 	}
@@ -89,7 +102,9 @@ func pairCommand(ctx context.Context, args []string) (err error) {
 	flags.StringVar(&cfg.LocalLogin, "local-login", "", "Tailscale login to act as, only with "+localServer)
 	flags.StringVar(&cfg.VideoImage, "video-image", "", "local workspace-video image ID (sha256:...), offers video-frame")
 	flags.StringVar(&cfg.BlenderImage, "blender-image", "", "local sandbox-blender image ID (sha256:...), offers blender")
-	flags.BoolVar(&cfg.GPU, "gpu", false, "also offer blender-gpu on this computer's NVIDIA GPUs")
+	flags.StringVar(&cfg.CodingImage, "coding-image", "", "local workspace-coding image ID (sha256:...), offers js-check")
+	flags.BoolVar(&cfg.GPU, "gpu", false, "also offer blender-gpu on this computer's NVIDIA GPUs, after a test render")
+	flags.IntVar(&cfg.Slots, "slots", 1, fmt.Sprintf("jobs to run at once, 1 to %d, each with up to 2 CPUs and 4 GiB of memory", maxSlots))
 	flags.StringVar(&cfg.Runtime, "runtime", "", "container runtime, runsc (gVisor) or empty for Docker's default")
 	if err := parseFlags(flags, args); err != nil {
 		return err
@@ -120,14 +135,14 @@ func pairCommand(ctx context.Context, args []string) (err error) {
 	if err := docker.checkContainers(ctx, cfg); err != nil {
 		return err
 	}
-	if cfg.ID, err = newRunner(cfg, docker).register(ctx, *name); err != nil {
+	if cfg.ID, err = newRunner(cfg, docker, filepath.Dir(*path)).register(ctx, *name); err != nil {
 		return fmt.Errorf("pair with %s: %w", cfg.Server, err)
 	}
 	if err := cfg.save(file, *path); err != nil {
 		return fmt.Errorf("save pairing, so revoke %s in My devices: %w", cfg.ID, err)
 	}
 
-	fmt.Printf("Paired %s as %s for %q.\nSaved to %s\nStart workspace-runner, then choose %s for a workspace's tools in the portal.\n", *name, cfg.ID, cfg.tools(), *path, *name)
+	fmt.Printf("Paired %s as %s for %q, running up to %s.\nSaved to %s\nStart workspace-runner, then choose %s for a workspace's tools in the portal.\n", *name, cfg.ID, cfg.tools(), cfg.limits(), *path, *name)
 	return nil
 }
 

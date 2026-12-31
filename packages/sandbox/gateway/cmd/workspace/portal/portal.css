@@ -528,7 +528,8 @@ pre {
 }
 
 #devices-status:empty,
-.devices:empty {
+.devices:empty,
+.devices:empty + #pool-hint {
   display: none;
 }
 
@@ -546,8 +547,21 @@ pre {
   overflow-wrap: anywhere;
 }
 
-.devices + .disclosure {
-  border-top: 0;
+.devices form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  grid-column: 2 / -1;
+  gap: 0.75rem 1rem;
+}
+
+.device-cost {
+  display: flex;
+  gap: 0.5rem;
+}
+
+#setup-steps {
+  display: grid;
+  gap: 1.5rem;
 }
 
 .steps .button:not(.quiet) {
@@ -673,6 +687,16 @@ textarea {
   font-weight: 600;
 }
 
+.choice-limit {
+  grid-column: 2;
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+.choice-limit:empty {
+  display: none;
+}
+
 .choice-text {
   grid-column: 2;
   font-size: var(--text-small);
@@ -684,8 +708,13 @@ textarea {
   gap: 0.75rem;
 }
 
-#launch-tools + .hint {
+#launch-tools + .hint,
+#launch-tools-custom > .placement-note {
   margin-top: 0.75rem;
+}
+
+.placement-note:empty {
+  display: none;
 }
 
 .resources {
@@ -710,6 +739,10 @@ dialog {
   border-radius: 0.875rem;
   background: var(--raised);
   color: inherit;
+}
+
+#tools-dialog {
+  width: min(44rem, calc(100vw - 2rem));
 }
 
 dialog::backdrop {

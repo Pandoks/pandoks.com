@@ -335,12 +335,18 @@
               Agents start workers only when they need them. Each tool runs one job at a time with
               one input and one output, up to 256 MiB each. You can change access later.
             </p>
-            <div class="choices">
+            <div
+              id="launch-placements"
+              class="choices"
+              role="radiogroup"
+              aria-label="Where tools run"
+            >
               <label class="choice">
                 <input
                   id="launch-tools-automatic"
                   type="radio"
-                  name="tool-mode"
+                  name="launch-placement"
+                  value="cluster"
                   autocomplete="off"
                   checked
                 />
@@ -348,19 +354,40 @@
                 <span id="launch-tools-default" class="choice-text muted"></span>
               </label>
               <label class="choice">
-                <input type="radio" name="tool-mode" autocomplete="off" />
+                <input
+                  type="radio"
+                  name="launch-placement"
+                  value="devices-or-cluster"
+                  autocomplete="off"
+                />
+                <span class="choice-name">My pool, then the shared cluster</span>
+                <span class="choice-text muted">
+                  Every tool, on your own devices when one is free and on the shared cluster
+                  otherwise.
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="launch-placement" value="devices" autocomplete="off" />
+                <span class="choice-name">Only my pool</span>
+                <span class="choice-text muted">
+                  Every tool your devices can run. Jobs never run on the shared cluster.
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="launch-placement" value="custom" autocomplete="off" />
                 <span class="choice-name">Choose tools</span>
                 <span class="choice-text muted">
-                  Turn each one on or off, or run some on your own computer.
+                  Turn each one on or off and set where it runs.
                 </span>
               </label>
             </div>
             <fieldset id="launch-tools-custom" disabled hidden>
+              <p id="launch-placement-note" class="placement-note" role="status"></p>
               <div id="launch-tools" class="choices" role="group" aria-label="Tools"></div>
               <p class="hint">
-                Tools run on the shared cluster unless you choose one of your own computers. Pair
-                one in
-                <a href="#devices">My devices</a>.
+                Your pool is the devices you add to it in <a href="#devices">My devices</a>. The
+                workspace and its job files stay on the shared cluster wherever tools run, and its
+                operators can read them.
               </p>
             </fieldset>
           </fieldset>
@@ -485,13 +512,21 @@
       <article id="devices" hidden>
         <h1 id="devices-heading" tabindex="-1">My devices</h1>
         <p>
-          Run Blender and video jobs on your own computer. Only you can see and choose these
-          devices. Your agents and project files stay in the workspace. Each job sends one input
-          file and returns one output file.
+          Run workspace tools on your own computers. Only you can see and choose these devices.
+          Agents can ask only for tools you turned on. They get no shell, files or credentials from
+          a device.
+        </p>
+        <p class="hint">
+          Your workspace and job files stay on the shared cluster, and its operators can read them.
+          Each job sends a device one input file and returns one output file.
         </p>
         <p id="devices-status" role="status">Loading devices</p>
         <p id="devices-error" class="error" role="alert"></p>
         <ul id="device-list" class="devices" aria-label="Paired devices"></ul>
+        <p id="pool-hint" class="hint">
+          Pool jobs go to the cheapest free device, then to the least busy one. Costs only set that
+          order. Nobody is billed.
+        </p>
 
         <details id="setup" class="disclosure">
           <summary>Add a device</summary>
@@ -526,6 +561,18 @@
               />
               <p id="setup-name-hint" class="hint">Lowercase letters, digits and hyphens.</p>
             </div>
+            <div class="field">
+              <label for="setup-slots">Jobs at once</label>
+              <select id="setup-slots" autocomplete="off" aria-describedby="setup-slots-hint">
+                <option>1</option>
+                <option>2</option>
+                <option>3</option>
+                <option>4</option>
+              </select>
+              <p id="setup-slots-hint" class="hint">
+                Each job can use 2 CPUs and 4 GiB of memory. GPU jobs run one at a time.
+              </p>
+            </div>
           </div>
           <fieldset>
             <legend>Tools on this device</legend>
@@ -533,13 +580,18 @@
               <label class="choice">
                 <input id="setup-video" type="checkbox" autocomplete="off" checked />
                 <span class="choice-name">Video frame</span>
-                <span class="choice-text muted">Uses the workspace-video image.</span>
+                <span class="choice-text muted">Saves the first frame of a video.</span>
               </label>
               <label class="choice">
                 <input id="setup-blender" type="checkbox" autocomplete="off" checked />
                 <span class="choice-name">Blender</span>
+                <span class="choice-text muted"> Renders packed .blend files on the CPU. </span>
+              </label>
+              <label class="choice">
+                <input id="setup-coding" type="checkbox" autocomplete="off" />
+                <span class="choice-name">JS check</span>
                 <span class="choice-text muted">
-                  Renders packed .blend files on the CPU. Uses the sandbox-blender image.
+                  Checks a JavaScript module for syntax errors without running it.
                 </span>
               </label>
               <label id="setup-gpu-choice" class="choice">
@@ -553,37 +605,17 @@
           </fieldset>
           <p id="setup-problem" class="error" role="status"></p>
 
-          <ol id="setup-steps" class="steps">
-            <li>
-              <div class="step-title">
-                <p>
-                  Use an untagged device signed in to Tailscale as <strong id="setup-user"></strong>
-                </p>
-              </div>
-              <p class="hint">
-                A laptop, desktop or bare metal server works. Start Docker on it with Linux
-                containers.
-              </p>
-            </li>
-            <li>
-              <div class="step-title">
-                <p>Check that Docker has the tool images</p>
-                <button type="button" class="button quiet" data-copy="setup-images">
-                  <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
-                  <span>Copy</span>
-                </button>
-              </div>
-              <pre id="setup-images" tabindex="0" aria-label="Image check command"></pre>
-              <p class="hint">
-                Each command should print an ID that starts with <code>sha256:</code>. If yours have
-                other names, change them here and in the pair command.
-              </p>
-              <details class="disclosure">
-                <summary>Build a missing image</summary>
-                <div class="tool-title">
+          <div id="setup-steps">
+            <p>
+              Use an untagged device signed in to Tailscale as <strong id="setup-user"></strong>,
+              with Docker running Linux containers.
+            </p>
+            <ol class="steps">
+              <li>
+                <div class="step-title">
                   <p>
-                    In <span data-setup-shell></span>, run this from the root of a
-                    <code>pandoks.com</code> checkout you trust
+                    Build the tool images from the root of a <code>pandoks.com</code> checkout you
+                    trust
                   </p>
                   <button type="button" class="button quiet" data-copy="setup-build">
                     <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
@@ -591,56 +623,54 @@
                   </button>
                 </div>
                 <pre id="setup-build" tabindex="0" aria-label="Image build command"></pre>
+                <p class="hint">Skip this if this device already has them.</p>
                 <p id="setup-build-windows" class="hint">
                   Clone with <code>git clone -c core.autocrlf=false</code> so the scripts in the
                   images keep Linux line endings.
                 </p>
-              </details>
-            </li>
-            <li>
-              <div class="step-title">
-                <p>Download the runner to your Downloads folder</p>
-              </div>
-              <a id="setup-download" class="button" download></a>
-              <p id="setup-unsigned" class="hint"></p>
-            </li>
-            <li>
-              <div class="step-title">
-                <p>Pair it once in <span data-setup-shell></span></p>
-                <button type="button" class="button quiet" data-copy="setup-pair">
-                  <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
-                  <span>Copy</span>
-                </button>
-              </div>
-              <pre id="setup-pair" tabindex="0" aria-label="Pair command"></pre>
-              <p class="hint">
-                The runner creates its own key and keeps it on the device. You never need to copy or
-                paste it. The device then appears in the list above.
-              </p>
-            </li>
-            <li>
-              <div class="step-title">
-                <p>Start the runner</p>
+              </li>
+              <li>
+                <div class="step-title">
+                  <p>Download the runner to your Downloads folder</p>
+                </div>
+                <a id="setup-download" class="button" download></a>
+                <p id="setup-unsigned" class="hint"></p>
+              </li>
+              <li>
+                <div class="step-title">
+                  <p>Pair and start it in <span data-setup-shell></span></p>
+                  <button type="button" class="button quiet" data-copy="setup-pair">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <pre id="setup-pair" tabindex="0" aria-label="Pair and start command"></pre>
+                <p class="hint">
+                  The runner creates its own key and keeps it on the device, so there is nothing to
+                  paste. Keep this terminal open. The device goes offline when the runner stops.
+                </p>
+              </li>
+              <li>
+                <div class="step-title">
+                  <p>When the device appears above, turn on <strong>In my pool</strong></p>
+                </div>
+                <p class="hint">
+                  Then choose a pool option under Tools in <strong>New workspace</strong> or
+                  <strong>Edit tools</strong>. You can also set a tool to this device only.
+                </p>
+              </li>
+            </ol>
+            <div>
+              <div class="tool-title">
+                <p>To start it again later, run only this</p>
                 <button type="button" class="button quiet" data-copy="setup-run">
                   <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
                   <span>Copy</span>
                 </button>
               </div>
-              <pre id="setup-run" tabindex="0" aria-label="Run command"></pre>
-              <p class="hint">
-                Keep this terminal open. The device goes offline when the runner stops. After a
-                restart, run this command again. You don't need to pair again.
-              </p>
-            </li>
-            <li>
-              <div class="step-title">
-                <p>
-                  Choose the device for each tool in <strong>New workspace</strong> or
-                  <strong>Edit tools</strong>
-                </p>
-              </div>
-            </li>
-          </ol>
+              <pre id="setup-run" tabindex="0" aria-label="Start command"></pre>
+            </div>
+          </div>
         </details>
       </article>
     </main>
@@ -678,7 +708,44 @@
           Turning a tool off or moving it can cancel active jobs and block access to previous
           results. Save your results first.
         </p>
+        <div
+          id="edit-placements"
+          class="choices"
+          role="radiogroup"
+          aria-label="Where the tools that are on run"
+        >
+          <label class="choice">
+            <input type="radio" name="edit-placement" value="cluster" autocomplete="off" checked />
+            <span class="choice-name">Shared cluster</span>
+            <span class="choice-text muted">Runs every tool that is on there.</span>
+          </label>
+          <label class="choice">
+            <input
+              type="radio"
+              name="edit-placement"
+              value="devices-or-cluster"
+              autocomplete="off"
+            />
+            <span class="choice-name">My pool, then the shared cluster</span>
+            <span class="choice-text muted">Uses your own devices when one is free.</span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="edit-placement" value="devices" autocomplete="off" />
+            <span class="choice-name">Only my pool</span>
+            <span class="choice-text muted">Jobs never run on the shared cluster.</span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="edit-placement" value="custom" autocomplete="off" />
+            <span class="choice-name">Set each tool</span>
+            <span class="choice-text muted">Choose where each one runs below.</span>
+          </label>
+        </div>
+        <p id="edit-placement-note" class="placement-note" role="status"></p>
         <div id="tool-choices" class="choices" role="group" aria-label="Tools"></div>
+        <p class="hint">
+          The workspace and its job files stay on the shared cluster wherever tools run, and its
+          operators can read them.
+        </p>
         <p class="hint">
           A custom image needs the <code>sandbox-run</code> client, curl and jq to use tools.
         </p>
@@ -700,10 +767,11 @@
       <form novalidate>
         <h2 id="device-dialog-heading">Remove <span id="device-target"></span>?</h2>
         <p>
-          Removing this device cancels its jobs and deletes its saved results from the gateway.
-          Download any results you need first. To pair again, delete the pairing file at the
-          location printed by the runner.
+          Removing this device stops its unfinished jobs. It also deletes saved results from tools
+          you set to this device, so download those first. Results of finished pool jobs stay
+          available in their workspace.
         </p>
+        <p>To pair again, delete the pairing file at the location printed by the runner.</p>
         <div id="device-uses">
           <p>
             These tools stop working until you choose where they run in <strong>Edit tools</strong>.
@@ -821,6 +889,7 @@
         <label class="choice">
           <input type="checkbox" />
           <span class="choice-name"></span>
+          <span class="choice-limit"></span>
           <span class="choice-text muted"></span>
         </label>
         <div class="field">
@@ -836,10 +905,33 @@
         <svg class="icon" aria-hidden="true"><use /></svg>
         <div>
           <strong></strong>
+          <p class="device-state"></p>
           <p class="hint"></p>
           <code class="muted"></code>
         </div>
         <button type="button" class="button danger">Remove</button>
+        <form>
+          <label class="choice">
+            <input name="pooled" type="checkbox" autocomplete="off" />
+            <span class="choice-name">In my pool</span>
+            <span class="choice-text muted"></span>
+          </label>
+          <div class="field">
+            <label>Cost in cents per hour</label>
+            <div class="device-cost">
+              <input
+                name="cost"
+                type="number"
+                min="0"
+                max="1000000"
+                step="1"
+                required
+                autocomplete="off"
+              />
+              <button class="button" hidden>Save</button>
+            </div>
+          </div>
+        </form>
       </li>
     </template>
 

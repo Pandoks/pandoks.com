@@ -51,8 +51,12 @@ func fakeSandboxRun(args []string) int {
 		fmt.Printf(`{"tools":%s}`, tools)
 	case "--detach ml-gpu /workspace/train.py":
 		fmt.Println("run-abc123")
+	case "--detach js-check /workspace/app.mjs":
+		fmt.Println("run-pool1")
 	case "runs":
-		fmt.Print(`{"runs":[{"name":"run-abc123","tool":"ml-gpu","phase":"Running"}]}`)
+		fmt.Print(`{"runs":[{"name":"run-abc123","tool":"ml-gpu","phase":"Running"},{"name":"run-pool1","tool":"js-check","phase":"Pending","target":"dev-abc123"}]}`)
+	case "status run-pool1":
+		fmt.Print(`{"phase":"Pending","exitCode":null,"reason":"","target":"dev-abc123"}`)
 	case "status run-abc123":
 		fmt.Print(`{"phase":"Running","exitCode":null,"reason":""}`)
 	case "output run-abc123 /workspace/model.bin":
@@ -172,7 +176,7 @@ func TestFollowsTheOwnersToolGrants(t *testing.T) {
 }
 
 func TestStartsAndFollowsARunWithoutDeletingIt(t *testing.T) {
-	client := startClient(t, `["ml-gpu"]`)
+	client := startClient(t, `["js-check","ml-gpu"]`)
 
 	for _, step := range []struct {
 		tool      string
@@ -181,8 +185,10 @@ func TestStartsAndFollowsARunWithoutDeletingIt(t *testing.T) {
 		isError   bool
 	}{
 		{"ml-gpu", map[string]any{"input": "/workspace/train.py"}, `{"name":"run-abc123"}`, false},
-		{"list_runs", nil, `{"runs":[{"name":"run-abc123","phase":"Running","tool":"ml-gpu"}]}`, false},
+		{"js-check", map[string]any{"input": "/workspace/app.mjs"}, `{"name":"run-pool1"}`, false},
+		{"list_runs", nil, `{"runs":[{"name":"run-abc123","phase":"Running","tool":"ml-gpu"},{"name":"run-pool1","phase":"Pending","target":"dev-abc123","tool":"js-check"}]}`, false},
 		{"run_status", map[string]any{"name": "run-abc123"}, `{"exitCode":null,"phase":"Running","reason":""}`, false},
+		{"run_status", map[string]any{"name": "run-pool1"}, `{"exitCode":null,"phase":"Pending","reason":"","target":"dev-abc123"}`, false},
 		{"save_output", map[string]any{"name": "run-abc123", "path": "/workspace/model.bin"}, `{"path":"/workspace/model.bin"}`, false},
 		{"ml-gpu", map[string]any{"input": "workspace/train.py"}, `path must be absolute: "workspace/train.py"`, true},
 		{"save_output", map[string]any{"name": "run-abc123", "path": "workspace/model.bin"}, `path must be absolute: "workspace/model.bin"`, true},
@@ -197,8 +203,10 @@ func TestStartsAndFollowsARunWithoutDeletingIt(t *testing.T) {
 	}
 
 	want := `--detach ml-gpu /workspace/train.py
+--detach js-check /workspace/app.mjs
 runs
 status run-abc123
+status run-pool1
 output run-abc123 /workspace/model.bin
 status run-gone
 `

@@ -1,7 +1,14 @@
 /** @typedef {{ default: string, min: string, max: string }} Bounds */
 /** @typedef {{ name: string, image: string, cpu: Bounds, memory: Bounds, storage: Bounds }} Profile */
 /** @typedef {{ user: string, profiles: Profile[], hardware: string[], tools: string[], imageRegistries: string[] }} Options */
-/** @typedef {{ id: string, name: string, tools: string[], online: boolean }} Device */
+/**
+ * @typedef {{
+ *   id: string, name: string, tools: string[], online: boolean, pooled: boolean, costPerHour: number,
+ *   slots: number, busy: number
+ * }} Device
+ */
+/** @typedef {'cluster' | 'devices-or-cluster' | 'devices' | 'custom'} Placement */
+/** @typedef {{ placements: HTMLElement, choices: HTMLElement, note: HTMLElement }} ToolForm */
 /** @typedef {'starting' | 'running' | 'suspending' | 'suspended' | 'deleting'} State */
 /**
  * @typedef {{
@@ -19,6 +26,13 @@ const WORKSPACES_PATH = '/api/workspaces';
 const DEVICES_PATH = '/api/devices';
 const OWNER_HEADER = 'Workspace-Owner';
 const LOCAL_ORIGIN = 'http://localhost:18080';
+const DEVICE_TOOLS = ['js-check', 'blender', 'blender-gpu', 'video-frame'];
+
+/** @type {Record<string, string>} */
+const POOL_ROUTES = {
+  'devices-or-cluster': 'My pool, then the shared cluster',
+  devices: 'Only my pool'
+};
 
 /** @type {Record<string, number>} */
 const UNITS_PER_WHOLE = { m: 1000, '': 1, Mi: 1024, Gi: 1 };
@@ -52,8 +66,13 @@ const TOOLS = {
   'blender-gpu': {
     label: 'Blender GPU',
     text: 'Renders a packed .blend file on a GPU. Waits until a GPU node is free.',
-    deviceText: "Renders a packed .blend file on your device's NVIDIA GPU.",
+    deviceText: 'Renders a packed .blend file on an NVIDIA GPU.',
     command: 'sandbox-run blender-gpu scene.blend render.png'
+  },
+  'js-check': {
+    label: 'JS check',
+    text: 'Checks a JavaScript module for syntax errors without running it.',
+    command: 'sandbox-run js-check module.mjs report.txt'
   },
   'ml-gpu': {
     label: 'ML GPU',
@@ -156,6 +175,8 @@ const launch = {
   tools: find(document, '#launch-tools', HTMLElement),
   automaticTools: find(document, '#launch-tools-automatic', HTMLInputElement),
   defaultTools: find(document, '#launch-tools-default', HTMLElement),
+  placements: find(document, '#launch-placements', HTMLElement),
+  placementNote: find(document, '#launch-placement-note', HTMLElement),
   customTools: find(document, '#launch-tools-custom', HTMLFieldSetElement),
   name: find(document, '#launch-name', HTMLInputElement),
   keys: find(document, '#launch-keys', HTMLTextAreaElement),
@@ -187,6 +208,8 @@ const setup = {
   os: find(document, '#setup-os', HTMLSelectElement),
   arch: find(document, '#setup-arch', HTMLSelectElement),
   name: find(document, '#setup-name', HTMLInputElement),
+  slots: find(document, '#setup-slots', HTMLSelectElement),
+  coding: find(document, '#setup-coding', HTMLInputElement),
   video: find(document, '#setup-video', HTMLInputElement),
   blender: find(document, '#setup-blender', HTMLInputElement),
   gpu: find(document, '#setup-gpu', HTMLInputElement),
@@ -194,7 +217,6 @@ const setup = {
   problem: find(document, '#setup-problem', HTMLElement),
   steps: find(document, '#setup-steps', HTMLElement),
   user: find(document, '#setup-user', HTMLElement),
-  images: find(document, '#setup-images', HTMLElement),
   build: find(document, '#setup-build', HTMLElement),
   buildWindows: find(document, '#setup-build-windows', HTMLElement),
   download: find(document, '#setup-download', HTMLAnchorElement),
@@ -218,6 +240,19 @@ const toolsSubmit = find(toolsDialog, 'button:not([type])', HTMLButtonElement);
 const keysSubmit = find(keysDialog, 'button:not([type])', HTMLButtonElement);
 const deleteSubmit = find(deleteDialog, 'button:not([type])', HTMLButtonElement);
 const deviceSubmit = find(deviceDialog, 'button:not([type])', HTMLButtonElement);
+
+/** @type {ToolForm} */
+const launchTools = {
+  placements: launch.placements,
+  choices: launch.tools,
+  note: launch.placementNote
+};
+/** @type {ToolForm} */
+const editTools = {
+  placements: find(document, '#edit-placements', HTMLElement),
+  choices: toolChoices,
+  note: find(document, '#edit-placement-note', HTMLElement)
+};
 
 /** @type {Options | undefined} */
 let options;
@@ -368,8 +403,47 @@ function getTool(tool) {
   return TOOLS[tool] ?? { label: tool, text: '', command: `sandbox-run ${tool} input output` };
 }
 
-/** @param {string} id */
-function getDestination(id) {
+/** @param {string} tool */
+function isClusterTool(tool) {
+  return Boolean(options?.tools.includes(tool));
+}
+
+/** @param {string} route */
+function isPinned(route) {
+  return route !== '' && !Object.hasOwn(POOL_ROUTES, route);
+}
+
+/**
+ * @param {string} route
+ * @param {string} tool
+ */
+function getPoolText(route, tool) {
+  if (!devices) return "Can't check your devices now.";
+  const members = devices.filter((device) => device.pooled && device.tools.includes(tool));
+  const online = members.filter((device) => device.online).map(({ name }) => name);
+  if (online.length > 0) {
+    return `Online now: ${online.join(', ')}. ${
+      route === 'devices'
+        ? 'If none has a free slot, runs fail. They never move to the shared cluster.'
+        : 'If none has a free slot, runs use the shared cluster.'
+    }`;
+  }
+
+  const problem =
+    members.length > 0
+      ? 'Every device in your pool that offers this tool is offline.'
+      : 'No device in your pool offers this tool.';
+  return route === 'devices'
+    ? `${problem} Runs fail until one is online.`
+    : `${problem} Runs use the shared cluster.`;
+}
+
+/**
+ * @param {string} id
+ * @param {string} tool
+ */
+function getDestination(id, tool) {
+  if (!isPinned(id)) return { label: POOL_ROUTES[id], text: getPoolText(id, tool) };
   if (!devices) {
     return { label: 'Private device (status unavailable)', text: "Can't check this device now." };
   }
@@ -439,7 +513,7 @@ function renderList(current) {
 /** @param {Workspace} workspace */
 function renderTools({ tools, deviceByTool = {} }) {
   const destinations = tools.map(
-    (name) => deviceByTool[name] && getDestination(deviceByTool[name])
+    (name) => deviceByTool[name] && getDestination(deviceByTool[name], name)
   );
   const rendered = JSON.stringify([tools, destinations]);
   detail.toolsEmpty.hidden = tools.length > 0;
@@ -534,11 +608,16 @@ function renderDevices() {
       const device = devices?.find((candidate) => candidate.id === id);
       if (device) openDeviceDialog(device);
     });
+    handleDeviceSettings(find(item, 'form', HTMLFormElement), id);
     return item;
   });
 
   for (const [index, device] of current.entries()) {
     const item = items[index];
+    const form = find(item, 'form', HTMLFormElement);
+    const pooled = find(form, '[name="pooled"]', HTMLInputElement);
+    const cost = find(form, '[name="cost"]', HTMLInputElement);
+    const isSaving = pendingPaths.has(`${DEVICES_PATH}/${device.id}`);
     const state = device.online ? 'Online' : 'Offline';
     item.dataset.state = state.toLowerCase();
     find(item, 'use', SVGUseElement).setAttribute(
@@ -547,12 +626,75 @@ function renderDevices() {
     );
     setText(find(item, 'strong', HTMLElement), device.name);
     setText(
+      find(item, '.device-state', HTMLElement),
+      `${state}, ${device.busy} of ${device.slots} ${device.slots === 1 ? 'slot' : 'slots'} in use`
+    );
+    setText(
       find(item, '.hint', HTMLElement),
-      `${state}. ${device.tools.map((tool) => getTool(tool).label).join(', ')}`
+      device.tools.map((tool) => getTool(tool).label).join(', ')
     );
     setText(find(item, 'code', HTMLElement), device.id);
+
+    form.ariaLabel = `${device.name} settings`;
+    if (!isSaving) pooled.checked = device.pooled;
+    setText(find(form, '.choice-text', HTMLElement), getPooledText(device));
+    if (find(form, 'button', HTMLButtonElement).hidden) cost.value = String(device.costPerHour);
     find(item, 'button', HTMLButtonElement).ariaLabel = `Remove ${device.name}`;
   }
+}
+
+/** @param {Device} device */
+function getPooledText({ pooled, busy }) {
+  if (pooled) return 'Takes jobs from tools set to your pool.';
+  return busy > 0
+    ? 'No new pool jobs start here. Jobs it already accepted still finish.'
+    : 'Runs only tools you set to this device.';
+}
+
+/**
+ * @param {HTMLFormElement} form
+ * @param {string} id
+ */
+function handleDeviceSettings(form, id) {
+  const pooled = find(form, '[name="pooled"]', HTMLInputElement);
+  const cost = find(form, '[name="cost"]', HTMLInputElement);
+  const save = find(form, 'button', HTMLButtonElement);
+  const path = `${DEVICES_PATH}/${id}`;
+  cost.id = `${id}-cost`;
+  find(form, '.field label', HTMLLabelElement).htmlFor = cost.id;
+
+  /** @param {{ pooled?: boolean, costPerHour?: number }} change */
+  function saveSettings(change) {
+    const device = devices?.find((candidate) => candidate.id === id);
+    if (!device) return;
+    const previous = { pooled: device.pooled, costPerHour: device.costPerHour };
+    const settings = { ...previous, ...change };
+    void submit(
+      path,
+      (problem) => {
+        devicesPage.error.textContent = problem && `Can't change ${device.name}: ${problem}`;
+      },
+      async () => {
+        await request('PUT', path, { ...settings, previous });
+        devices = devices?.map((item) => (item.id === id ? { ...item, ...settings } : item));
+        if (cost.valueAsNumber !== settings.costPerHour) return;
+        if (document.activeElement === save) cost.focus();
+        save.hidden = true;
+      }
+    );
+  }
+
+  pooled.addEventListener('click', (event) => {
+    if (!devices || pendingPaths.has(path)) event.preventDefault();
+  });
+  pooled.addEventListener('change', () => saveSettings({ pooled: pooled.checked }));
+  cost.addEventListener('input', () => {
+    save.hidden = false;
+  });
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    saveSettings({ costPerHour: cost.valueAsNumber });
+  });
 }
 
 function renderDeviceUses() {
@@ -582,8 +724,8 @@ function renderSetup() {
     problem = 'Loading your account. Reload the page if this message stays.';
   } else if (!setup.name.checkValidity()) {
     problem = 'Enter a device name with lowercase letters, digits and hyphens.';
-  } else if (!setup.video.checked && !setup.blender.checked) {
-    problem = 'Choose Video frame, Blender or both.';
+  } else if (!setup.coding.checked && !setup.video.checked && !setup.blender.checked) {
+    problem = 'Choose JS check, Video frame or Blender.';
   }
   setText(setup.problem, problem);
   setup.steps.hidden = Boolean(problem);
@@ -593,35 +735,42 @@ function renderSetup() {
   const runner = isWindows ? `& "$HOME\\Downloads\\${file}"` : `~/Downloads/${file}`;
   const lineBreak = isWindows ? ' `\n  ' : ' \\\n  ';
   const images = [
+    ...(setup.coding.checked ? [{ flag: '--coding-image', target: 'workspace-coding' }] : []),
     ...(setup.video.checked ? [{ flag: '--video-image', target: 'workspace-video' }] : []),
     ...(setup.blender.checked ? [{ flag: '--blender-image', target: 'sandbox-blender' }] : [])
-  ].map(({ flag, target }) => ({
-    flag,
-    inspect: `docker image inspect --format '{{.Id}}' localhost:12345/${target}:latest`,
-    build: `docker build -f packages/sandbox/Dockerfile --target ${target} -t localhost:12345/${target}:latest .`
-  }));
+  ].map(({ flag, target }) => ({ flag, target, tag: `localhost:12345/${target}:latest` }));
+  const inspect = "docker image inspect --format '{{.Id}}'";
   const quotedUser = isWindows
     ? options.user.replaceAll(/['\u2018-\u201B]/g, '$&$&')
     : options.user.replaceAll("'", String.raw`'\''`);
 
-  setup.images.textContent = images.map(({ inspect }) => inspect).join('\n');
-  setup.build.textContent = images.map(({ build }) => build).join('\n');
+  const check = `${inspect} ${images.map(({ tag }) => tag).join(' ')}`;
+  const pair = [
+    `${runner} pair`,
+    `--server ${location.origin}`,
+    ...(location.origin === LOCAL_ORIGIN ? [`--local-login '${quotedUser}'`] : []),
+    `--name ${setup.name.value}`,
+    ...(setup.slots.value === '1' ? [] : [`--slots ${setup.slots.value}`]),
+    ...images.map(({ flag, tag }) => `"${flag}=$(${inspect} ${tag})"`),
+    ...(setup.gpu.checked && !setup.gpu.disabled ? ['--gpu'] : [])
+  ].join(lineBreak);
+
+  setup.build.textContent = images
+    .map(
+      ({ target, tag }) =>
+        `docker build -f packages/sandbox/Dockerfile --target ${target} -t ${tag} .`
+    )
+    .join('\n');
   setup.buildWindows.hidden = !isWindows;
   setup.download.href = `/api/downloads/${encodeURIComponent(file)}`;
   setup.download.textContent = `Download ${file}`;
   setup.unsigned.textContent = UNSIGNED_HINTS[setup.os.value];
   setAllText('[data-setup-shell]', isWindows ? 'PowerShell' : 'a terminal');
-  setup.pair.textContent =
-    (isWindows ? '' : `chmod +x ${runner}\n`) +
-    [
-      `${runner} pair`,
-      `--server ${location.origin}`,
-      ...(location.origin === LOCAL_ORIGIN ? [`--local-login '${quotedUser}'`] : []),
-      `--name ${setup.name.value}`,
-      ...images.map(({ flag, inspect }) => `"${flag}=$(${inspect})"`),
-      ...(setup.gpu.checked && !setup.gpu.disabled ? ['--gpu'] : [])
-    ].join(lineBreak);
   setup.run.textContent = `${runner} run`;
+  // NOTE: Windows PowerShell 5.1 has no &&. The check stops pairing from silently skipping a tool whose image is missing.
+  setup.pair.textContent = isWindows
+    ? `${check}\nif ($?) {\n  ${pair}\n  if ($?) { ${runner} run }\n}`
+    : `${check} &&\nchmod +x ${runner} &&\n${pair} &&\n${runner} run`;
 }
 
 function renderPending() {
@@ -813,13 +962,6 @@ function createToolChoice(name, isEnabled, assigned, prefix) {
   select.add(new Option('', assigned, true, true));
   fieldLabel.htmlFor = select.id;
   fieldLabel.textContent = `Run ${label} on`;
-
-  input.addEventListener('change', () => updateToolChoice(choice));
-  select.addEventListener('change', () => {
-    // NOTE: browsers apply defaultChecked only to untouched boxes, so this keeps the tool on when a custom image clears the defaults.
-    input.checked = true;
-    updateToolChoice(choice);
-  });
   return choice;
 }
 
@@ -827,20 +969,25 @@ function createToolChoice(name, isEnabled, assigned, prefix) {
 function updateToolChoice(choice) {
   const input = find(choice, 'input', HTMLInputElement);
   const description = find(choice, '.choice-text', HTMLElement);
+  const limit = find(choice, '.choice-limit', HTMLElement);
   const field = find(choice, '.field', HTMLElement);
   const select = find(field, 'select', HTMLSelectElement);
   const name = input.value;
   const { text, deviceText } = getTool(name);
-  const isShared = Boolean(options?.tools.includes(name));
+  const isShared = isClusterTool(name);
+  const isForDevices = DEVICE_TOOLS.includes(name);
   const assigned = select.value;
-  const ids = new Set(
-    devices?.filter((device) => device.tools.includes(name)).map((device) => device.id)
+  const routes = new Set(
+    Object.keys(POOL_ROUTES).filter((route) => isForDevices && (isShared || route === 'devices'))
   );
-  if (assigned) ids.add(assigned);
+  for (const device of devices ?? []) {
+    if (device.tools.includes(name)) routes.add(device.id);
+  }
+  if (assigned) routes.add(assigned);
 
   const places = [
-    { id: '', label: isShared ? 'Shared cluster' : 'Choose a device' },
-    ...[...ids].map((id) => ({ id, label: getDestination(id).label }))
+    { id: '', label: isShared ? 'Shared cluster' : 'Choose where to run it' },
+    ...[...routes].map((id) => ({ id, label: getDestination(id, name).label }))
   ];
   const rendered = JSON.stringify(places);
   if (select.dataset.rendered !== rendered) {
@@ -850,19 +997,121 @@ function updateToolChoice(choice) {
     );
   }
 
-  const isUnavailable = !isShared && ids.size === 0;
-  const isRemoved = devices && assigned && !devices.some(({ id }) => id === assigned);
-  field.hidden = select.disabled = !input.checked || ids.size === 0;
+  const isUnavailable = !isShared && routes.size === 0;
+  const isRemoved = devices && isPinned(assigned) && !devices.some(({ id }) => id === assigned);
+  let problem = '';
+  if (isRemoved) problem = 'This device was removed. Choose where to run this tool.';
+  else if (assigned === 'devices-or-cluster' && !isShared) {
+    problem = 'The shared cluster no longer offers this tool. Choose where to run it.';
+  }
+  field.hidden = select.disabled = !input.checked || routes.size === 0;
   select.required = !isShared;
-  select.setCustomValidity(
-    isRemoved ? 'This device was removed. Choose where to run this tool.' : ''
-  );
+  select.setCustomValidity(problem);
   input.setCustomValidity(
     input.checked && isUnavailable ? 'This tool is no longer available. Turn it off.' : ''
   );
-  setText(find(field, '.hint', HTMLElement), assigned && getDestination(assigned).text);
+  setText(find(field, '.hint', HTMLElement), assigned && getDestination(assigned, name).text);
+  if (isShared) setText(limit, isForDevices ? '' : 'Shared cluster only');
+  else setText(limit, isForDevices ? 'Your devices only' : '');
   if (isUnavailable) setText(description, 'No longer available.');
   else setText(description, isShared && !assigned ? text : (deviceText ?? text));
+}
+
+/** @param {ToolForm} form */
+function getPlacement({ placements }) {
+  return /** @type {Placement} */ (find(placements, ':checked', HTMLInputElement).value);
+}
+
+/**
+ * @param {ToolForm} form
+ * @param {Placement} placement
+ */
+function setPlacement({ placements, note }, placement) {
+  find(placements, `[value="${placement}"]`, HTMLInputElement).checked = true;
+  note.textContent = '';
+}
+
+/**
+ * Returns the route a placement gives a tool, or undefined if the tool can't run there.
+ * @param {Placement} placement
+ * @param {string} tool
+ */
+function getRoute(placement, tool) {
+  const cluster = isClusterTool(tool) ? '' : undefined;
+  if (placement === 'cluster') return cluster;
+  if (!DEVICE_TOOLS.includes(tool)) return placement === 'devices' ? undefined : cluster;
+  return placement === 'devices' || cluster === undefined ? 'devices' : 'devices-or-cluster';
+}
+
+/**
+ * @param {string[]} tools
+ * @param {Record<string, string>} deviceByTool
+ * @returns {Placement}
+ */
+function findPlacement(tools, deviceByTool) {
+  const placements = /** @type {Placement[]} */ (['cluster', 'devices', 'devices-or-cluster']);
+  return (
+    placements.find((placement) =>
+      tools.every((tool) => getRoute(placement, tool) === (deviceByTool[tool] ?? ''))
+    ) ?? 'custom'
+  );
+}
+
+/**
+ * @param {ToolForm} form
+ * @param {boolean} shouldEnable
+ */
+function applyPlacement(form, shouldEnable) {
+  const placement = getPlacement(form);
+  const kept = [];
+  const stopped = [];
+  for (const choice of form.choices.querySelectorAll('.tool-choice')) {
+    if (!(choice instanceof HTMLElement)) continue;
+    const input = find(choice, 'input', HTMLInputElement);
+    const select = find(choice, 'select', HTMLSelectElement);
+    const { label } = getTool(input.value);
+    if (input.checked && isPinned(select.value)) {
+      kept.push(`${label} on ${getDestination(select.value, input.value).label}`);
+      continue;
+    }
+
+    const route = getRoute(placement, input.value);
+    if (input.checked && route === undefined) stopped.push(label);
+    input.checked = route !== undefined && (shouldEnable || input.checked);
+    select.value = route ?? '';
+    updateToolChoice(choice);
+  }
+
+  const needed = placement === 'devices' ? 'the shared cluster' : 'your devices';
+  form.note.textContent = [
+    ...(stopped.length > 0
+      ? [`Turned off, because only ${needed} can run it: ${stopped.join(', ')}.`]
+      : []),
+    ...(kept.length > 0 ? [`Kept where you set it: ${kept.join(', ')}.`] : [])
+  ].join(' ');
+}
+
+/**
+ * @param {ToolForm} form
+ * @param {Event} event
+ */
+function handleToolChange(form, { target }) {
+  const choice = target instanceof Element && target.closest('.tool-choice');
+  if (!(choice instanceof HTMLElement)) return;
+  const input = find(choice, 'input', HTMLInputElement);
+  const select = find(choice, 'select', HTMLSelectElement);
+  const placement = getPlacement(form);
+  const route = getRoute(placement, input.value);
+
+  if (target === select) input.checked = true;
+  else if (placement !== 'custom' && !isPinned(select.value)) select.value = route ?? '';
+  updateToolChoice(choice);
+  if (!input.checked || select.value === route) return setPlacement(form, placement);
+
+  setPlacement(form, 'custom');
+  if (placement === 'devices' && !isPinned(select.value) && select.value !== 'devices') {
+    form.note.textContent = `${getTool(input.value).label} can run on the shared cluster, so this is no longer only your pool.`;
+  }
 }
 
 /**
@@ -873,7 +1122,13 @@ function updateToolChoice(choice) {
 function syncToolChoices(container, enabled, deviceByTool) {
   const shared = options?.tools ?? [];
   const offered = devices?.flatMap((device) => device.tools) ?? [];
-  const names = new Set([...shared, ...offered, ...enabled, ...Object.keys(deviceByTool)]);
+  const names = new Set([
+    ...shared,
+    ...DEVICE_TOOLS,
+    ...offered,
+    ...enabled,
+    ...Object.keys(deviceByTool)
+  ]);
   const choices = syncItems(container, [...names], (name) =>
     createToolChoice(name, enabled.includes(name), deviceByTool[name] ?? '', container.id)
   );
@@ -1025,7 +1280,7 @@ async function launchWorkspace() {
 
   launch.name.value = '';
   launch.image.value = '';
-  launch.automaticTools.checked = true;
+  setPlacement(launchTools, 'cluster');
   launch.tools.replaceChildren();
   workspaces = [...(workspaces ?? []), created];
   if (location.hash === submittedHash) location.hash = created.id;
@@ -1127,6 +1382,7 @@ detail.editTools.addEventListener('click', () => {
   toolChoices.replaceChildren();
   syncToolChoices(toolChoices, selected.tools, selected.deviceByTool ?? {});
   openDialog(toolsDialog);
+  setPlacement(editTools, findPlacement(selected.tools, selected.deviceByTool ?? {}));
 });
 detail.replaceKeys.addEventListener('click', () => openDialog(keysDialog));
 detail.delete.addEventListener('click', () => openDialog(deleteDialog));
@@ -1195,8 +1451,19 @@ launch.profiles.addEventListener('change', () => {
   applyProfile(find(launch.profiles, ':checked', HTMLInputElement).value);
 });
 launch.hardware.addEventListener('change', renderHardwareHint);
-for (const input of document.querySelectorAll('[name="tool-mode"]')) {
-  input.addEventListener('change', renderToolMode);
+launch.placements.addEventListener('change', () => {
+  const placement = getPlacement(launchTools);
+  setPlacement(launchTools, placement);
+  if (placement !== 'cluster' && placement !== 'custom') applyPlacement(launchTools, true);
+  renderToolMode();
+});
+editTools.placements.addEventListener('change', () => {
+  const placement = getPlacement(editTools);
+  setPlacement(editTools, placement);
+  if (placement !== 'custom') applyPlacement(editTools, false);
+});
+for (const form of [launchTools, editTools]) {
+  form.choices.addEventListener('change', (event) => handleToolChange(form, event));
 }
 launch.image.addEventListener('input', renderToolMode);
 launch.root.addEventListener('submit', (event) => {
