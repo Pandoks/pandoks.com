@@ -985,7 +985,7 @@ function renderJob(item, job) {
 
   find(item, '.job-download', HTMLElement).hidden = job.phase !== 'Succeeded';
   find(item, '.job-show-logs', HTMLElement).hidden =
-    isActive || job.tool !== COMMAND_TOOL || (!job.startedAt && job.exitCode === null);
+    isActive || job.tool !== COMMAND_TOOL || job.exitCode === null;
   find(item, '.job-delete', HTMLElement).hidden = isActive;
   if (!isActive && document.activeElement === cancel) find(item, 'summary', HTMLElement).focus();
   cancel.hidden = !isActive;
@@ -1196,15 +1196,16 @@ function renderPending() {
   for (const item of jobsPage.list.children) {
     if (!(item instanceof HTMLElement)) continue;
     const isCanceling = pendingPaths.has(`${JOBS_PATH}/${item.dataset.key}/cancel`);
+    const isDeleting = pendingPaths.has(`${JOBS_PATH}/${item.dataset.key}`);
     const isDownloading = downloadingJob === item.dataset.key;
     setJobAction(item, '.job-show-logs', 'Show logs');
     setJobAction(item, '.job-cancel', isCanceling ? 'Canceling' : 'Cancel job');
-    setJobAction(item, '.job-delete', 'Delete').disabled = Boolean(submission);
+    setJobAction(item, '.job-delete', 'Delete').disabled = Boolean(submission) || isDownloading;
     setJobAction(
       item,
       '.job-download',
       isDownloading ? 'Downloading' : 'Download result'
-    ).disabled = Boolean(downloadingJob) && !isDownloading;
+    ).disabled = isDeleting || (Boolean(downloadingJob) && !isDownloading);
   }
 
   const latest = workspaces?.find(({ id }) => id === dialogTarget?.id);
