@@ -153,6 +153,10 @@ socket.on('error', error => finish(error.code));
 			expectControls(Default)
 		})
 
+		It("needs network access to install Claude Code", func() {
+			expectClaudeNeedsNetwork(podName)
+		})
+
 		It("runs T3 and concurrent agent CLIs in separate worktrees and keeps them across suspension", func() {
 			workspaceShell(podName, `
 mkdir app
@@ -210,10 +214,6 @@ test ! -e /tmp/t3.log`)).To(Equal("codex\nopencode"))
 			Eventually(func(g Gomega) {
 				g.Expect(t3Environment(g)).To(Equal(environmentID))
 			}).WithTimeout(time.Minute).Should(Succeed())
-		})
-
-		It("needs network access to install Claude Code", func() {
-			expectClaudeNeedsNetwork(podName)
 		})
 
 		It("replaces a failed pod and deletes the volumes only on release", func() {
