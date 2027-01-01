@@ -243,8 +243,8 @@ func (r *runner) heartbeat(ctx context.Context, path string, renewedAt time.Time
 		case err == nil:
 			renewedAt = sentAt
 		case isRefused(err) || !time.Now().Before(leaseUntil):
-			// The gateway ends a run before it acknowledges the output, so a conflict may mean the upload succeeded.
-			if status, ok := errors.AsType[statusError](err); ok && status.code == http.StatusConflict && uploading.Load() {
+			// The gateway ends a run before it acknowledges the output, so a conflict, or a 404 for an owner job, may mean the upload succeeded.
+			if status, ok := errors.AsType[statusError](err); ok && (status.code == http.StatusConflict || status.code == http.StatusNotFound) && uploading.Load() {
 				select {
 				case <-ctx.Done():
 				case <-time.After(min(callTimeout, time.Until(leaseUntil))):
