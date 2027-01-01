@@ -232,3 +232,14 @@ jobs:
 
       - name: Run tests
         run: pnpm --filter @pandoks.com/sandbox test
+
+      - name: Run restore drill
+        env:
+          POSTGRES_16_IMAGE: postgres:16-trixie@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+          POSTGRES_18_IMAGE: postgres:18-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+        run: |
+          for image in "${POSTGRES_16_IMAGE}" "${POSTGRES_18_IMAGE}"; do
+            docker pull "${image}"
+            image_id="$(docker image inspect --format '{{.Id}}' "${image}")"
+            go test -C packages/sandbox/gateway -v -run '^TestRestoreDrill$' ./cmd/jobcli -restore-image "${image_id}"
+          done

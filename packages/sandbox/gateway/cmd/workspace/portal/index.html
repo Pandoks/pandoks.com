@@ -41,6 +41,10 @@
         <rect x="5" y="5" width="14" height="10" rx="1.5" />
         <path d="M3 19h18" />
       </symbol>
+      <symbol id="icon-jobs" viewBox="0 0 24 24">
+        <path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01" />
+      </symbol>
+      <symbol id="icon-failed" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17" /></symbol>
       <symbol id="icon-offline" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" /></symbol>
     </svg>
 
@@ -55,6 +59,10 @@
       <a id="devices-link" class="nav-item" href="#devices">
         <svg class="icon" aria-hidden="true"><use href="#icon-devices" /></svg>
         <span class="item-name">My devices</span>
+      </a>
+      <a id="jobs-link" class="nav-item" href="#jobs">
+        <svg class="icon" aria-hidden="true"><use href="#icon-jobs" /></svg>
+        <span class="item-name">Jobs</span>
       </a>
       <p id="list-status" class="muted">Loading workspaces</p>
       <ul id="workspace-list"></ul>
@@ -807,6 +815,156 @@
           </div>
         </details>
       </article>
+      <article id="jobs" hidden>
+        <h1 id="jobs-heading" tabindex="-1">Jobs</h1>
+        <p>
+          Run a prebuilt tool on one file without a workspace. Jobs you start with the compute
+          client below also show up here.
+        </p>
+
+        <form id="job-form" novalidate>
+          <h2>New job</h2>
+          <p id="job-form-status" role="status">Loading tools</p>
+          <div id="job-fields" hidden>
+            <div class="field">
+              <label for="job-tool">Tool</label>
+              <select
+                id="job-tool"
+                required
+                autocomplete="off"
+                aria-describedby="job-tool-hint"
+              ></select>
+              <p id="job-tool-hint" class="hint"></p>
+            </div>
+            <div class="field">
+              <label for="job-target">Run on</label>
+              <select
+                id="job-target"
+                required
+                autocomplete="off"
+                aria-describedby="job-target-hint"
+              ></select>
+              <p id="job-target-hint" class="hint"></p>
+            </div>
+            <div class="field">
+              <label for="job-file">Input file</label>
+              <input id="job-file" type="file" required aria-describedby="job-file-hint" />
+              <p id="job-file-hint" class="hint">One file, up to 256 MiB.</p>
+            </div>
+            <div class="field">
+              <label for="job-minutes">Time limit in minutes</label>
+              <input
+                id="job-minutes"
+                type="number"
+                min="1"
+                max="45"
+                step="1"
+                value="45"
+                required
+                autocomplete="off"
+                aria-describedby="job-minutes-hint"
+              />
+              <p id="job-minutes-hint" class="hint">
+                1 to 45, counted from submission. Waiting for a worker counts too.
+              </p>
+            </div>
+          </div>
+          <p id="job-error" class="error" role="alert"></p>
+          <div class="actions">
+            <button id="job-submit" class="button primary" disabled>Submit job</button>
+            <button id="job-start-over" type="button" class="button" hidden>Start over</button>
+          </div>
+        </form>
+
+        <section aria-labelledby="job-list-heading">
+          <h2 id="job-list-heading">Your jobs</h2>
+          <p id="jobs-status" role="status">Loading jobs</p>
+          <ul id="job-list"></ul>
+          <p class="hint">
+            You can have 4 active jobs. Records, logs and results stay on the gateway's disk until
+            you delete them, and losing that disk loses them. Together with your workspaces' runs
+            they can hold 64 entries and 2 GiB plus 4 MiB. All users share 3.5 GiB plus 4 MiB. A new
+            job needs 512 MiB free in both, plus 64 KiB for a program's logs. Logs keep the last 64
+            KiB. Files are stored on the shared cluster wherever a job runs, and its operators can
+            read them.
+          </p>
+        </section>
+
+        <details id="cli" class="disclosure">
+          <summary>Run your own programs from a terminal</summary>
+          <div class="resources">
+            <div class="field">
+              <label for="cli-os">Operating system</label>
+              <select id="cli-os" autocomplete="off">
+                <option value="linux">Linux</option>
+                <option value="darwin">macOS</option>
+                <option value="windows">Windows</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cli-arch">Processor</label>
+              <select id="cli-arch" autocomplete="off">
+                <option value="amd64">Intel or AMD</option>
+                <option value="arm64">Apple or Arm</option>
+              </select>
+            </div>
+          </div>
+          <ol id="cli-steps" class="steps" hidden>
+            <li>
+              <div class="step-title">
+                <p>Download the client to your Downloads folder</p>
+              </div>
+              <a id="cli-download" class="button" download></a>
+              <p id="cli-unsigned" class="hint"></p>
+            </li>
+            <li id="cli-setup-step">
+              <div class="step-title">
+                <p>Set it up in this terminal</p>
+                <button type="button" class="button quiet" data-copy="cli-setup">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre id="cli-setup" tabindex="0" aria-label="Client setup command"></pre>
+            </li>
+            <li>
+              <div class="step-title">
+                <p>In a Git checkout, test what you committed</p>
+                <button type="button" class="button quiet" data-copy="cli-run">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre id="cli-run" tabindex="0" aria-label="Program example"></pre>
+              <p class="hint">
+                This sends the files in <code>HEAD</code>, without <code>.git</code> or uncommitted
+                changes. Programs run offline on the shared cluster with Node.js and FFmpeg. To keep
+                a result, a program saves one file to the path in <code>$RUN_OUTPUT</code>.
+              </p>
+            </li>
+            <li>
+              <div class="step-title">
+                <p>Or run a prebuilt tool and save its result</p>
+                <button type="button" class="button quiet" data-copy="cli-tool">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre id="cli-tool" tabindex="0" aria-label="Tool example"></pre>
+              <p class="hint">
+                <code>--target</code> also takes <code>devices</code>,
+                <code>devices-or-cluster</code> or a device ID.
+              </p>
+            </li>
+          </ol>
+          <p class="hint">
+            Use <code>--help</code> for the other commands, such as <code>list</code>,
+            <code>logs</code>, <code>cancel</code> and <code>delete</code>. If a reply gets lost,
+            the client prints the job's key. Check <code>list</code> before you repeat the job with
+            <code>--key</code>.
+          </p>
+        </details>
+      </article>
     </main>
 
     <dialog id="suspend-dialog" aria-labelledby="suspend-heading">
@@ -903,7 +1061,7 @@
         <p>
           Removing this device stops its unfinished jobs. It also deletes saved results from tools
           you set to this device, so download those first. Results of finished pool jobs stay
-          available in their workspace.
+          available in their workspace, and finished jobs in <strong>Jobs</strong> keep theirs.
         </p>
         <p>To pair again, delete the pairing file at the location printed by the runner.</p>
         <div id="device-uses">
@@ -917,6 +1075,21 @@
         <div class="actions">
           <button type="button" class="button">Cancel</button>
           <button class="button danger-solid">Remove device</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="job-dialog" aria-labelledby="job-dialog-heading">
+      <form novalidate>
+        <h2 id="job-dialog-heading">Delete <span id="job-target-name"></span>?</h2>
+        <p>
+          This permanently deletes the job's record, logs and result. Download the result first if
+          you need it.
+        </p>
+        <p class="error" role="alert"></p>
+        <div class="actions">
+          <button type="button" class="button">Keep job</button>
+          <button class="button danger-solid">Delete permanently</button>
         </div>
       </form>
     </dialog>
@@ -1075,6 +1248,31 @@
             </div>
           </div>
         </form>
+      </li>
+    </template>
+
+    <template id="job-item">
+      <li>
+        <details>
+          <summary>
+            <span class="job-title">
+              <svg class="icon" aria-hidden="true"><use /></svg>
+              <span class="item-name"></span>
+              <span class="item-meta muted"></span>
+            </span>
+          </summary>
+          <div class="job-body">
+            <dl class="facts"></dl>
+            <p class="error" role="alert"></p>
+            <div class="actions">
+              <button type="button" class="button job-download"></button>
+              <button type="button" class="button job-show-logs"></button>
+              <button type="button" class="button job-cancel"></button>
+              <button type="button" class="button danger job-delete"></button>
+            </div>
+            <pre class="job-logs" tabindex="0" hidden></pre>
+          </div>
+        </details>
       </li>
     </template>
 

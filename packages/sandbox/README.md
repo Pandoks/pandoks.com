@@ -571,9 +571,12 @@ hex digits. Send the tool's file or, for `command`, an uncompressed tar starting
 
 The CLI generates a key per submission. If you lose the reply, check `compute list` before repeating
 the same submission with the printed `--key`. The API returns 202 for a new job and 200 for an
-identical request while the record exists. Reusing the key during upload or changing the input,
-tool, target or timeout returns 409. A new submission also returns 409 if the pinned device is
-offline or the pool has no free device for the tool and the cluster can't take the job.
+identical request while the record exists.
+
+If the pinned device is offline or the pool has no free device for the tool and the cluster can't
+take the job, the API returns 409 with `"refused": true`. On the first submission, this means the
+job didn't start. Reusing the key during upload or changing the input, tool, target or timeout
+returns 409 without `refused`. The earlier job may have started.
 
 Send `Prefer: wait=10` with `GET /api/jobs/{name}` to wait up to ten seconds for the job to end. The
 gateway holds up to four requests per job and returns the current status immediately for any extra
@@ -582,6 +585,90 @@ requests. `compute wait` repeats the request while the job is pending or running
 `GET /api/jobs` lists your jobs. At `/api/jobs/{name}`, use `GET` for status, `GET` on `/logs` or
 `/output` for command logs or a successful result, an empty `POST` to `/cancel` to stop work, and
 `DELETE` on the job itself after it ends.
+
+## Job workflows
+
+In [Jobs](https://dev-workspaces.tailb2c81d.ts.net/#jobs), choose **Video frame** and **Shared
+cluster**, select `clip.mp4` and click **Submit job**. When it succeeds, open the job and choose
+**Download result** for a PNG of the first frame. The browser checks its SHA-256 before saving.
+
+**Your jobs** also lists [CLI jobs](#owner-jobs). Open a job to read command logs, cancel active
+work or delete a finished job. Expand **Run your own programs from a terminal** to download
+`compute`.
+
+### GitHub Actions
+
+Use an existing trusted self-hosted runner with Git and `compute` on `PATH`. Sign in to Tailscale on
+that untagged machine as the invited owner. Anyone running code there can act as you. Keep untrusted
+pull requests off it. Compute has no GitHub integration and registers no runners.
+
+For a Node.js project whose tests run offline using only committed files, add this step after
+checkout.
+
+```yaml
+- name: Test the checked-out commit
+  run: compute --server https://dev-workspaces.tailb2c81d.ts.net run --wait --git HEAD -- node --test
+```
+
+`--wait` prints the job name to stderr and the last 64 KiB of available command logs to stdout.
+`run --wait`, `wait` and `logs` insert a space in leading `::` and in `##[` anywhere on a line, even
+with combining marks between characters. This keeps GitHub Actions from treating log text as
+workflow commands.
+
+A nonzero exit fails the step. Keep secrets out of the commit and logs. Canceling the workflow can
+leave a job running. Stop it in **Jobs**.
+
+### Encode clips with FFmpeg
+
+After [terminal setup](#owner-jobs), pass 1–64 clips per command. Use distinct names before the
+extension, ignoring case. The cluster encodes up to four clips at once.
+
+```sh
+compute video --out encoded intro.mov interview.mov
+```
+
+Your jobs and workspace runs [share 64 records and 2 GiB + 4 MiB](#limits). Each new clip uses one
+record and reserves 256 MiB for input and 256 MiB for output, so a large batch can hit the storage
+limit first. Leave a few KiB of the input limit for archive headers and job metadata.
+
+FFmpeg encodes the first video stream as H.264 and the first audio stream, if present, as AAC. Keep
+each MP4 with its record, for example `encoded/intro.mp4` and `encoded/intro.mp4.json`.
+
+- After Ctrl-C or a disconnect, repeat the same command. It reuses retained jobs and skips clips
+  whose input and output hashes still match the record. Delete failed or canceled jobs before
+  retrying.
+- If only the `.mp4.json` record remains, repeat the command to download the MP4 again. If the job
+  is gone, move the record aside first to re-encode the clip.
+- On exFAT and other disks, a hard stop during the final copy can leave a partial file. If a file
+  conflicts, move it aside or choose another `--out`. The client never overwrites it.
+- Save and play the clips to verify them, then delete finished jobs in **Jobs** to free space.
+
+### Check a PostgreSQL backup locally
+
+`compute restore` uses only local Docker. It needs Linux containers, a Unix socket or Windows named
+pipe and an official PostgreSQL 16 or 18 image already on the machine. Use only trusted images,
+custom-format dumps (`pg_dump --format=custom`) and checks. The dump and SQL can execute code.
+
+For a backup of 5,000 photos, save `SELECT count(*) = 5000 FROM public.photos` in `check.sql` and
+use the `SHA256SUMS` file saved with the backup.
+
+```sh
+image="$(docker image inspect --format '{{.Id}}' postgres:18-trixie)" &&
+  compute restore --image "$image" --check check.sql --manifest SHA256SUMS library.dump
+```
+
+The restore must find at least one row in an ordinary user table. Tables owned by extensions don't
+count. It skips ownership, privileges and tablespaces. Both extra checks are optional.
+
+- `--manifest` verifies every file listed by `sha256sum` before restore. The manifest must list the
+  dump and may list other regular files. Paths must stay under its directory and avoid symlinks.
+- `--check` runs up to 1 MiB of SQL after restore. It must print at least one line and only `t` on
+  each line.
+
+The offline container has 30 minutes, 2 CPUs and 4 GiB of RAM. The dump and restored database must
+fit together in 3 GiB of temporary memory. The client tries to remove the container even on Ctrl-C.
+A Docker timeout can leave a stopped container or one that never started. Once Docker responds, run
+the cleanup command printed with the container name.
 
 ## Gateway
 

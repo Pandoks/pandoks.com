@@ -26,10 +26,14 @@ const usageText = `Run one-off jobs and fetch their results.
 Usage: compute --server URL [--local-login LOGIN] COMMAND
 
 Commands:
-  run [--git REV] [--file PATH]... [--timeout 10m] [--key KEY] -- PROGRAM [ARG]...
+  run [--wait] [--git REV] [--file PATH]... [--timeout 10m] [--key KEY] -- PROGRAM [ARG]...
         Run a program offline in a new cluster sandbox and print the job name
   tool [--target TARGET] [--timeout 10m] [--key KEY] TOOL INPUT
         Run a prebuilt tool on the file INPUT and print the job name
+  video --out DIR [--timeout 10m] CLIP...
+        Encode each clip as its own cluster job, save it as DIR/NAME.mp4 and print that path
+  restore --image IMAGE_ID [--check FILE.sql] [--manifest FILE] DUMP
+        Test a database dump in local Docker, without --server
   list                  Print all jobs as JSON
   status NAME           Print one job as JSON
   wait NAME             Wait for a job, print its logs and exit with its status
@@ -41,6 +45,7 @@ Commands:
 Options:
   --server URL          https://HOST, or http://localhost:PORT with --local-login
   --local-login LOGIN   Tailscale login to act as on a localhost server
+  --wait                Print the job name to stderr instead, then do the same as "wait NAME"
   --git REV             Send every file committed in REV, without .git or uncommitted changes
   --file PATH           Also send this file, relative to the current directory; repeatable.
                         With --git, it keeps its path in the repository
@@ -52,11 +57,27 @@ Options:
 A program starts in /workspace/project, which holds the sent files, and saves its result to the
 path in $RUN_OUTPUT. No shell is involved; use "-- sh -c '...'" for pipes or variables.
 
+To keep GitHub Actions from treating logs as workflow commands, "run --wait", "wait" and "logs"
+insert a space in leading :: and in ##[ anywhere on a line, even with combining marks in between.
+
+Video takes 1–64 clips per command and encodes them as H.264 and AAC. Your jobs and workspace runs
+share 64 records and 2 GiB + 4 MiB. Each new clip uses one record and reserves the full input and
+output limits (256 MiB each), so a large batch can run out of space first. Save results, then delete
+finished jobs with "compute delete NAME" to free space. Delete failed or canceled jobs before retrying.
+
+Repeat the command to reuse retained jobs and skip clips whose input and output SHA-256 hashes
+still match DIR/NAME.mp4.json. If only the record remains, this downloads the MP4 again. If the job
+is gone, move the record aside to re-encode. Video never overwrites existing files.
+
+For restore, a --manifest file must list DUMP and may list other regular files. A Docker timeout
+can leave a stopped container or one that never started. Compute prints its name for cleanup.
+
 Compute exits with 125 when it fails itself or a job ends without an exit status.
 
 Example:
   compute() { command compute --server https://HOST "$@"; }
-  job="$(compute run --git HEAD --timeout 10m -- node --test)" && compute wait "$job"
+  compute run --wait --git HEAD --timeout 10m -- node --test
+  compute video --out encoded intro.mov interview.mov
 `
 
 var (
@@ -94,6 +115,9 @@ func execute(ctx context.Context, args []string) (int, error) {
 	if command == "help" || len(args) > 0 && slices.Contains([]string{"-h", "-help", "--help"}, args[0]) {
 		return 0, flag.ErrHelp
 	}
+	if command == "restore" {
+		return 0, restoreCommand(ctx, args)
+	}
 	c, err := newClient(*server, *localLogin)
 	if err != nil {
 		return 0, err
@@ -101,7 +125,9 @@ func execute(ctx context.Context, args []string) (int, error) {
 
 	switch command {
 	case "run":
-		return 0, runCommand(ctx, c, args)
+		return runCommand(ctx, c, args)
+	case "video":
+		return 0, videoCommand(ctx, c, args)
 	case "tool":
 		return 0, toolCommand(ctx, c, args)
 	case "list":
@@ -129,9 +155,10 @@ func execute(ctx context.Context, args []string) (int, error) {
 	case "wait":
 		return c.wait(ctx, name)
 	case "logs":
-		return 0, c.printLogs(ctx, name)
+		return 0, c.printLogs(ctx, os.Stdout, name)
 	case "output":
-		return 0, c.saveOutput(ctx, name, args[1])
+		_, err := c.saveOutput(ctx, name, args[1])
+		return 0, err
 	case "cancel":
 		return 0, c.printJSON(ctx, "POST", "/api/jobs/"+name+"/cancel")
 	case "delete":
@@ -151,7 +178,7 @@ func submissionFlags(flags *flag.FlagSet, job *submission) {
 	key := make([]byte, 16)
 	_, _ = rand.Read(key)
 	job.key = hex.EncodeToString(key)
-	job.timeout = maxJobTimeout
+	timeoutFlag(flags, job)
 
 	// An empty value, as from an unset shell variable, must not silently start a second job.
 	flags.Func("key", "", func(value string) error {
@@ -161,6 +188,10 @@ func submissionFlags(flags *flag.FlagSet, job *submission) {
 		job.key = value
 		return nil
 	})
+}
+
+func timeoutFlag(flags *flag.FlagSet, job *submission) {
+	job.timeout = maxJobTimeout
 	flags.Func("timeout", "", func(value string) error {
 		timeout, err := time.ParseDuration(value)
 		if err != nil || timeout < time.Second || timeout > maxJobTimeout || timeout%time.Second != 0 {
@@ -171,12 +202,13 @@ func submissionFlags(flags *flag.FlagSet, job *submission) {
 	})
 }
 
-func runCommand(ctx context.Context, c *client, args []string) (err error) {
+func runCommand(ctx context.Context, c *client, args []string) (int, error) {
 	job := submission{tool: "command", target: "cluster"}
 	var revision string
 	var files []string
 	flags := newFlagSet()
 	submissionFlags(flags, &job)
+	wait := flags.Bool("wait", false, "")
 	flags.Func("git", "", func(value string) error {
 		if value == "" || value[0] == '-' {
 			return errors.New("must be a commit, branch or tag")
@@ -189,24 +221,41 @@ func runCommand(ctx context.Context, c *client, args []string) (err error) {
 		return nil
 	})
 	if err := flags.Parse(args); err != nil {
-		return err
+		return 0, err
 	}
 	if flags.NArg() == 0 {
-		return errors.New("run needs a program after --, such as: compute run --git HEAD -- node --test")
+		return 0, errors.New("run needs a program after --, such as: compute run --git HEAD -- node --test")
 	}
 
-	input, err := os.CreateTemp("", "compute-*")
+	var name string
+	err := withTempFile(func(input *os.File) (err error) {
+		if err := writeCommandInput(ctx, input, flags.Args(), revision, files); err != nil {
+			return err
+		}
+		name, err = c.submitOnce(ctx, job, input)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	if *wait {
+		fmt.Fprintf(os.Stderr, "compute: waiting for %s\n", name)
+		return c.wait(ctx, name)
+	}
+	fmt.Println(name)
+	return 0, nil
+}
+
+func withTempFile(use func(*os.File) error) error {
+	file, err := os.CreateTemp("", "compute-*")
 	if err != nil {
 		return err
 	}
 	defer func() {
-		_ = input.Close()
-		err = errors.Join(err, os.Remove(input.Name()))
+		_ = file.Close()
+		_ = os.Remove(file.Name())
 	}()
-	if err := writeCommandInput(ctx, input, flags.Args(), revision, files); err != nil {
-		return err
-	}
-	return c.submit(ctx, job, input)
+	return use(file)
 }
 
 func toolCommand(ctx context.Context, c *client, args []string) error {
@@ -231,18 +280,15 @@ func toolCommand(ctx context.Context, c *client, args []string) error {
 		return fmt.Errorf("%q is not a tool name", job.tool)
 	}
 
-	// Checked before opening, which would block on a named pipe.
-	info, err := os.Stat(flags.Arg(1))
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%q is not a regular file", flags.Arg(1))
-	}
-	input, err := os.Open(flags.Arg(1))
+	input, _, err := openRegular(flags.Arg(1))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = input.Close() }()
-	return c.submit(ctx, job, input)
+	name, err := c.submitOnce(ctx, job, input)
+	if err != nil {
+		return err
+	}
+	fmt.Println(name)
+	return nil
 }

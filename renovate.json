@@ -120,6 +120,14 @@
       "packageNameTemplate": "https://github.com/{{{depName}}}",
       "currentValueTemplate": "main",
       "datasourceTemplate": "git-refs"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/tests\\.yaml$/"],
+      "matchStrings": [
+        "_IMAGE: (?<depName>[^:@\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
@@ -278,6 +286,17 @@
       "dependencyDashboardApproval": true,
       "prBodyNotes": [
         "Update the pinned SHA-256 checksums in `scripts/cluster/k3d.sh` from the release's `SHA256SUMS`."
+      ]
+    },
+    {
+      "description": "The restore drill runs each PostgreSQL major that `compute restore` supports.",
+      "matchFileNames": [".github/workflows/tests.yaml"],
+      "matchPackageNames": ["postgres"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "postgres restore drill",
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "Keep one image per major that `packages/sandbox/gateway/cmd/jobcli/restore.go` accepts."
       ]
     },
     {

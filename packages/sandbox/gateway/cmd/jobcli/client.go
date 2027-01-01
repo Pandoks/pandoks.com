@@ -36,6 +36,10 @@ var (
 	loginRe          = regexp.MustCompile(`^[^\s,*@]+@[^\s,*@]+$`)
 	sha256Re         = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	terminalEscapeRe = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+
+	// NOTE: these allow combining marks, which the runner's culture-sensitive matching can ignore.
+	workflowCommandRe    = regexp.MustCompile(`(?m)^([\s\p{Z}\p{M}]*:)(\p{M}*:)`)
+	oldWorkflowCommandRe = regexp.MustCompile(`(#)(\p{M}*#\p{M}*\[)`)
 )
 
 type jobStatus struct {
@@ -58,8 +62,13 @@ type statusError struct {
 }
 
 func (err statusError) Error() string {
-	return fmt.Sprintf("the server answered HTTP %d %q", err.code, err.msg)
+	return fmt.Sprintf("the server answered HTTP %d %s", err.code, quote(err.msg))
 }
+
+// lostReplyError means the server may have accepted the job.
+type lostReplyError struct{ error }
+
+func (err lostReplyError) Unwrap() error { return err.error }
 
 func isRefused(err error) bool {
 	status, ok := errors.AsType[statusError](err)
@@ -130,13 +139,13 @@ func (c *client) call(ctx context.Context, method, path string, header http.Head
 	return body, err
 }
 
-func (c *client) submit(ctx context.Context, job submission, input *os.File) error {
+func (c *client) submit(ctx context.Context, job submission, input *os.File) (string, error) {
 	info, err := input.Stat()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if info.Size() > maxInputBytes {
-		return errInputTooLarge
+		return "", errInputTooLarge
 	}
 	ctx, cancel := context.WithTimeout(ctx, transferTimeout)
 	defer cancel()
@@ -144,7 +153,7 @@ func (c *client) submit(ctx context.Context, job submission, input *os.File) err
 	body := io.NewSectionReader(input, 0, info.Size())
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.server+"/api/jobs/"+job.tool, body)
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.ContentLength = info.Size()
 	req.Header.Set("Content-Type", "application/octet-stream")
@@ -159,16 +168,24 @@ func (c *client) submit(ctx context.Context, job submission, input *os.File) err
 		_ = resp.Body.Close()
 	}
 	if err == nil && !runNameRe.MatchString(accepted.Name) {
-		err = fmt.Errorf("the server returned an invalid job name %q", accepted.Name)
+		err = fmt.Errorf("the server returned an invalid job name %s", quote(accepted.Name))
 	}
-	if isRefused(err) {
-		return err
+	status, _ := errors.AsType[statusError](err)
+	isFull := status.code == http.StatusInsufficientStorage // answered only before a job is accepted, unlike 503
+	network, isNetwork := errors.AsType[*net.OpError](err)
+	isUnsent := isNetwork && network.Op == "dial"
+	if err != nil && !isRefused(err) && !isFull && !isUnsent {
+		err = lostReplyError{err}
 	}
-	if err != nil {
-		return fmt.Errorf("%w\nThe job may have started. Check \"compute list\" before submitting again.\nTo repeat it safely, submit exactly the same job with --key %s", err, job.key)
+	return accepted.Name, err
+}
+
+func (c *client) submitOnce(ctx context.Context, job submission, input *os.File) (string, error) {
+	name, err := c.submit(ctx, job, input)
+	if _, lost := errors.AsType[lostReplyError](err); lost {
+		err = fmt.Errorf("%w\nThe job may have started. Check \"compute list\" before submitting again.\nTo repeat it safely, submit exactly the same job with --key %s", err, job.key)
 	}
-	fmt.Println(accepted.Name)
-	return nil
+	return name, err
 }
 
 func (c *client) printJSON(ctx context.Context, method, path string) error {
@@ -194,26 +211,34 @@ func (c *client) status(ctx context.Context, name string, header http.Header) (j
 }
 
 func (c *client) wait(ctx context.Context, name string) (int, error) {
+	job, err := c.waitUntilFinished(ctx, name)
+	if err != nil {
+		return 0, err
+	}
+	return c.finish(ctx, os.Stdout, name, job), nil
+}
+
+func (c *client) waitUntilFinished(ctx context.Context, name string) (jobStatus, error) {
 	lastAnswer := time.Now()
 	for {
 		polledAt := time.Now()
 		job, err := c.status(ctx, name, http.Header{"Prefer": {preferWait}})
 		switch {
 		case ctx.Err() != nil:
-			return 0, fmt.Errorf("stopped waiting; %s was not canceled", name)
+			return job, fmt.Errorf("stopped waiting; %s was not canceled", name)
 		case err == nil:
 			lastAnswer = time.Now()
 		case isRefused(err) || time.Since(lastAnswer) > maxOutage:
-			return 0, err
+			return job, err
 		}
 
 		if err == nil {
 			switch job.Phase {
 			case "Pending", "Running":
 			case "Succeeded", "Failed", "Canceled":
-				return c.finish(ctx, name, job), nil
+				return job, nil
 			default:
-				return 0, fmt.Errorf("the server returned an unknown phase %q", job.Phase)
+				return job, fmt.Errorf("the server returned an unknown phase %s", quote(job.Phase))
 			}
 		}
 		select {
@@ -223,36 +248,37 @@ func (c *client) wait(ctx context.Context, name string) (int, error) {
 	}
 }
 
-func (c *client) finish(ctx context.Context, name string, job jobStatus) int {
+func (c *client) finish(ctx context.Context, logs io.Writer, name string, job jobStatus) int {
 	// Failed tools also report an exit code, but only programs store logs.
 	if job.Tool == "command" && job.ExitCode != nil {
-		if err := c.printLogs(ctx, name); err != nil {
+		if err := c.printLogs(ctx, logs, name); err != nil {
 			fmt.Fprintf(os.Stderr, "compute: the logs of %s are unavailable: %v\n", name, err)
 		}
 	}
 	if job.Phase == "Succeeded" {
 		return 0
 	}
-	fmt.Fprintf(os.Stderr, "compute: %s %s %q\n", name, strings.ToLower(job.Phase), job.Reason)
+	fmt.Fprintf(os.Stderr, "compute: %s %s %s\n", name, strings.ToLower(job.Phase), quote(job.Reason))
 	if job.Phase == "Failed" && job.ExitCode != nil && *job.ExitCode > 0 {
 		return *job.ExitCode
 	}
 	return exitUnavailable
 }
 
-func (c *client) printLogs(ctx context.Context, name string) error {
+func (c *client) printLogs(ctx context.Context, target io.Writer, name string) error {
 	logs, err := c.call(ctx, http.MethodGet, "/api/jobs/"+name+"/logs", nil, maxLogBytes)
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Print(terminalSafe(string(logs)))
+	_, err = io.WriteString(target, printable(string(logs)))
 	return err
 }
 
-func terminalSafe(text string) string {
+// printable stops text from controlling the terminal, or GitHub Actions through ::command:: and ##[command] lines.
+func printable(text string) string {
 	text = terminalEscapeRe.ReplaceAllString(text, "")
 	text = strings.ReplaceAll(text, "\r\n", "\n")
-	return strings.Map(func(r rune) rune {
+	text = strings.Map(func(r rune) rune {
 		switch {
 		case r == '\r':
 			return '\n'
@@ -262,38 +288,43 @@ func terminalSafe(text string) string {
 			return unicode.ReplacementChar
 		}
 	}, text)
+	text = workflowCommandRe.ReplaceAllString(text, "$1 $2")
+	return oldWorkflowCommandRe.ReplaceAllString(text, "$1 $2")
 }
 
-func (c *client) saveOutput(ctx context.Context, name, path string) (err error) {
+// quote also escapes ##[command], which GitHub Actions accepts anywhere in a line.
+func quote(text string) string { return printable(strconv.Quote(text)) }
+
+func (c *client) saveOutput(ctx context.Context, name, path string) (digest string, err error) {
 	job, err := c.status(ctx, name, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if job.Phase != "Succeeded" {
-		return fmt.Errorf("%s has no output because it is %q, not Succeeded", name, job.Phase)
+		return "", fmt.Errorf("%s has no output because it is %s, not Succeeded", name, quote(job.Phase))
 	}
 	if !sha256Re.MatchString(job.OutputSHA256) {
-		return fmt.Errorf("the server returned no valid SHA-256 for %s", name)
+		return "", fmt.Errorf("the server returned no valid SHA-256 for %s", name)
 	}
 
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- the caller chooses where to save
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, os.Remove(path))
 		}
 	}()
-	digest := sha256.New()
-	err = c.copyOutput(ctx, name, io.MultiWriter(file, digest))
+	received := sha256.New()
+	err = c.copyOutput(ctx, name, io.MultiWriter(file, received))
 	if err := errors.Join(err, file.Close()); err != nil {
-		return err
+		return "", err
 	}
-	if hex.EncodeToString(digest.Sum(nil)) != job.OutputSHA256 {
-		return fmt.Errorf("the output of %s does not match its SHA-256, so it was not saved", name)
+	if hex.EncodeToString(received.Sum(nil)) != job.OutputSHA256 {
+		return "", fmt.Errorf("the output of %s does not match its SHA-256, so it was not saved", name)
 	}
-	return nil
+	return job.OutputSHA256, nil
 }
 
 func (c *client) copyOutput(ctx context.Context, name string, target io.Writer) error {
