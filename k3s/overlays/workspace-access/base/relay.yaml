@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workspace-relay
+  namespace: sandbox-system
+  labels: &relay-labels
+    app.kubernetes.io/name: workspace-relay
+    app.kubernetes.io/part-of: sandbox
+spec:
+  # NOTE: open connections outlive a removed user, so a new user list must end the old relay before anything else.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: *relay-labels
+  template:
+    metadata:
+      labels: *relay-labels
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: relay
+          image: ${ImageRegistry}/workspace-access:${ImageTag}
+          imagePullPolicy: Always
+          command:
+            - /usr/sbin/sshd
+            - -D
+            - -e
+            - -f
+            - /etc/ssh/relay_sshd_config
+          ports:
+            - name: ssh
+              containerPort: 2222
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: ssh
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+              ephemeral-storage: 16Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+              ephemeral-storage: 64Mi
+          volumeMounts:
+            - name: host-key
+              mountPath: /etc/workspace-relay
+              readOnly: true
+            - name: users
+              mountPath: /etc/workspace-users
+              readOnly: true
+      volumes:
+        # NOTE: workspace-access creates this Secret on its first start; the relay waits for it.
+        - name: host-key
+          secret:
+            secretName: workspace-relay
+        - name: users
+          configMap:
+            name: workspace-users
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: workspace-relay
+  namespace: sandbox-system
+  labels:
+    app.kubernetes.io/name: workspace-relay
+    app.kubernetes.io/part-of: sandbox
+spec:
+  selector:
+    app.kubernetes.io/name: workspace-relay
+    app.kubernetes.io/part-of: sandbox
+  ports:
+    - name: ssh
+      port: 22
+      targetPort: ssh
+      protocol: TCP

@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       images:
-        description: JSON list of the images to build, each {"name","package","path"}; each is uploaded as the artifact image-<package>-<name> holding <name>.tar.
+        description: JSON list of the images to build, each {"name","package","path"} and optionally "target"; each is uploaded as the artifact image-<package>-<name> holding <name>.tar.
         type: string
         required: true
 
@@ -42,6 +42,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.image.path }}
+          target: ${{ matrix.image.target }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=docker,dest=${{ runner.temp }}/${{ matrix.image.name }}.tar

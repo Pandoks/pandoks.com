@@ -66,12 +66,13 @@ jobs:
 
       - name: Create k3d cluster
         if: steps.passed-suite.outputs.cache-hit != 'true'
-        run: ./scripts/cluster/main.sh k3d deps up && ./scripts/cluster/main.sh k3d up
+        run: ./scripts/cluster/main.sh k3d deps up && ./scripts/cluster/main.sh k3d up ${{ matrix.package != 'sandbox' && '--skip-ardia' || '' }}
 
       - if: steps.passed-suite.outputs.cache-hit != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: image-${{ matrix.package }}-*
+          # NOTE: CPU-only k3d checks the ML pod stays unscheduled, so it never pulls the multi-GB image.
+          pattern: image-${{ matrix.package }}-!(sandbox-ml-gpu)
           merge-multiple: true
           path: ${{ runner.temp }}/images
 
@@ -85,10 +86,18 @@ jobs:
         run: |
           suite_flags=()
           for image in $(jq -r --arg package "${PACKAGE}" '.[] | select(.package == $package) | .name' <<<"${BUILT_IMAGES}"); do
+            suite_flags+=("--${image}-image=local-registry:5000/${image}:${GITHUB_SHA}")
+            if [[ "${image}" == sandbox-ml-gpu ]]; then
+              continue
+            fi
             loaded_image=$(docker load --input "${RUNNER_TEMP}/images/${image}.tar" | sed -n 's/^Loaded image: //p' | head -n 1)
             docker tag "${loaded_image}" "localhost:12345/${image}:${GITHUB_SHA}"
             docker push "localhost:12345/${image}:${GITHUB_SHA}"
-            suite_flags+=("--${image}-image=local-registry:5000/${image}:${GITHUB_SHA}")
+            if [[ "${PACKAGE}" == sandbox ]]; then
+              # NOTE: the cluster pulls from the registry, so free the runner's other copies of these multi-GB images
+              docker image rm --force "$(docker image inspect --format '{{.Id}}' "${loaded_image}")"
+              rm "${RUNNER_TEMP}/images/${image}.tar"
+            fi
           done
           go tool ginkgo -p --timeout=20m "./packages/${PACKAGE}/e2e" -- "${suite_flags[@]}"
 

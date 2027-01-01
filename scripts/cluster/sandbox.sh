@@ -4,31 +4,54 @@ readonly SANDBOX_NAMESPACE='sandbox'
 readonly SANDBOX_DEFAULT_TTL='1h'
 
 SANDBOX_CONTEXT=''
+SANDBOX_UNCONFIRMED_CLAIM=''
 SANDBOX_CLEANUP_CLAIM=''
 SANDBOX_CHILD_PID=''
+SANDBOX_TOOLS=''
+SANDBOX_TTY=''
 
 sandbox_kubectl() {
   kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" "$@"
 }
 
-sandbox_parse_duration() {
-  sandbox_parse_duration_raw="$1"
-  sandbox_parse_duration_unit="${sandbox_parse_duration_raw#"${sandbox_parse_duration_raw%?}"}"
-  sandbox_parse_duration_num="${sandbox_parse_duration_raw%?}"
+sandbox_shutdown_time() {
+  sandbox_shutdown_time_raw="$1"
+  sandbox_shutdown_time_unit="${sandbox_shutdown_time_raw#"${sandbox_shutdown_time_raw%?}"}"
+  sandbox_shutdown_time_num="${sandbox_shutdown_time_raw%?}"
 
-  case "${sandbox_parse_duration_num}" in
+  case "${sandbox_shutdown_time_num}" in
     '' | 0* | *[!0-9]*)
-      die "Invalid --ttl '${sandbox_parse_duration_raw}' (use a positive integer with s, m, or h, e.g. 30m, 1h)"
+      die "Invalid --ttl '${sandbox_shutdown_time_raw}' (use a positive integer with s, m, or h, e.g. 30m, 1h)"
       ;;
   esac
 
-  case "${sandbox_parse_duration_unit}" in
-    s) printf '%s\n' "${sandbox_parse_duration_num}" ;;
-    m) printf '%s\n' "$((sandbox_parse_duration_num * 60))" ;;
-    h) printf '%s\n' "$((sandbox_parse_duration_num * 3600))" ;;
+  case "${sandbox_shutdown_time_unit}" in
+    s) sandbox_shutdown_time_unit_s=1 ;;
+    m) sandbox_shutdown_time_unit_s=60 ;;
+    h) sandbox_shutdown_time_unit_s=3600 ;;
     *)
-      die "Invalid --ttl '${sandbox_parse_duration_raw}' (use <N><s|m|h>, e.g. 30m, 1h)"
+      die "Invalid --ttl '${sandbox_shutdown_time_raw}' (use <N><s|m|h>, e.g. 30m, 1h)"
       ;;
+  esac
+
+  jq -enr --arg num "${sandbox_shutdown_time_num}" --argjson unit "${sandbox_shutdown_time_unit_s}" '
+    (now | floor) + ($num | tonumber) * $unit
+    | select(. <= ("9999-12-31T23:59:59Z" | fromdate))
+    | strftime("%Y-%m-%dT%H:%M:%SZ")' \
+    || die "Invalid --ttl '${sandbox_shutdown_time_raw}' (expires after year 9999)"
+}
+
+sandbox_add_tool() {
+  [ $# -ge 2 ] || die "Missing value for --tool"
+  case "$2" in
+    '' | run | -* | *- | *[!a-z0-9-]*)
+      die "Invalid tool '$2' (use a lowercase DNS label other than 'run')"
+      ;;
+  esac
+  [ "${#2}" -le 55 ] || die "Invalid tool '$2' (max 55 characters)"
+  case ",${SANDBOX_TOOLS}," in
+    *,"$2",*) ;;
+    *) SANDBOX_TOOLS="${SANDBOX_TOOLS:+${SANDBOX_TOOLS},}$2" ;;
   esac
 }
 
@@ -47,32 +70,42 @@ sandbox_cleanup_on_exit() {
       log_error "Failed to delete sandbox '${SANDBOX_CLEANUP_CLAIM}'"
       [ "${sandbox_cleanup_on_exit_rc}" -ne 0 ] || exit 1
     fi
+  elif [ -n "${SANDBOX_UNCONFIRMED_CLAIM}" ]; then
+    log_error "Sandbox '${SANDBOX_UNCONFIRMED_CLAIM}' may exist. Check 'sandbox ${cmd_sandbox_env} status ${SANDBOX_UNCONFIRMED_CLAIM}'."
   fi
 }
 
 sandbox_submit_claim() {
-  sandbox_submit_claim_ttl_s="$1"
+  sandbox_submit_claim_shutdown_time="$1"
   shift
 
   trap 'sandbox_cleanup_on_exit' EXIT
-  trap 'exit 130' HUP INT QUIT TERM PIPE
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 131' QUIT
+  trap 'exit 141' PIPE
+  trap 'exit 143' TERM
 
-  SANDBOX_CLEANUP_CLAIM="sandbox-$(dd if=/dev/urandom bs=12 count=1 2> /dev/null | od -An -tx1 | tr -d '[:space:]')"
-  jq -n \
-    --arg name "${SANDBOX_CLEANUP_CLAIM}" \
-    --argjson ttl "${sandbox_submit_claim_ttl_s}" \
+  SANDBOX_UNCONFIRMED_CLAIM="sandbox-$(dd if=/dev/urandom bs=12 count=1 2> /dev/null | od -An -tx1 | tr -d '[:space:]')"
+  SANDBOX_CLEANUP_CLAIM=$(jq -n \
+    --arg name "${SANDBOX_UNCONFIRMED_CLAIM}" \
+    --arg shutdown_time "${sandbox_submit_claim_shutdown_time}" \
+    --arg tools "${SANDBOX_TOOLS}" \
     --args '
       (($ARGS.positional | length) > 0) as $detach |
       {
         apiVersion: "extensions.agents.x-k8s.io/v1beta1",
         kind: "SandboxClaim",
-        metadata: { name: $name },
+        metadata: (
+          { name: $name }
+          + (if $tools != "" then { annotations: { "sandbox.pandoks.com/tools": $tools } } else {} end)
+        ),
         spec: (
           {
             warmPoolRef: { name: (if $detach then "sandbox-run" else "sandbox" end) },
             lifecycle: (
               {
-                shutdownTime: ((now | floor) + $ttl | strftime("%Y-%m-%dT%H:%M:%SZ")),
+                shutdownTime: $shutdown_time,
                 shutdownPolicy: "Delete"
               }
               + (if $detach then { ttlSecondsAfterFinished: 300 } else {} end)
@@ -87,10 +120,8 @@ sandbox_submit_claim() {
             } else {} end)
         )
       }' -- "$@" \
-    | sandbox_kubectl create -f - > /dev/null || {
-    SANDBOX_CLEANUP_CLAIM=''
-    die "Failed to create sandbox claim"
-  }
+    | sandbox_kubectl create -f - -o 'jsonpath={.metadata.name}') || die "Failed to create sandbox claim"
+  SANDBOX_UNCONFIRMED_CLAIM=''
 }
 
 sandbox_create_claim() {
@@ -122,6 +153,10 @@ cmd_sandbox_create() {
         cmd_sandbox_create_ttl="$2"
         shift 2
         ;;
+      --tool)
+        sandbox_add_tool "$@"
+        shift 2
+        ;;
       help | --help | -h) usage_sandbox ;;
       *)
         log_error "Unexpected argument for sandbox create: $1"
@@ -130,9 +165,9 @@ cmd_sandbox_create() {
     esac
   done
 
-  cmd_sandbox_create_ttl_s=$(sandbox_parse_duration "${cmd_sandbox_create_ttl}")
+  cmd_sandbox_create_shutdown_time=$(sandbox_shutdown_time "${cmd_sandbox_create_ttl}")
 
-  sandbox_create_claim "${cmd_sandbox_create_ttl_s}"
+  sandbox_create_claim "${cmd_sandbox_create_shutdown_time}"
 
   printf '%s\n' "${SANDBOX_CLEANUP_CLAIM}"
   SANDBOX_CLEANUP_CLAIM=''
@@ -176,7 +211,7 @@ cmd_sandbox_exec() {
   fi
 
   exec kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" \
-    exec "${cmd_sandbox_exec_flags}" "${cmd_sandbox_exec_pod}" -- "$@"
+    exec "${cmd_sandbox_exec_flags}" -c sandbox "${cmd_sandbox_exec_pod}" -- "$@"
 }
 
 cmd_sandbox_run() {
@@ -194,6 +229,10 @@ cmd_sandbox_run() {
         cmd_sandbox_run_ttl="$2"
         shift 2
         ;;
+      --tool)
+        sandbox_add_tool "$@"
+        shift 2
+        ;;
       help | --help | -h) usage_sandbox ;;
       --)
         shift
@@ -207,18 +246,18 @@ cmd_sandbox_run() {
     esac
   done
 
-  cmd_sandbox_run_ttl_s=$(sandbox_parse_duration "${cmd_sandbox_run_ttl}")
+  cmd_sandbox_run_shutdown_time=$(sandbox_shutdown_time "${cmd_sandbox_run_ttl}")
 
   if [ "${cmd_sandbox_run_detach}" = true ]; then
     [ $# -gt 0 ] || die "sandbox run --detach requires a command (pass it after '--')"
-    sandbox_submit_claim "${cmd_sandbox_run_ttl_s}" "$@"
+    sandbox_submit_claim "${cmd_sandbox_run_shutdown_time}" "$@"
     printf '%s\n' "${SANDBOX_CLEANUP_CLAIM}"
     SANDBOX_CLEANUP_CLAIM=''
     return 0
   fi
 
   cmd_sandbox_run_flags=-i
-  if [ -t 0 ] && [ -t 1 ]; then
+  if [ "${SANDBOX_TTY}" != false ] && [ -t 0 ] && [ -t 1 ]; then
     cmd_sandbox_run_flags=-it
     if [ $# -eq 0 ]; then
       set -- /bin/bash
@@ -227,14 +266,17 @@ cmd_sandbox_run() {
     die "No command given and stdin/stdout is not a terminal; pass a command after '--'"
   fi
 
-  sandbox_create_claim "${cmd_sandbox_run_ttl_s}"
+  sandbox_create_claim "${cmd_sandbox_run_shutdown_time}"
 
   cmd_sandbox_run_pod=$(sandbox_kubectl get sandboxclaim "${SANDBOX_CLEANUP_CLAIM}" \
     -o 'jsonpath={.status.sandbox.name}')
+  if [ -z "${cmd_sandbox_run_pod}" ]; then
+    die "Sandbox '${SANDBOX_CLEANUP_CLAIM}' is not ready (no backing pod)"
+  fi
 
   exec 3<&0
   kubectl --context "${SANDBOX_CONTEXT}" -n "${SANDBOX_NAMESPACE}" \
-    exec "${cmd_sandbox_run_flags}" "${cmd_sandbox_run_pod}" -- "$@" <&3 3<&- &
+    exec "${cmd_sandbox_run_flags}" -c sandbox "${cmd_sandbox_run_pod}" -- "$@" <&3 3<&- &
   SANDBOX_CHILD_PID=$!
   exec 3<&-
 
@@ -242,6 +284,16 @@ cmd_sandbox_run() {
   wait "${SANDBOX_CHILD_PID}" || cmd_sandbox_run_status=$?
   SANDBOX_CHILD_PID=''
   return "${cmd_sandbox_run_status}"
+}
+
+cmd_sandbox_tool() {
+  case "${1:-}" in
+    help | --help | -h) usage_sandbox ;;
+  esac
+  [ $# -eq 1 ] || die "sandbox tool expects one tool name"
+
+  SANDBOX_TTY=false
+  cmd_sandbox_run --tool "$1" -- sandbox-run "$1"
 }
 
 cmd_sandbox_status() {
@@ -275,19 +327,25 @@ cmd_sandbox_status() {
 
   printf '%s\n%s\n' "${cmd_sandbox_status_claim}" "${cmd_sandbox_status_pod}" | jq -s '
     .[0] as $claim | .[1] as $pod |
-    $pod.status.containerStatuses[0].state as $state |
+    ([$pod.status.containerStatuses[]? | select(.name == "sandbox")][0].state) as $state |
     (
       ($pod.status | select((.reason // "") != ""))
       // $state.terminated
-      // $state.waiting
+      // ($state.waiting | values | [$pod.status.initContainerStatuses[]?.state.waiting | values][0] // .)
       // ($pod.status.conditions[]? | select(.type == "PodScheduled" and .status == "False"))
       // ($claim.status.conditions[]? | select(.type == "Ready" and .status != "True"))
       // {}
     ) as $diag |
+    ($pod.status.phase // "Pending") as $phase |
     {
       name: $claim.metadata.name,
       pod: $claim.status.sandbox.name,
-      phase: ($pod.status.phase // "Pending"),
+      phase: (
+        # NOTE: a run pod stays Running until its sidecar stops, but its main container never restarts.
+        if $phase == "Running" and $pod.spec.restartPolicy == "Never" and $state.terminated then
+          if $state.terminated.exitCode == 0 then "Succeeded" else "Failed" end
+        else $phase end
+      ),
       exitCode: $state.terminated.exitCode,
       reason: $diag.reason,
       message: $diag.message,
@@ -399,6 +457,7 @@ cmd_sandbox() {
     create) cmd_sandbox_create "$@" ;;
     exec) cmd_sandbox_exec "$@" ;;
     run) cmd_sandbox_run "$@" ;;
+    tool) cmd_sandbox_tool "$@" ;;
     status) cmd_sandbox_status "$@" ;;
     logs) cmd_sandbox_logs "$@" ;;
     list) cmd_sandbox_list "$@" ;;

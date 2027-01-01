@@ -16,6 +16,7 @@
     "*/*/vitest-setup-client.ts",
     "*/*/vite.main.config.ts",
     "*/*/vite.preload.config.ts",
-    "*/*/e2e/**/*.ts"
+    "*/*/e2e/**/*.ts",
+    "packages/sandbox/gateway/cmd/workspace/portal/*.js"
   ]
 }

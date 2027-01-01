@@ -1,0 +1,23 @@
+Port 2222
+HostKey /etc/workspace-relay/host_key
+PidFile none
+UsePAM no
+PermitRootLogin no
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile none
+AuthorizedKeysCommand /usr/bin/curl -fsS --max-time 10 --get --data-urlencode fingerprint=%f --data-urlencode users@/etc/workspace-users/users.txt http://workspace-access.sandbox-system.svc.cluster.local:8081/authorized-keys
+AuthorizedKeysCommandUser jump
+LoginGraceTime 30
+ClientAliveInterval 60
+
+# NOTE: Every user arrives from the Tailscale proxy pod's address, so one user's failures would lock out all.
+PerSourcePenalties no
+
+# NOTE: OpenSSH starts refusing at 10 pending logins, which one agent opening many sessions at once exceeds.
+MaxStartups 30:30:100
+
+MaxSessions 0
+AllowTcpForwarding local
+AllowStreamLocalForwarding no

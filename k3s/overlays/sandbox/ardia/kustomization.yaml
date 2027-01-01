@@ -1,0 +1,50 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../worker
+  - warm-pool.yaml
+components:
+  - ../ardia-sidecar
+patches:
+  - target:
+      group: extensions.agents.x-k8s.io
+      version: v1beta1
+      kind: SandboxTemplate
+      name: sandbox
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: sandbox-ardia
+      - op: add
+        path: /spec/podTemplate/metadata/labels/app.kubernetes.io~1component
+        value: ardia
+      - op: replace
+        path: /spec/podTemplate/spec/containers/0/image
+        value: ${ImageRegistry}/sandbox-ardia:${ImageTag}
+      - op: add
+        path: /spec/podTemplate/spec/containers/0/env/-
+        value:
+          name: HTTPS_PROXY
+          value: http://10.43.0.50:3128
+      # NOTE: a restartable init container starts before the script and stops after it, so the run can finish.
+      - op: add
+        path: /spec/podTemplate/spec/initContainers
+        value: []
+      - op: move
+        from: /spec/podTemplate/spec/containers/1
+        path: /spec/podTemplate/spec/initContainers/0
+      - op: add
+        path: /spec/podTemplate/spec/initContainers/0/restartPolicy
+        value: Always
+      - op: replace
+        path: /spec/podTemplate/spec/initContainers/0/env/0/value
+        value: http://10.43.0.50:3128
+      - op: move
+        from: /spec/podTemplate/spec/initContainers/0/readinessProbe
+        path: /spec/podTemplate/spec/initContainers/0/startupProbe
+      - op: replace
+        path: /spec/podTemplate/spec/initContainers/0/startupProbe/periodSeconds
+        value: 1
+      - op: add
+        path: /spec/podTemplate/spec/initContainers/0/startupProbe/failureThreshold
+        value: 120

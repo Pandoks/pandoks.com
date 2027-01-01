@@ -16,22 +16,23 @@ overlay includes that bootstrap configuration again, plus the resources that use
 `k3s/base/` holds resources common to all environments. Under `k3s/overlays/`, local imports the
 base directly. Dev and prod inherit it through `k3s/overlays/shared/`.
 
-| Path from the repo root  | What goes here                                                                                                                                     |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `k3s/bootstrap/core/`    | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress.    |
-| `k3s/bootstrap/local/`   | Add k3d prerequisites: the shared controllers and `k3s/bootstrap/sandbox/`.                                                                        |
-| `k3s/bootstrap/dev/`     | Add dev prerequisites, including the system upgrade CRDs and `k3s/bootstrap/sandbox/`.                                                             |
-| `k3s/bootstrap/sandbox/` | Install the agent-sandbox controller for local and dev.                                                                                            |
-| `k3s/bootstrap/prod/`    | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                      |
-| `k3s/base/core/`         | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
-| `k3s/base/apps/`         | Register apps that run in local, dev and prod.                                                                                                     |
-| `k3s/base/monitoring/`   | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
-| `k3s/overlays/local/`    | Add k3d settings to the base, including the fake secret store, Docker address range, local etcd endpoints and one warm sandbox (`sandbox/`).       |
-| `k3s/overlays/sandbox/`  | Add the sandbox platform that local and dev share: gVisor RuntimeClass, guardrails, gateway, templates and pools.                                  |
-| `k3s/overlays/shared/`   | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
-| `k3s/overlays/dev/`      | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags, and the sandbox gateway's LLM upstream.                                     |
-| `k3s/overlays/prod/`     | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main`.                                                  |
-| `apps/<app>/kube/`       | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                    |
+| Path from the repo root          | What goes here                                                                                                                                     |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `k3s/bootstrap/core/`            | Install controllers every cluster needs, including MetalLB, cert-manager, External Secrets Operator, kube-prometheus-stack and HAProxy ingress.    |
+| `k3s/bootstrap/local/`           | Add k3d prerequisites: the shared controllers and `k3s/bootstrap/sandbox/`.                                                                        |
+| `k3s/bootstrap/dev/`             | Add dev prerequisites, including the system upgrade CRDs and `k3s/bootstrap/sandbox/`.                                                             |
+| `k3s/bootstrap/sandbox/`         | Install the agent-sandbox controller for local and dev.                                                                                            |
+| `k3s/bootstrap/prod/`            | Install Argo CD and the system upgrade CRDs alongside the shared controllers.                                                                      |
+| `k3s/base/core/`                 | Configure shared resources such as the MetalLB address pool, certificate issuers, cluster roles and Grafana ExternalSecret.                        |
+| `k3s/base/apps/`                 | Register apps that run in local, dev and prod.                                                                                                     |
+| `k3s/base/monitoring/`           | Package Grafana dashboards into a ConfigMap. Put the JSON in `k3s/base/monitoring/dashboards/`.                                                    |
+| `k3s/overlays/local/`            | Add k3d settings to the base, including the fake secret store, Docker address range, local etcd endpoints and one warm sandbox (`sandbox/`).       |
+| `k3s/overlays/sandbox/`          | Add the sandbox platform that local and dev share: gVisor RuntimeClass, guardrails, gateway and its volume, templates, job and workspace pools.    |
+| `k3s/overlays/workspace-access/` | Run the workspace API and OpenSSH relay on local and dev.                                                                                          |
+| `k3s/overlays/shared/`           | Extend the base with resources shared by dev and prod, including the AWS secret store, Tailscale operator, node upgrades and cloud etcd endpoints. |
+| `k3s/overlays/dev/`              | Set the shared dev cluster's SSM prefix, Tailscale hostnames and tags, and the sandbox gateway's LLM upstream.                                     |
+| `k3s/overlays/prod/`             | Set production's SSM prefix, Tailscale hostnames and tags. Configure Argo CD to sync from `main`.                                                  |
+| `apps/<app>/kube/`               | Define the app's workloads, services, ingress, databases, ExternalSecrets and optional patches.                                                    |
 
 To add an app, list its manifests in `apps/<app>/kube/kustomization.yaml` and register the directory
 once in [k3s/base/apps/kustomization.yaml](base/apps/kustomization.yaml).
@@ -150,17 +151,97 @@ kubectl --context <tailscale-context> get pods
 ./scripts/cluster/main.sh deploy prod
 ```
 
-For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Make
-`ghcr.io/pandoks/sandbox` and `ghcr.io/pandoks/sandbox-gateway` public in GitHub Packages settings
-right after each package’s first publish on `main`. `maintenance.yaml` pulls every package
-anonymously, the sandbox e2e suite defaults to each package’s `:latest` image without its image
-flag, and dev pulls both without a pull secret.
+For dev, use `deploy dev` in both commands, keeping `--bootstrap` on the first. Under
+`ghcr.io/pandoks/`, make `sandbox`, `sandbox-gateway`, `sandbox-blender`, `sandbox-ardia`,
+`sandbox-ml-gpu`, `workspace-coding`, `workspace-blender`, `workspace-video`, `workspace-web`,
+`workspace-access`, and `workspace-ardia` public in GitHub Packages settings right after each
+package’s first publish on `main`. Maintenance checks and dev deployments pull images anonymously.
+
+`sandbox-gateway` runs as a single `Recreate` replica with a `4Gi` `ReadWriteOnce` `local-path` PVC
+(`sandbox-gateway-data`) for tool runs and paired device records. Losing that disk loses both.
+[Workspace snapshots](../scripts/cluster/README.md#workspace) cover home and project files only.
 
 On dev, sandbox pods stay `Pending` until a node is labeled and tainted `role=sandbox`. That host
 also needs the `runsc` containerd runtime and a firewall equivalent to the k3d hook in
 [scripts/cluster/k3d.sh](../scripts/cluster/k3d.sh), which drops IPv6 and ICMP from `cni0`.
 `infra/vps` doesn't provision one yet; [#359](https://github.com/Pandoks/pandoks.com/pull/359) adds
 that hardware separately.
+
+Before deploying to dev, prepare a `role=sandbox` gVisor node for both `web` workspaces and `ardia`
+workers. Build the `seccomp` target of `packages/sandbox/ardia/Dockerfile` for the node
+architecture, install `ardia.json` under the kubelet's `seccomp/` directory, then label the node
+`sandbox.pandoks.com/ardia=true`. Without a matching node, both stay `Pending`.
+
+`pnpm cluster k3d up` prepares the sandbox node on new clusters by default. It skips existing
+clusters. If yours lacks Ardia support, prepare the node as above or save your data outside the
+cluster before recreating it.
+
+`sandbox-blender-gpu` and `sandbox-ml-gpu` each request `nvidia.com/gpu=1` under the `gvisor`
+`RuntimeClass` and tolerate `nvidia.com/gpu:NoSchedule`. Neither provisions cloud VMs or falls back
+to CPU. Without matching hardware, runs stay `Pending` (`Unschedulable`) until deleted or expired.
+
+GPU workers require a `kubernetes.io/arch=amd64` node labeled `role=sandbox` with a CUDA-capable
+NVIDIA GPU, a host NVIDIA driver supported by `runsc` `nvproxy`, containerd configured with `runsc`
+`--nvproxy` and NVIDIA Container Toolkit (CDI or runtime hooks), and the NVIDIA Kubernetes device
+plugin advertising `nvidia.com/gpu` (see the
+[gVisor GPU guide](https://gvisor.dev/docs/user_guide/gpu/) and
+[Kubernetes GPU scheduling](https://kubernetes.io/docs/tasks/manage-gpus/scheduling-gpus/)).
+
+### Workspace access
+
+**Use a trusted tailnet only.** Before inviting untrusted users, restrict the wildcard grant and
+review the `hubTailscaleServices` grants and Tailscale SSH rules in
+[`infra/tailscale.ts`](../infra/tailscale.ts). The wildcard opens every port between all devices.
+Hub grants separately expose services to all devices or members. SSH lets `autogroup:member` sign in
+to `tag:ssh` devices as non-root users. Adding
+[scoped grants](https://tailscale.com/docs/reference/syntax/grants) leaves existing access intact.
+
+For [SSH workspaces](../packages/sandbox/README.md#ssh-access) on dev, list one exact Tailscale
+login per line in `overlays/workspace-access/dev/users.txt` (at least one). Users need access to
+`dev-workspaces:443` and `dev-workspace-ssh:22`. Call the API from a user-owned device.
+[Tailscale Serve](https://github.com/tailscale/tailscale/blob/v1.104.4/ipn/ipnlocal/serve.go#L1154-L1180)
+clears identity headers for tagged devices. Only the Tailscale Ingress proxy may supply
+`Tailscale-User-Login`. Keep Funnel off. Local uses port forwarding instead.
+
+New managed workspaces check SSH readiness every second. K3s loads the
+[CoreDNS server block](overlays/sandbox/dns.yaml) in local and dev. It disables DNS caching for
+`sandbox.svc.cluster.local` so the SSH relay can find a replacement pod as soon as its headless
+Service publishes the new address. Other namespaces keep their usual DNS cache.
+
+Deploying a changed list restarts the API and relay, **disconnecting everyone**. New SSH logins fail
+while the lists differ. Removed users' workloads keep running. An admin must check the
+`sandbox.pandoks.com/workspace-owner` annotation on each managed `Sandbox` in `sandbox` and suspend
+it to stop processes or delete it to release its volumes. Saved Web sessions add a 1 GiB local claim
+for [Ardia only](../packages/sandbox/README.md#browser-sessions). Before sharing with untrusted
+tenants, use storage that enforces per-volume limits. A workspace can fill the node's `local-path`
+disk.
+
+The `workspace-access` Deployment offers
+[workspace tools](../packages/sandbox/README.md#workspace-tools) with one `--tool` flag each for
+`ardia`, `blender`, and `video-frame`. Enable these on `sandbox-gateway` too. **Automatic** grants
+all offered cluster tools to new built-in workspaces. Custom images and personal devices require
+explicit grants. Existing workspaces keep their grants.
+
+The `sandbox-tool` PriorityClass gives workers a [separate quota](overlays/sandbox/quota.yaml) for
+pods, CPU and memory. All pods in `sandbox` share the ephemeral storage quota. Worker claims belong
+to the workspace Sandbox, so replacing its pod leaves jobs running. Suspending through the API
+cancels unfinished work. [Saved results](../packages/sandbox/README.md#workspace-tools) survive
+worker cleanup and count toward the owner's storage quota until deleted.
+
+[Personal devices](../packages/sandbox/README.md#personal-devices) poll the portal over HTTPS from
+an untagged device under the owner's invited login. Only `workspace-access` may reach the gateway's
+device API on `:8083`. Owners can pin tools to one device or opt devices into a private pool and
+assign tools to it. Even when all workers run on personal devices, the workspace stays on K3s and
+the gateway stores inputs and outputs in plaintext. A gateway restart restores queued jobs and
+running jobs with unexpired leases without replaying them. Stored outputs survive, including those
+awaiting grant verification. Interrupted file transfers can fail a job. Device failure reports and
+unaccepted uploads are lost. Device GPU access is independent of the cluster flag below.
+
+After preparing the NVIDIA nodes described above, add `--gpu` to the `workspace-access` Deployment
+in the target overlay to offer `hardware: gpu` and the `blender-gpu` and
+[`ml-gpu`](../packages/sandbox/README.md#pytorch-gpu) workers. Standard workspaces can use both
+workers. A `web` workspace with `hardware: gpu` needs both `ardia.json` and the
+`sandbox.pandoks.com/ardia=true` label on the same `amd64` GPU node.
 
 ### ArgoCD (prod)
 

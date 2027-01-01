@@ -6,6 +6,7 @@ readonly GVISOR_SHA256_AARCH64='e1cde8fd4574ab0b12bd1610a2af6b6951f0d520668e601d
 readonly GVISOR_CACHE_ROOT="${HOME}/.pandoks/gvisor"
 readonly GVISOR_CONFIG_FILE="${GVISOR_CACHE_ROOT}/runsc.toml"
 readonly SANDBOX_FIREWALL_ENTRYPOINT_FILE="${GVISOR_CACHE_ROOT}/sandbox-firewall.sh"
+readonly ARDIA_SECCOMP_DIR="${HOME}/.pandoks/ardia"
 
 ensure_gvisor() {
   ensure_gvisor_arch=$(docker info --format '{{.Architecture}}')
@@ -99,9 +100,17 @@ cmd_deps() {
 }
 
 cmd_k3d_up() {
-  if [ $# -gt 0 ]; then
-    die "Unexpected argument for k3d up: $1"
-  fi
+  cmd_k3d_up_ardia=true
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --skip-ardia)
+        cmd_k3d_up_ardia=false
+        shift
+        ;;
+      *) die "Unexpected argument for k3d up: $1" ;;
+    esac
+  done
 
   if k3d cluster list 2> /dev/null | grep -q "^local-cluster"; then
     echo "k3d cluster 'local-cluster' already exists. Skipping creation."
@@ -115,6 +124,14 @@ cmd_k3d_up() {
   fi
 
   ensure_gvisor
+
+  if [ "${cmd_k3d_up_ardia}" = true ]; then
+    echo "Building the Ardia seccomp profile..."
+    docker build --target seccomp --output "${ARDIA_SECCOMP_DIR}" "${REPO_ROOT}/packages/sandbox/ardia"
+    set -- \
+      --k3s-node-label "sandbox.pandoks.com/ardia=true@agent:2" \
+      --volume "${ARDIA_SECCOMP_DIR}/ardia.json:/var/lib/kubelet/seccomp/ardia.json:ro@agent:2"
+  fi
 
   cmd_k3d_up_k3s_image="rancher/k3s:$(echo 'v1.36.5+k3s1' | tr '+' '-')"
   echo "Using k3s image: ${cmd_k3d_up_k3s_image}"
@@ -136,7 +153,8 @@ cmd_k3d_up() {
     --volume "${GVISOR_CONFIG_FILE}:/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/runsc.toml:ro@agent:2" \
     --volume "${SANDBOX_FIREWALL_ENTRYPOINT_FILE}:/bin/k3d-entrypoint-sandbox-firewall.sh:ro@agent:2" \
     -p "8080:30080@loadbalancer" \
-    --network pandoks-net
+    --network pandoks-net \
+    "$@"
   log_ok "k3d cluster created"
 }
 

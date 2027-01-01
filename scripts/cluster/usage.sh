@@ -12,7 +12,10 @@ usage() {
   printf "      Usage: deploy <local|dev|prod> [--bootstrap] [--dry-run]\n\n" >&2
 
   printf "  %bsandbox%b         Manage isolated gVisor agent sandboxes\n" "${GREEN}" "${NORMAL}" >&2
-  printf "      Usage: sandbox <local|dev> <create|exec|run|status|logs|list|delete>\n\n" >&2
+  printf "      Usage: sandbox <local|dev> <create|exec|run|tool|status|logs|list|delete>\n\n" >&2
+
+  printf "  %bworkspace%b       Save SSH workspace files to this computer and recover them\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Usage: workspace <init|save|watch|list|restore>\n\n" >&2
 
   printf "Run '%s <command> --help' for more information on a command.\n\n" "$0" >&2
 
@@ -24,9 +27,11 @@ usage_k3d() {
   printf "Manage local k3d cluster and dependencies.\n\n" >&2
 
   printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  %bup%b\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bup%b [--skip-ardia]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Create k3d cluster with 1 server and 5 agents (agent-2 is the gVisor\n" >&2
-  printf "      sandbox node; attaches to pandoks-net docker network)\n\n" >&2
+  printf "      sandbox node; attaches to pandoks-net docker network). Builds Ardia's\n" >&2
+  printf "      seccomp profile for agent-2 unless --skip-ardia is set, which leaves\n" >&2
+  printf "      web workspaces and the ardia tool Pending.\n\n" >&2
 
   printf "  %bdown%b\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Delete k3d cluster\n\n" >&2
@@ -86,7 +91,7 @@ usage_deploy() {
   printf "  %bdev%b\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Deploy to dev cloud cluster with:\n" >&2
   printf "        - ImageRegistry: ghcr.io/pandoks\n" >&2
-  printf "        - ImageTag: <branch-name> (or 'latest' on main/master)\n" >&2
+  printf "        - ImageTag: sanitized <branch-name> (non-[A-Za-z0-9._-] runs -> '-', or 'latest' on main/master)\n" >&2
   printf "        - IsLocal: false\n\n" >&2
   printf "  %bprod%b\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Deploy to production cloud cluster with:\n" >&2
@@ -134,18 +139,22 @@ usage_sandbox() {
   printf "  %bdev%b             Dev cluster via Tailscale (context: dev-cluster.tailb2c81d.ts.net)\n\n" "${GREEN}" "${NORMAL}" >&2
 
   printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
-  printf "  %bcreate%b [--ttl <dur>]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %bcreate%b [--ttl <dur>] [--tool <name>]...\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Create a SandboxClaim against the warm pool, wait until Ready,\n" >&2
   printf "      and print its name to stdout.\n\n" >&2
 
   printf "  %bexec%b <name> [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Run a command inside a sandbox and return its exit code.\n\n" >&2
 
-  printf "  %brun%b [--detach] [--ttl <dur>] [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
+  printf "  %brun%b [--detach] [--ttl <dur>] [--tool <name>]... [--] [<command> [args...]]\n" "${GREEN}" "${NORMAL}" >&2
   printf "      Create a sandbox, run a command or shell, and delete it on exit.\n" >&2
   printf "      Return the command's exit code, or 1 if cleanup fails after 0.\n" >&2
   printf "      With --detach, submit <command> to sandbox-run and print its name\n" >&2
   printf "      without waiting (do not pass secrets in argv).\n\n" >&2
+
+  printf "  %btool%b <name>\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Run one tool via sandbox-run over binary noninteractive stdin/stdout\n" >&2
+  printf "      in a temporary sandbox and delete it on exit.\n\n" >&2
 
   printf "  exec and attached run forward stdin and allocate a TTY only when both\n" >&2
   printf "  stdin and stdout are terminals. With no command, both require a TTY and\n" >&2
@@ -173,16 +182,54 @@ usage_sandbox() {
   printf "  %b--ttl%b <dur>\n" "${YELLOW}" "${NORMAL}" >&2
   printf "      Lifetime from claim creation (<N><s|m|h>, default: 1h).\n" >&2
   printf "      Expiry deletes the sandbox.\n\n" >&2
+  printf "  %b--tool%b <name>\n" "${YELLOW}" "${NORMAL}" >&2
+  printf "      Grant async worker tool access (repeatable, lowercase DNS label,\n" >&2
+  printf "      not 'run', sets sandbox.pandoks.com/tools). Enabled tools are\n" >&2
+  printf "      ardia, blender, blender-gpu, ml-gpu, and video-frame. In the sandbox, use\n" >&2
+  printf "      sandbox-run --detach blender-gpu scene.blend to queue a GPU render.\n\n" >&2
 
   printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
   printf "  %s sandbox local run -- uname -a\n" "$0" >&2
+  printf "  %s sandbox local tool blender <scene.blend >frame.png\n" "$0" >&2
+  printf "  %s sandbox local tool ardia <script.cjs >page.png\n" "$0" >&2
   printf "  %s sandbox local run --detach --ttl 10m -- uname -a\n" "$0" >&2
   printf "  %s sandbox local status <name>\n" "$0" >&2
   printf "  %s sandbox local logs <name> --follow\n" "$0" >&2
-  printf "  %s sandbox local create --ttl 30m\n" "$0" >&2
+  printf "  %s sandbox local create --ttl 30m --tool ardia --tool blender\n" "$0" >&2
+  printf "  %s sandbox local create --ttl 30m --tool blender-gpu\n" "$0" >&2
   printf "  %s sandbox local exec <name> -- ls -la /workspace\n" "$0" >&2
   printf "  %s sandbox local list\n" "$0" >&2
   printf "  %s sandbox local delete <name>\n\n" "$0" >&2
+
+  exit "${1:-0}"
+}
+
+usage_workspace() {
+  printf "%bUsage:%b %s workspace <subcommand> [args...]\n\n" "${BOLD}" "${NORMAL}" "$0" >&2
+  printf "Save encrypted snapshots of /workspace and /home/sandbox to this computer over\n" >&2
+  printf "SSH and recover them. Run 'mise install' in the repo for restic 0.19+.\n\n" >&2
+
+  printf "%bSubcommands:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %binit%b\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Create the snapshot repository and its password in\n" >&2
+  printf "      ~/.pandoks/workspace-recovery.\n\n" >&2
+
+  printf "  %bsave%b <ssh-alias>\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Save one snapshot of a running workspace.\n\n" >&2
+
+  printf "  %bwatch%b <ssh-alias>\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Save now and again 15 minutes after each attempt ends, until stopped.\n\n" >&2
+
+  printf "  %blist%b\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      List snapshots (ID, time, SSH alias as Host, size).\n\n" >&2
+
+  printf "  %brestore%b <snapshot-id> <new-ssh-alias>\n" "${GREEN}" "${NORMAL}" >&2
+  printf "      Copy a snapshot into a new workspace. Refuses one that already has files.\n\n" >&2
+
+  printf "%bExamples:%b\n" "${BOLD}" "${NORMAL}" >&2
+  printf "  %s workspace init\n" "$0" >&2
+  printf "  %s workspace watch workspace-app\n" "$0" >&2
+  printf "  %s workspace restore 1a2b3c4d workspace-app-recovered\n\n" "$0" >&2
 
   exit "${1:-0}"
 }

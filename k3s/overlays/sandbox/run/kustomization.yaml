@@ -38,4 +38,7 @@ patches:
             wait "$!"
             unset SANDBOX_ARGV
             [ "${#argv[@]}" -gt 0 ] || exit 2
+            # NOTE: Cold pods can start before kube-router allows the first gateway connection.
+            curl -s -o /dev/null --max-time 2 --retry 3 --retry-connrefused --retry-delay 1 "${ANTHROPIC_BASE_URL}/" \
+              || echo "sandbox gateway unavailable" >&2
             exec -- "${argv[@]}"

@@ -1,0 +1,63 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../template
+patches:
+  - target:
+      group: extensions.agents.x-k8s.io
+      version: v1beta1
+      kind: SandboxTemplate
+      name: sandbox
+    patch: |-
+      - op: add
+        path: /spec/failedPodPolicy
+        value: Recreate
+      - op: add
+        path: /spec/volumeClaimTemplates
+        value:
+          - metadata:
+              name: home
+            spec:
+              accessModes:
+                - ReadWriteOnce
+              storageClassName: local-path
+              resources:
+                requests:
+                  storage: 10Gi
+          - metadata:
+              name: workspace
+            spec:
+              accessModes:
+                - ReadWriteOnce
+              storageClassName: local-path
+              resources:
+                requests:
+                  storage: 20Gi
+      - op: replace
+        path: /spec/podTemplate/metadata/labels/app.kubernetes.io~1name
+        value: workspace
+      - op: replace
+        path: /spec/podTemplate/spec/containers/0/env
+        value:
+          - name: HOME
+            value: /home/sandbox
+      - op: replace
+        path: /spec/podTemplate/spec/containers/0/resources/requests/cpu
+        value: 500m
+      - op: replace
+        path: /spec/podTemplate/spec/containers/0/resources/requests/memory
+        value: 512Mi
+      - op: replace
+        path: /spec/podTemplate/spec/containers/0/volumeMounts
+        value:
+          - name: home
+            mountPath: /home/sandbox
+          - name: workspace
+            mountPath: /workspace
+          - name: tmp
+            mountPath: /tmp
+      - op: replace
+        path: /spec/podTemplate/spec/volumes
+        value:
+          - name: tmp
+            emptyDir: {}

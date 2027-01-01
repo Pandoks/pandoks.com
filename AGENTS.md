@@ -118,8 +118,12 @@ checkout.
   `pnpm local:build && pnpm local:push`, then hazard 4's deploy, once with `--bootstrap` on a fresh
   cluster and again without. `pnpm local:destroy` tears it down. See `scripts/cluster/README.md` and
   `k3s/README.md`.
-- Sandboxes: `pnpm cluster sandbox <local|dev> <create|exec|run|status|logs|list|delete>` (see
-  `scripts/cluster/README.md`).
+- Sandboxes: `pnpm cluster sandbox <local|dev> <create|exec|run|tool|status|logs|list|delete>`.
+  Repeat `--tool <name>` (workers) on `create` or `run` (see `scripts/cluster/README.md`).
+- [Persistent workspaces](packages/sandbox/README.md#persistent-workspaces) use offline claims or
+  API-managed Sandboxes with SSH on local and dev. Deleting either removes its home and project
+  files. `pnpm cluster workspace <init|save|watch|list|restore>` keeps SSH workspace snapshots on
+  the owner's computer.
 
 ## Verifying
 
@@ -129,8 +133,8 @@ checkout.
     `k3s/overlays/shared` (AWS secret store, Tailscale operator, upgrade controller); for those,
     render the `dev` and `prod` overlays and build the image instead of forcing them onto k3d. Run a
     changed chart's e2e suite if it has one, and `packages/sandbox/e2e` for `packages/sandbox`,
-    `k3s/overlays/sandbox`, `k3s/overlays/local/sandbox`, `k3s/bootstrap/sandbox`, or the k3d
-    sandbox hook.
+    `k3s/overlays/sandbox`, `k3s/overlays/workspace-access`, `k3s/overlays/local/sandbox`,
+    `k3s/bootstrap/sandbox`, or the k3d sandbox hook.
   - `scripts/`: run the real CLI for each result and failure path you touched, argument errors
     included.
   - `infra/`, `packages/infra/`, or `Pulumi.yaml`: full `pnpm check` plus scoped lint after the last

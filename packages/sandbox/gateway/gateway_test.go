@@ -120,10 +120,13 @@ func TestEgressProxyRejections(t *testing.T) {
 		{"ipv4 loopback literal", "127.0.0.1:443", http.StatusForbidden},
 		{"ipv6 literal", "[2606:4700:4700::1111]:443", http.StatusForbidden},
 		{"missing port", "github.com", http.StatusBadRequest},
+		{"userinfo", "user@github.com:443", http.StatusBadRequest},
+		{"path", "github.com:443/path", http.StatusBadRequest},
+		{"query", "github.com:443?query", http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := "CONNECT " + tc.authority + " HTTP/1.1\r\nHost: " + tc.authority + "\r\n\r\n"
+			req := "CONNECT " + tc.authority + " HTTP/1.1\r\nHost: github.com:443\r\n\r\n"
 			conn, _, resp := sendRawConnect(t, proxyAddr, req)
 			defer func() { _ = conn.Close() }()
 			_ = resp.Body.Close()
@@ -134,6 +137,44 @@ func TestEgressProxyRejections(t *testing.T) {
 	}
 	if resolved.Load() {
 		t.Fatal("dialer resolved an address for a rejected CONNECT request")
+	}
+}
+
+func TestWorkspaceHostsStayOffSharedEgress(t *testing.T) {
+	allowlist := map[string]struct{}{"github.com": {}}
+	workspace := newWorkspaceEgressProxy(allowlist, map[string]struct{}{"api.anthropic.com": {}})
+	shared := newEgressProxy(allowlist)
+
+	for _, tc := range []struct {
+		name       string
+		proxy      *egressProxy
+		host       string
+		wantStatus int
+	}{
+		{"workspace provider host", workspace, "api.anthropic.com", http.StatusBadGateway},
+		{"workspace developer host", workspace, "github.com", http.StatusBadGateway},
+		{"workspace unlisted subdomain", workspace, "sub.api.anthropic.com", http.StatusForbidden},
+		{"shared provider host", shared, "api.anthropic.com", http.StatusForbidden},
+		{"shared developer host", shared, "github.com", http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.proxy.dialer.Resolver = &net.Resolver{
+				PreferGo: true,
+				Dial: func(context.Context, string, string) (net.Conn, error) {
+					return nil, errors.New("resolver unavailable")
+				},
+			}
+			srv := httptest.NewServer(tc.proxy)
+			defer srv.Close()
+
+			conn, _, resp := sendRawConnect(t, strings.TrimPrefix(srv.URL, "http://"),
+				"CONNECT "+tc.host+":443 HTTP/1.1\r\nHost: "+tc.host+":443\r\n\r\n")
+			defer func() { _ = conn.Close() }()
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("CONNECT %s status = %d, want %d", tc.host, resp.StatusCode, tc.wantStatus)
+			}
+		})
 	}
 }
 
@@ -226,13 +267,124 @@ func dialTCPPair(t *testing.T) (net.Conn, net.Conn) {
 }
 
 func TestTunnelClosesBothSides(t *testing.T) {
+	const drainTimeout = 500 * time.Millisecond
+
+	for _, name := range []string{"client half-close keeps upstream reply", "upstream half-close keeps client upload"} {
+		t.Run(name, func(t *testing.T) {
+			clientPeer, proxyClient := dialTCPPair(t)
+			proxyUpstream, upstreamPeer := dialTCPPair(t)
+			closer, replier := clientPeer, upstreamPeer
+			if strings.HasPrefix(name, "upstream") {
+				closer, replier = upstreamPeer, clientPeer
+			}
+
+			done := make(chan struct{})
+			go func() {
+				tunnel(proxyClient, bufio.NewReader(proxyClient), proxyUpstream, drainTimeout)
+				close(done)
+			}()
+
+			if _, err := io.WriteString(closer, "ping"); err != nil {
+				t.Fatalf("write before half-close: %v", err)
+			}
+			if err := closer.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Fatalf("half-close: %v", err)
+			}
+			_ = replier.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if got, err := io.ReadAll(replier); err != nil || string(got) != "ping" {
+				t.Fatalf("read before reply = %q, %v, want ping", got, err)
+			}
+
+			go func() {
+				for range 8 {
+					time.Sleep(drainTimeout / 5)
+					_, _ = io.WriteString(replier, "pong")
+				}
+				_ = replier.Close()
+			}()
+			_ = closer.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if got, err := io.ReadAll(closer); err != nil || string(got) != strings.Repeat("pong", 8) {
+				t.Fatalf("reply after half-close = %q, %v, want 8 pongs", got, err)
+			}
+
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("tunnel did not exit after both sides finished")
+			}
+		})
+	}
+
+	t.Run("slow reader after half-close gets every byte", func(t *testing.T) {
+		clientPeer, proxyClient := dialTCPPair(t)
+		proxyUpstream, upstreamPeer := dialTCPPair(t)
+		_ = clientPeer.(*net.TCPConn).SetReadBuffer(64 << 10)
+		_ = proxyClient.(*net.TCPConn).SetWriteBuffer(64 << 10)
+		go tunnel(proxyClient, bufio.NewReader(proxyClient), proxyUpstream, drainTimeout)
+
+		if err := clientPeer.(*net.TCPConn).CloseWrite(); err != nil {
+			t.Fatalf("half-close: %v", err)
+		}
+		reply := make([]byte, 2<<20)
+		for i := range reply {
+			reply[i] = byte(i >> 10)
+		}
+		go func() {
+			_, _ = upstreamPeer.Write(reply)
+			_ = upstreamPeer.Close()
+		}()
+
+		_ = clientPeer.SetReadDeadline(time.Now().Add(10 * time.Second))
+		var got []byte
+		chunk := make([]byte, 64<<10)
+		for {
+			count, err := io.ReadFull(clientPeer, chunk)
+			got = append(got, chunk[:count]...)
+			if err != nil {
+				break
+			}
+			time.Sleep(drainTimeout / 10)
+		}
+		if !bytes.Equal(got, reply) {
+			t.Fatalf("slow reader got %d bytes, want %d intact", len(got), len(reply))
+		}
+	})
+
+	t.Run("stalled reader after half-close ends tunnel", func(t *testing.T) {
+		clientPeer, proxyClient := dialTCPPair(t)
+		proxyUpstream, upstreamPeer := dialTCPPair(t)
+		done := make(chan struct{})
+		go func() {
+			tunnel(proxyClient, bufio.NewReader(proxyClient), proxyUpstream, drainTimeout)
+			close(done)
+		}()
+
+		if err := clientPeer.(*net.TCPConn).CloseWrite(); err != nil {
+			t.Fatalf("half-close: %v", err)
+		}
+		go func() {
+			chunk := make([]byte, 64<<10)
+			for {
+				if _, err := upstreamPeer.Write(chunk); err != nil {
+					return
+				}
+			}
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("tunnel did not exit while the reader was stalled")
+		}
+	})
+
 	t.Run("upstream close closes idle client", func(t *testing.T) {
 		clientPeer, proxyClient := dialTCPPair(t)
 		proxyUpstream, upstreamPeer := dialTCPPair(t)
 
 		done := make(chan struct{})
 		go func() {
-			tunnel(proxyClient, bufio.NewReader(proxyClient), proxyUpstream)
+			tunnel(proxyClient, bufio.NewReader(proxyClient), proxyUpstream, drainTimeout)
 			close(done)
 		}()
 
@@ -263,7 +415,7 @@ func TestTunnelClosesBothSides(t *testing.T) {
 
 		done := make(chan struct{})
 		go func() {
-			tunnel(proxyClient, bufio.NewReader(proxyClient), proxyUpstream)
+			tunnel(proxyClient, bufio.NewReader(proxyClient), proxyUpstream, drainTimeout)
 			close(done)
 		}()
 
@@ -598,6 +750,38 @@ func TestLLMProxyReplacesCredentialsAndForwardsOnlyAllowedHeaders(t *testing.T) 
 			}
 			if value := got.headers.Get("X-Session-Id"); value != "" {
 				t.Fatalf("non-allowlisted header X-Session-Id was forwarded: %q", value)
+			}
+		})
+	}
+}
+
+func TestLLMProxyPreservesUpstreamBasePath(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.URL.EscapedPath())
+	}))
+	defer upstream.Close()
+
+	for _, tc := range []struct{ base, wantPath string }{
+		{"/proxy", "/proxy/v1/messages"},
+		{"/proxy/", "/proxy/v1/messages"},
+		{"/team%2Fone", "/team%2Fone/v1/messages"},
+	} {
+		t.Run(tc.base, func(t *testing.T) {
+			handler, err := newLLMProxy(upstream.URL+tc.base, upstream.Listener.Addr().String(), "key")
+			if err != nil {
+				t.Fatalf("newLLMProxy: %v", err)
+			}
+			gateway := httptest.NewServer(handler)
+			defer gateway.Close()
+
+			resp, err := http.Post(gateway.URL+"/v1%2fmessages", "application/json", strings.NewReader(`{"model":"api/x"}`))
+			if err != nil {
+				t.Fatalf("POST: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			got, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK || string(got) != tc.wantPath {
+				t.Fatalf("status %d, path %q, error %v, want 200 and %q", resp.StatusCode, got, err, tc.wantPath)
 			}
 		})
 	}

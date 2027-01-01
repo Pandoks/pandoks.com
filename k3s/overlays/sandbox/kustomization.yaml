@@ -7,6 +7,16 @@ resources:
   - admission-policy.yaml
   - network-policy.yaml
   - gateway.yaml
+  - dns.yaml
   - template
   - warm-pool.yaml
   - run
+  - ardia
+  - blender
+  - blender-gpu
+  - ml-gpu
+  - video-frame
+  - workspace-coding
+  - workspace-blender
+  - workspace-video
+  - workspace-web

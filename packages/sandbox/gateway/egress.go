@@ -4,10 +4,13 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -63,6 +66,12 @@ func newEgressProxy(allowlist map[string]struct{}) *egressProxy {
 	}
 }
 
+func newWorkspaceEgressProxy(allowlist, workspaceHosts map[string]struct{}) *egressProxy {
+	hosts := maps.Clone(allowlist)
+	maps.Copy(hosts, workspaceHosts)
+	return newEgressProxy(hosts)
+}
+
 func (proxy *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodConnect {
 		w.Header().Set("Allow", http.MethodConnect)
@@ -71,7 +80,7 @@ func (proxy *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	host, port, err := net.SplitHostPort(r.URL.Host)
-	if err != nil || host == "" {
+	if err != nil || host == "" || r.RequestURI != r.URL.Host {
 		http.Error(w, "invalid CONNECT authority", http.StatusBadRequest)
 		return
 	}
@@ -117,24 +126,48 @@ func (proxy *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tunnel(clientConn, clientBuf.Reader, upstreamConn)
+	tunnel(clientConn, clientBuf.Reader, upstreamConn, idleTimeout)
 }
 
-func tunnel(clientConn net.Conn, clientReader io.Reader, upstreamConn net.Conn) {
-	done := make(chan struct{}, 2)
+func tunnel(clientConn net.Conn, clientReader io.Reader, upstreamConn net.Conn, drainTimeout time.Duration) {
+	var draining atomic.Bool
 
-	go func() {
-		_, _ = io.Copy(upstreamConn, clientReader)
-		done <- struct{}{}
-	}()
+	relay := func(dst, srcConn net.Conn, src io.Reader) error {
+		buffer := make([]byte, 32<<10)
+		for {
+			count, readErr := src.Read(buffer)
+			if count > 0 {
+				if draining.Load() {
+					_ = dst.SetWriteDeadline(time.Now().Add(drainTimeout))
+				}
+				if _, err := dst.Write(buffer[:count]); err != nil {
+					return err
+				}
+			}
+			if readErr != nil {
+				return readErr
+			}
+			if draining.Load() {
+				_ = srcConn.SetReadDeadline(time.Now().Add(drainTimeout))
+			}
+		}
+	}
 
-	go func() {
-		_, _ = io.Copy(clientConn, upstreamConn)
-		done <- struct{}{}
-	}()
+	run := func(dst, srcConn net.Conn, src io.Reader) {
+		if err := relay(dst, srcConn, src); !errors.Is(err, io.EOF) {
+			_ = clientConn.Close()
+			_ = upstreamConn.Close()
+			return
+		}
+		_ = dst.(*net.TCPConn).CloseWrite()
+		draining.Store(true)
+		deadline := time.Now().Add(drainTimeout)
+		_ = dst.SetReadDeadline(deadline)
+		_ = srcConn.SetWriteDeadline(deadline)
+	}
 
-	<-done
-	_ = clientConn.Close()
-	_ = upstreamConn.Close()
-	<-done
+	var relays sync.WaitGroup
+	relays.Go(func() { run(upstreamConn, clientConn, clientReader) })
+	relays.Go(func() { run(clientConn, upstreamConn, upstreamConn) })
+	relays.Wait()
 }

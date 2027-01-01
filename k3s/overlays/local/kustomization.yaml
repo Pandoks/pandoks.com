@@ -4,6 +4,7 @@ resources:
   - ../../bootstrap/local
   - ../../base
   - sandbox
+  - ../workspace-access/local
   - cluster-secrets.yaml
   - prom-etcd-config.yaml
 patches:

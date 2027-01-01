@@ -1,17 +1,24 @@
 package main
 
 import (
+	"context"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
 
 const (
 	egressAddr        = ":3128"
-	llmAddr           = ":8080"
+	workspaceAddr     = ":3129"
+	apiAddr           = ":8080"
+	workerAddr        = ":8081"
+	workspaceRunsAddr = ":8082"
+	deviceAddr        = ":8083"
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 30 * time.Second
 	idleTimeout       = 60 * time.Second
@@ -19,10 +26,23 @@ const (
 
 func main() {
 	allowlist := make(map[string]struct{})
+	workspaceHosts := make(map[string]struct{})
+	tools := make(map[string]struct{})
 	var llmUpstream, llmDialAddr, llmAPIKey string
 
 	flag.Func("allow-host", "allowed exact egress hostname (repeatable)", func(host string) error {
 		allowlist[strings.ToLower(host)] = struct{}{}
+		return nil
+	})
+	flag.Func("workspace-allow-host", "exact egress hostname allowed only for workspaces, in addition to --allow-host (repeatable)", func(host string) error {
+		workspaceHosts[strings.ToLower(host)] = struct{}{}
+		return nil
+	})
+	flag.Func("tool", "allowed async run tool name (repeatable)", func(tool string) error {
+		if !isValidToolName(tool) {
+			return fmt.Errorf("invalid --tool %q (must be a lowercase DNS label other than run)", tool)
+		}
+		tools[tool] = struct{}{}
 		return nil
 	})
 	flag.StringVar(&llmUpstream, "llm-upstream", "", "base URL of the LLM upstream (empty disables forwarding)")
@@ -38,25 +58,60 @@ func main() {
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
+	secrets := os.DirFS("/var/run/secrets")
+	kube, err := newKubeClient(secrets)
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
+	runs, err := newRunGateway(kube, runDataDir, tools)
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
+
+	api := http.NewServeMux()
+	runs.registerRunRoutes(api, runs.authenticateAgent)
+	api.Handle("/", llmHandler)
 
 	egressListener, err := net.Listen("tcp4", egressAddr) // #nosec G102 -- sandbox pods must connect; NetworkPolicy restricts access
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
-	llmListener, err := net.Listen("tcp4", llmAddr) // #nosec G102 -- sandbox pods must connect; NetworkPolicy restricts access
+	workspaceListener, err := net.Listen("tcp4", workspaceAddr) // #nosec G102 -- workspace pods must connect; NetworkPolicy restricts access
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
+	apiListener, err := net.Listen("tcp4", apiAddr) // #nosec G102 -- sandbox pods must connect; NetworkPolicy restricts access
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
+	workerListener, err := net.Listen("tcp4", workerAddr) // #nosec G102 -- worker pods must connect; NetworkPolicy restricts access
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
+	workspaceRunsListener, err := net.Listen("tcp4", workspaceRunsAddr) // #nosec G102 -- workspace pods must connect; NetworkPolicy restricts access
 	if err != nil {
 		log.Fatalf("sandbox-gateway: %v", err)
 	}
 
-	egressServer := newHTTPServer(newEgressProxy(allowlist))
-	llmServer := newHTTPServer(llmHandler)
+	deviceListener, err := net.Listen("tcp4", deviceAddr) // #nosec G102 -- workspace-access must connect; NetworkPolicy restricts access
+	if err != nil {
+		log.Fatalf("sandbox-gateway: %v", err)
+	}
 
-	errCh := make(chan error, 2)
-	go func() { errCh <- egressServer.Serve(egressListener) }()
-	go func() { errCh <- llmServer.Serve(llmListener) }()
+	errCh := make(chan error, 6)
+	go func() { errCh <- newHTTPServer(newEgressProxy(allowlist)).Serve(egressListener) }()
+	go func() {
+		errCh <- newHTTPServer(newWorkspaceEgressProxy(allowlist, workspaceHosts)).Serve(workspaceListener)
+	}()
+	go func() { errCh <- newHTTPServer(api).Serve(apiListener) }()
+	go func() { errCh <- newHTTPServer(runs.workerHandler()).Serve(workerListener) }()
+	go func() { errCh <- newHTTPServer(runs.workspaceHandler()).Serve(workspaceRunsListener) }()
+	go func() { errCh <- newHTTPServer(runs.deviceHandler()).Serve(deviceListener) }()
+	go runs.startGC(context.Background())
+	go runs.startDeviceRunExpiry(context.Background())
 
-	log.Printf("sandbox-gateway listening (egress=%s llm=%s allowlist=%d upstream_configured=%t)",
-		egressListener.Addr(), llmListener.Addr(), len(allowlist), llmUpstream != "")
+	log.Printf("sandbox-gateway listening (egress=%s workspace=%s api=%s worker=%s workspace_runs=%s devices=%s allowlist=%d workspace_hosts=%d tools=%d upstream_configured=%t)",
+		egressListener.Addr(), workspaceListener.Addr(), apiListener.Addr(), workerListener.Addr(), workspaceRunsListener.Addr(), deviceListener.Addr(), len(allowlist), len(workspaceHosts), len(tools), llmUpstream != "")
 
 	log.Fatalf("sandbox-gateway: %v", <-errCh)
 }

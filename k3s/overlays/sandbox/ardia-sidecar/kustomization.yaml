@@ -1,0 +1,62 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      group: extensions.agents.x-k8s.io
+      version: v1beta1
+      kind: SandboxTemplate
+      name: sandbox
+    patch: |-
+      - op: add
+        path: /spec/podTemplate/spec/nodeSelector
+        value:
+          sandbox.pandoks.com/ardia: 'true'
+      - op: add
+        path: /spec/podTemplate/spec/containers/-
+        value:
+          name: ardia
+          image: ${ImageRegistry}/workspace-ardia:${ImageTag}
+          imagePullPolicy: Always
+          env:
+            - name: HTTPS_PROXY
+              value: http://10.43.0.50:3129
+          readinessProbe:
+            exec:
+              command: [curl, -fsS, -o, /dev/null, http://127.0.0.1:9222/json/version]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: Localhost
+              localhostProfile: ardia.json
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: '2'
+              memory: 2Gi
+              ephemeral-storage: 4Gi
+          volumeMounts:
+            - name: ardia-tmp
+              mountPath: /tmp
+            - name: ardia-shm
+              mountPath: /dev/shm
+      - op: add
+        path: /spec/podTemplate/spec/volumes/-
+        value:
+          name: ardia-tmp
+          emptyDir: {}
+      - op: add
+        path: /spec/podTemplate/spec/volumes/-
+        value:
+          name: ardia-shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi

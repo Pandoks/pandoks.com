@@ -1,0 +1,1096 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Workspaces</title>
+    <link rel="icon" href="icon.svg" />
+    <link rel="stylesheet" href="portal.css" />
+    <script type="module" src="portal.js"></script>
+  </head>
+  <body data-page="list">
+    <svg hidden>
+      <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+      <symbol id="icon-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7" /></symbol>
+      <symbol id="icon-copy" viewBox="0 0 24 24">
+        <rect x="9" y="9" width="11" height="11" rx="2" />
+        <path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" />
+      </symbol>
+      <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
+      <symbol id="icon-running" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="5" fill="currentColor" />
+      </symbol>
+      <symbol id="icon-suspended" viewBox="0 0 24 24"><path d="M9 7v10M15 7v10" /></symbol>
+      <symbol id="icon-changing" viewBox="0 0 24 24"><path d="M12 5a7 7 0 1 1-7 7" /></symbol>
+      <symbol id="icon-coding" viewBox="0 0 24 24">
+        <path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14" />
+      </symbol>
+      <symbol id="icon-web" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" />
+        <path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17" />
+      </symbol>
+      <symbol id="icon-blender" viewBox="0 0 24 24">
+        <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9" />
+      </symbol>
+      <symbol id="icon-video" viewBox="0 0 24 24">
+        <rect x="3.5" y="5" width="17" height="14" rx="2" />
+        <path d="m10.5 9 4.5 3-4.5 3z" />
+      </symbol>
+      <symbol id="icon-devices" viewBox="0 0 24 24">
+        <rect x="5" y="5" width="14" height="10" rx="1.5" />
+        <path d="M3 19h18" />
+      </symbol>
+      <symbol id="icon-offline" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" /></symbol>
+    </svg>
+
+    <p id="refresh-error" class="banner" role="status" hidden></p>
+
+    <nav class="sidebar" aria-label="Workspaces">
+      <a class="wordmark" href="#">Workspaces</a>
+      <a class="button new-link" href="#new">
+        <svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg>
+        New workspace
+      </a>
+      <a id="devices-link" class="nav-item" href="#devices">
+        <svg class="icon" aria-hidden="true"><use href="#icon-devices" /></svg>
+        <span class="item-name">My devices</span>
+      </a>
+      <p id="list-status" class="muted">Loading workspaces</p>
+      <ul id="workspace-list"></ul>
+      <p id="user" class="user muted"></p>
+    </nav>
+
+    <main>
+      <a class="back" href="#">
+        <svg class="icon" aria-hidden="true"><use href="#icon-back" /></svg>
+        Workspaces
+      </a>
+
+      <p id="missing" role="status" hidden>
+        This workspace isn't available. It may have been deleted. Choose another one or create a new
+        workspace.
+      </p>
+
+      <article id="detail" hidden>
+        <header class="detail-header">
+          <div>
+            <h1 id="detail-name" tabindex="-1"></h1>
+            <p id="detail-state" class="state">
+              <svg class="icon" aria-hidden="true"><use id="detail-state-icon" /></svg>
+              <strong id="detail-state-label"></strong>
+              <span id="detail-state-text" class="muted"></span>
+            </p>
+          </div>
+          <div class="actions">
+            <button id="suspend" type="button" class="button">Suspend</button>
+            <button id="resume" type="button" class="button primary">Resume</button>
+            <button id="delete" type="button" class="button danger">Delete</button>
+          </div>
+        </header>
+        <p id="detail-message" class="message" hidden></p>
+        <p id="detail-error" class="error" role="alert"></p>
+
+        <div class="columns">
+          <div>
+            <section aria-labelledby="connect-heading">
+              <h2 id="connect-heading">Connect over SSH</h2>
+              <ol class="steps">
+                <li>
+                  <div class="step-title">
+                    <p>Add this to <code>~/.ssh/config</code> on your computer</p>
+                    <button type="button" class="button quiet" data-copy="ssh-config">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                  <pre id="ssh-config" tabindex="0" aria-label="SSH config"></pre>
+                  <p class="hint">
+                    If your key has a custom file name, add an <code>IdentityFile</code> line under
+                    both <code>Host</code> entries.
+                  </p>
+                </li>
+                <li>
+                  <div class="step-title">
+                    <p>Add these host keys to <code>~/.ssh/known_hosts</code></p>
+                    <button type="button" class="button quiet" data-copy="ssh-known-hosts">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                  <pre id="ssh-known-hosts" tabindex="0" aria-label="Known hosts"></pre>
+                </li>
+                <li>
+                  <div class="step-title">
+                    <p>Check the connection in a terminal</p>
+                    <button type="button" class="button quiet" data-copy="ssh-command">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                  <pre id="ssh-command" tabindex="0" aria-label="SSH command"></pre>
+                </li>
+              </ol>
+              <details class="disclosure">
+                <summary>Shared desktop (optional)</summary>
+                <p>
+                  See and control graphical apps in this workspace. You and your agents share one
+                  screen, mouse and keyboard.
+                </p>
+                <p class="hint">
+                  Use a current built-in image and a TigerVNC viewer with Unix socket support. Older
+                  and custom images may not include
+                  <code>workspace-display</code>. The Web profile's Ardia browser doesn't appear
+                  here.
+                </p>
+                <ol class="steps">
+                  <li>
+                    <div class="step-title">
+                      <p>On your computer, start the desktop</p>
+                      <button type="button" class="button quiet" data-copy="desktop-start">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="desktop-start"
+                      tabindex="0"
+                      aria-label="Start desktop command"
+                    >ssh <span data-ssh-host></span> workspace-display start</pre>
+                  </li>
+                  <li>
+                    <div class="step-title">
+                      <p>Connect to it and keep this terminal open</p>
+                      <button type="button" class="button quiet" data-copy="desktop-forward">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="desktop-forward"
+                      tabindex="0"
+                      aria-label="Desktop connection command"
+                    >ssh -N -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -L "$HOME/.ssh/<span data-ssh-host></span>.vnc.sock:/tmp/display/vnc.sock" <span data-ssh-host></span></pre>
+                    <p class="hint">
+                      The desktop has no password. Keep this private socket and don't forward it to
+                      a TCP port.
+                    </p>
+                  </li>
+                  <li>
+                    <div class="step-title">
+                      <p>Watch from a second terminal (Linux)</p>
+                      <button type="button" class="button quiet" data-copy="desktop-view">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="desktop-view"
+                      tabindex="0"
+                      aria-label="Linux desktop viewer command"
+                    >vncviewer -ViewOnly -SendClipboard=0 -AcceptClipboard=0 "$HOME/.ssh/<span data-ssh-host></span>.vnc.sock"</pre>
+                    <div class="tool-title">
+                      <p>Or on macOS with TigerVNC in <code>/Applications</code></p>
+                      <button type="button" class="button quiet" data-copy="desktop-view-mac">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="desktop-view-mac"
+                      tabindex="0"
+                      aria-label="macOS desktop viewer command"
+                    >/Applications/TigerVNC.app/Contents/MacOS/vncviewer -ViewOnly -SendClipboard=0 -AcceptClipboard=0 "$HOME/.ssh/<span data-ssh-host></span>.vnc.sock"</pre>
+                    <p class="hint">
+                      To take control, pause the agent's input and reconnect without
+                      <code>-ViewOnly</code>. Keep both clipboard flags to prevent sharing in either
+                      direction.
+                    </p>
+                  </li>
+                  <li>
+                    <div class="step-title">
+                      <p>Stop the desktop when you finish</p>
+                      <button type="button" class="button quiet" data-copy="desktop-stop">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="desktop-stop"
+                      tabindex="0"
+                      aria-label="Stop desktop command"
+                    >ssh <span data-ssh-host></span> workspace-display stop</pre>
+                    <p class="hint">
+                      Closing the viewer leaves the desktop and its apps running. Stopping the
+                      desktop or suspending the workspace closes them, so save your work first.
+                    </p>
+                  </li>
+                </ol>
+                <p>
+                  In the workspace, agents should prefix each GUI command with
+                  <code>DISPLAY=:1</code>. For example,
+                  <code>DISPLAY=:1 xdotool mousemove 500 500</code> moves the pointer and
+                  <code>DISPLAY=:1 scrot -o /tmp/screen.png</code> updates the screenshot.
+                </p>
+              </details>
+            </section>
+
+            <section id="detail-browser" aria-labelledby="browser-heading" hidden>
+              <h2 id="browser-heading">Ardia browser</h2>
+              <p id="detail-browser-data"></p>
+              <p>
+                Every agent, program and SSH key in this workspace can control this browser and use
+                its sign-ins, even with no tools on. Cluster operators can read its data. Don't sign
+                in to personal, payment or other sensitive accounts.
+              </p>
+              <p class="hint">
+                It opens apps in this workspace and only the public sites the operators allow. Shops
+                and most other sites don't load.
+              </p>
+              <details class="disclosure">
+                <summary>View and control it from your computer</summary>
+                <p class="hint">
+                  Set up SSH above first and use a TigerVNC viewer with Unix socket support.
+                </p>
+                <ol class="steps">
+                  <li>
+                    <div class="step-title">
+                      <p>Connect to the browser and keep this terminal open</p>
+                      <button type="button" class="button quiet" data-copy="browser-forward">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="browser-forward"
+                      tabindex="0"
+                      aria-label="Browser connection command"
+                    >ssh -N -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -L "$HOME/.ssh/<span data-ssh-host></span>.ardia.sock:127.0.0.1:5902" <span data-ssh-host></span></pre>
+                    <p class="hint">
+                      The viewer has no password. Keep this private socket and don't forward it to a
+                      TCP port.
+                    </p>
+                  </li>
+                  <li>
+                    <div class="step-title">
+                      <p>Open the browser from a second terminal (Linux)</p>
+                      <button type="button" class="button quiet" data-copy="browser-view">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="browser-view"
+                      tabindex="0"
+                      aria-label="Linux browser viewer command"
+                    >vncviewer -SendClipboard=0 -AcceptClipboard=0 "$HOME/.ssh/<span data-ssh-host></span>.ardia.sock"</pre>
+                    <div class="tool-title">
+                      <p>Or on macOS with TigerVNC in <code>/Applications</code></p>
+                      <button type="button" class="button quiet" data-copy="browser-view-mac">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                    <pre
+                      id="browser-view-mac"
+                      tabindex="0"
+                      aria-label="macOS browser viewer command"
+                    >/Applications/TigerVNC.app/Contents/MacOS/vncviewer -SendClipboard=0 -AcceptClipboard=0 "$HOME/.ssh/<span data-ssh-host></span>.ardia.sock"</pre>
+                    <p class="hint">
+                      Pause your agents before you type. They share this mouse and keyboard and can
+                      see what you enter. To only watch, add <code>-ViewOnly</code>. Keep both
+                      clipboard flags to prevent sharing in either direction.
+                    </p>
+                  </li>
+                </ol>
+                <p class="hint">
+                  Closing the viewer doesn't stop the browser or sign you out of any site.
+                </p>
+              </details>
+            </section>
+
+            <section aria-labelledby="apps-heading">
+              <h2 id="apps-heading">Open it in a desktop app</h2>
+              <p>
+                Once SSH works, clone each repository into its own folder under
+                <code>/workspace</code>.
+              </p>
+              <dl class="apps">
+                <dt>Claude Desktop</dt>
+                <dd>
+                  In the Code tab, open the environment selector, choose Add SSH connection and
+                  enter
+                  <code data-ssh-host></code>. Choose a folder on the host. On Windows, use
+                  Microsoft's OpenSSH client.
+                </dd>
+                <dt>Codex</dt>
+                <dd>
+                  Enable device code login in your ChatGPT security settings or ask your ChatGPT
+                  workspace admin to enable it. Then run <code>codex login --device-auth</code> in
+                  the workspace. In ChatGPT Desktop, enable <code data-ssh-host></code> under
+                  Settings → Connections and choose a remote folder.
+                </dd>
+                <dt>OpenCode</dt>
+                <dd>
+                  On your computer, run
+                  <code>ssh -L 127.0.0.1:49375:127.0.0.1:49374 <span data-ssh-host></span></code>.
+                  In that session, run <code>opencode pair --url http://127.0.0.1:49375</code>.
+                  Paste the one-time link into the app's server address field. Keep SSH open.
+                </dd>
+                <dt>T3 Code</dt>
+                <dd>
+                  Go to Settings → Environments → Add environment → SSH and enter
+                  <code data-ssh-host></code>. Sign in to the agents you use inside the workspace.
+                </dd>
+              </dl>
+            </section>
+          </div>
+
+          <div>
+            <section aria-labelledby="tools-heading">
+              <h2 id="tools-heading">Tools</h2>
+              <p id="detail-tools-empty">No tools are on.</p>
+              <ul id="detail-tools" class="tools"></ul>
+              <p class="hint">
+                Agents can start jobs on demand. After a disconnect, ask an agent to list your runs
+                or use <code>sandbox-run runs</code> to find a saved result.
+              </p>
+              <button id="edit-tools" type="button" class="button">Edit tools</button>
+            </section>
+
+            <section aria-labelledby="resources-heading">
+              <h2 id="resources-heading">Resources</h2>
+              <dl class="facts">
+                <dt>Profile</dt>
+                <dd id="detail-profile"></dd>
+                <dt>CPU limit</dt>
+                <dd id="detail-cpu"></dd>
+                <dt>Memory limit</dt>
+                <dd id="detail-memory"></dd>
+                <dt>Requested storage</dt>
+                <dd id="detail-storage"></dd>
+                <dt>Hardware</dt>
+                <dd id="detail-hardware"></dd>
+                <dt>Created</dt>
+                <dd id="detail-created"></dd>
+                <dt class="wide">Image</dt>
+                <dd class="wide"><code id="detail-image"></code></dd>
+              </dl>
+              <p class="hint">
+                The storage request covers <code>/workspace</code>. Disk space is neither reserved
+                nor capped. Losing the node can erase both your home and project files.
+              </p>
+            </section>
+
+            <section aria-labelledby="keys-heading">
+              <h2 id="keys-heading">SSH keys</h2>
+              <ul id="detail-keys" class="keys"></ul>
+              <button id="replace-keys" type="button" class="button">Replace keys</button>
+            </section>
+          </div>
+        </div>
+      </article>
+
+      <form id="launch" novalidate hidden>
+        <h1 id="launch-heading" tabindex="-1">New workspace</h1>
+        <p class="hint">
+          You can run two workspaces at once. Suspended ones don't count toward this limit.
+        </p>
+        <p id="options-status" role="status">Loading profiles</p>
+
+        <div id="launch-fields" hidden>
+          <fieldset>
+            <legend>Profile</legend>
+            <p class="hint">
+              Every built-in profile includes Claude Code, Codex, OpenCode and T3 Code. You can run
+              several at once with your own accounts.
+            </p>
+            <div id="profile-choices" class="choices"></div>
+          </fieldset>
+
+          <fieldset id="launch-browser" hidden>
+            <legend>Browser data</legend>
+            <p class="hint">
+              Choose what the workspace's Ardia browser keeps. This is fixed at launch.
+            </p>
+            <div class="choices" role="radiogroup" aria-label="Browser data">
+              <label class="choice">
+                <input
+                  id="launch-browser-private"
+                  type="radio"
+                  name="launch-browser"
+                  autocomplete="off"
+                  checked
+                />
+                <span class="choice-name">Private</span>
+                <span class="choice-text muted">
+                  Starts fresh on every browser launch. Cookies, sign-ins, history, tabs, site data
+                  and browser downloads last until the browser stops or you suspend the workspace.
+                  Files agents save in the workspace stay, including screenshots, scripts and logs.
+                  Websites keep their own records.
+                </span>
+              </label>
+              <label class="choice">
+                <input
+                  id="launch-browser-saved"
+                  type="radio"
+                  name="launch-browser"
+                  autocomplete="off"
+                />
+                <span class="choice-name">Saved</span>
+                <span class="choice-text muted">
+                  Keeps persistent cookies and site data on the cluster through a normal suspend.
+                  Session-only cookies end on exit. Browser downloads may stay on the cluster.
+                  Sign-ins can expire, and a crash can lose recent changes. Use it only in a
+                  dedicated workspace where you trust every agent, program and SSH key.
+                </span>
+              </label>
+            </div>
+            <p id="launch-browser-note" class="placement-note" role="status"></p>
+            <ul class="notes">
+              <li>
+                <strong>Shared control.</strong> In both modes, every agent, program and SSH key in
+                the workspace can control this browser and use its sign-ins, even with no tools on.
+                Cluster operators can read its data. Don't sign in to personal, payment or other
+                sensitive accounts.
+              </li>
+              <li>
+                <strong>Limited sites.</strong> It opens apps in the workspace and only the public
+                sites the operators allow. Shops and most other sites don't load. For personal
+                shopping, use a separate profile in Ardia on your own computer.
+              </li>
+            </ul>
+          </fieldset>
+
+          <fieldset>
+            <legend>Tools</legend>
+            <p class="hint">
+              Agents start workers only when they need them. Each tool runs one job at a time with
+              one input and one output, up to 256 MiB each. You can change access later.
+            </p>
+            <div
+              id="launch-placements"
+              class="choices"
+              role="radiogroup"
+              aria-label="Where tools run"
+            >
+              <label class="choice">
+                <input
+                  id="launch-tools-automatic"
+                  type="radio"
+                  name="launch-placement"
+                  value="cluster"
+                  autocomplete="off"
+                  checked
+                />
+                <span class="choice-name">Automatic</span>
+                <span id="launch-tools-default" class="choice-text muted"></span>
+              </label>
+              <label class="choice">
+                <input
+                  type="radio"
+                  name="launch-placement"
+                  value="devices-or-cluster"
+                  autocomplete="off"
+                />
+                <span class="choice-name">My pool, then the shared cluster</span>
+                <span class="choice-text muted">
+                  Every tool, on your own devices when one is free and on the shared cluster
+                  otherwise.
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="launch-placement" value="devices" autocomplete="off" />
+                <span class="choice-name">Only my pool</span>
+                <span class="choice-text muted">
+                  Every tool your devices can run. Jobs never run on the shared cluster.
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="launch-placement" value="custom" autocomplete="off" />
+                <span class="choice-name">Choose tools</span>
+                <span class="choice-text muted">
+                  Turn each one on or off and set where it runs.
+                </span>
+              </label>
+            </div>
+            <fieldset id="launch-tools-custom" disabled hidden>
+              <p id="launch-placement-note" class="placement-note" role="status"></p>
+              <div id="launch-tools" class="choices" role="group" aria-label="Tools"></div>
+              <p class="hint">
+                Your pool is the devices you add to it in <a href="#devices">My devices</a>. The
+                workspace and its job files stay on the shared cluster wherever tools run, and its
+                operators can read them.
+              </p>
+            </fieldset>
+          </fieldset>
+
+          <div class="field">
+            <label for="launch-name">Name</label>
+            <input
+              id="launch-name"
+              required
+              maxlength="32"
+              pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
+              title="Use lowercase letters, digits and hyphens. Start and end with a letter or digit."
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              aria-describedby="launch-name-hint"
+            />
+            <p id="launch-name-hint" class="hint">
+              Lowercase letters, digits and hyphens. A workspace named <code>app</code> becomes the
+              SSH host <code>workspace-app</code>.
+            </p>
+          </div>
+
+          <div class="field">
+            <label for="launch-keys">SSH public keys</label>
+            <textarea
+              id="launch-keys"
+              class="code"
+              rows="3"
+              required
+              placeholder="ssh-ed25519 AAAA..."
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              aria-describedby="launch-keys-hint"
+            ></textarea>
+            <p id="launch-keys-hint" class="hint">
+              One key per line, up to 10. Paste the contents of a <code>.pub</code> file such as
+              <code>~/.ssh/id_ed25519.pub</code>, never a private key.
+            </p>
+          </div>
+
+          <fieldset>
+            <legend>Resources</legend>
+            <p class="hint">
+              Agents share the CPU and memory limits. Resource settings are fixed at launch.
+            </p>
+            <div class="resources">
+              <div class="field">
+                <label for="launch-cpu">CPU limit</label>
+                <input
+                  id="launch-cpu"
+                  type="number"
+                  step="any"
+                  required
+                  aria-describedby="launch-cpu-hint"
+                />
+                <p id="launch-cpu-hint" class="hint"></p>
+              </div>
+              <div class="field">
+                <label for="launch-memory">Memory limit</label>
+                <input
+                  id="launch-memory"
+                  type="number"
+                  step="any"
+                  required
+                  aria-describedby="launch-memory-hint"
+                />
+                <p id="launch-memory-hint" class="hint"></p>
+              </div>
+              <div class="field">
+                <label for="launch-storage">Requested storage</label>
+                <input
+                  id="launch-storage"
+                  type="number"
+                  step="any"
+                  required
+                  aria-describedby="launch-storage-hint storage-hint"
+                />
+                <p id="launch-storage-hint" class="hint"></p>
+              </div>
+              <div class="field">
+                <label for="launch-hardware">Hardware</label>
+                <select id="launch-hardware"></select>
+                <p id="gpu-hint" class="hint" hidden>
+                  Waits until an x86 node with a free GPU is available.
+                </p>
+              </div>
+            </div>
+            <p id="storage-hint" class="hint">
+              The storage request covers <code>/workspace</code>. Disk space is neither reserved nor
+              capped. Losing the node can erase both your home and project files.
+            </p>
+          </fieldset>
+
+          <div class="field">
+            <label for="launch-image">Custom image (optional)</label>
+            <input
+              id="launch-image"
+              class="code"
+              placeholder="ghcr.io/owner/name@sha256:..."
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              aria-describedby="launch-image-hint"
+            />
+            <p id="launch-image-hint" class="hint">
+              Use a trusted image from <span id="image-registries"></span> pinned by digest. It
+              replaces the profile's tools and can read your files and credentials. Include
+              <code>/usr/sbin/sshd</code>, <code>/bin/sh</code>, <code>env</code>,
+              <code>grep</code>, <code>tr</code> and a <code>sandbox</code> user with UID and GID
+              1000, a login shell and home <code>/home/sandbox</code>. It gets only the tools you
+              turn on yourself above, which also need the <code>sandbox-run</code> client, curl and
+              jq.
+            </p>
+          </div>
+
+          <p id="launch-error" class="error" role="alert"></p>
+          <button id="launch-submit" class="button primary">Launch workspace</button>
+        </div>
+      </form>
+
+      <article id="devices" hidden>
+        <h1 id="devices-heading" tabindex="-1">My devices</h1>
+        <p>
+          Run workspace tools on your own computers. Only you can see and choose these devices.
+          Agents can ask only for tools you turned on. They get no shell, files or credentials from
+          a device.
+        </p>
+        <p class="hint">
+          Your workspace and job files stay on the shared cluster, and its operators can read them.
+          Each job sends a device one input file and returns one output file.
+        </p>
+        <p id="devices-status" role="status">Loading devices</p>
+        <p id="devices-error" class="error" role="alert"></p>
+        <ul id="device-list" class="devices" aria-label="Paired devices"></ul>
+        <p id="pool-hint" class="hint">
+          Pool jobs go to the cheapest free device, then to the least busy one. Costs only set that
+          order. Nobody is billed.
+        </p>
+
+        <details id="setup" class="disclosure">
+          <summary>Add a device</summary>
+          <div class="resources">
+            <div class="field">
+              <label for="setup-os">Operating system</label>
+              <select id="setup-os" autocomplete="off">
+                <option value="linux">Linux</option>
+                <option value="darwin">macOS</option>
+                <option value="windows">Windows</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="setup-arch">Processor</label>
+              <select id="setup-arch" autocomplete="off">
+                <option value="amd64">Intel or AMD</option>
+                <option value="arm64">Apple or Arm</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="setup-name">Device name</label>
+              <input
+                id="setup-name"
+                value="my-device"
+                required
+                maxlength="32"
+                pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                aria-describedby="setup-name-hint"
+              />
+              <p id="setup-name-hint" class="hint">Lowercase letters, digits and hyphens.</p>
+            </div>
+            <div class="field">
+              <label for="setup-slots">Jobs at once</label>
+              <select id="setup-slots" autocomplete="off" aria-describedby="setup-slots-hint">
+                <option>1</option>
+                <option>2</option>
+                <option>3</option>
+                <option>4</option>
+              </select>
+              <p id="setup-slots-hint" class="hint">
+                Each job can use 2 CPUs and 4 GiB of memory. GPU jobs run one at a time.
+              </p>
+            </div>
+          </div>
+          <fieldset>
+            <legend>Tools on this device</legend>
+            <div class="choices">
+              <label class="choice">
+                <input id="setup-video" type="checkbox" autocomplete="off" checked />
+                <span class="choice-name">Video frame</span>
+                <span class="choice-text muted">Saves the first frame of a video.</span>
+              </label>
+              <label class="choice">
+                <input id="setup-blender" type="checkbox" autocomplete="off" checked />
+                <span class="choice-name">Blender</span>
+                <span class="choice-text muted"> Renders packed .blend files on the CPU. </span>
+              </label>
+              <label class="choice">
+                <input id="setup-coding" type="checkbox" autocomplete="off" />
+                <span class="choice-name">JS check</span>
+                <span class="choice-text muted">
+                  Checks a JavaScript module for syntax errors without running it.
+                </span>
+              </label>
+              <label id="setup-gpu-choice" class="choice">
+                <input id="setup-gpu" type="checkbox" autocomplete="off" />
+                <span class="choice-name">Blender GPU</span>
+                <span class="choice-text muted">
+                  Also needs Blender and an NVIDIA GPU that Docker containers can use.
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <p id="setup-problem" class="error" role="status"></p>
+
+          <div id="setup-steps">
+            <p>
+              Use an untagged device signed in to Tailscale as <strong id="setup-user"></strong>,
+              with Docker running Linux containers.
+            </p>
+            <ol class="steps">
+              <li>
+                <div class="step-title">
+                  <p>
+                    Build the tool images from the root of a <code>pandoks.com</code> checkout you
+                    trust
+                  </p>
+                  <button type="button" class="button quiet" data-copy="setup-build">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <pre id="setup-build" tabindex="0" aria-label="Image build command"></pre>
+                <p class="hint">Skip this if this device already has them.</p>
+                <p id="setup-build-windows" class="hint">
+                  Clone with <code>git clone -c core.autocrlf=false</code> so the scripts in the
+                  images keep Linux line endings.
+                </p>
+              </li>
+              <li>
+                <div class="step-title">
+                  <p>Download the runner to your Downloads folder</p>
+                </div>
+                <a id="setup-download" class="button" download></a>
+                <p id="setup-unsigned" class="hint"></p>
+              </li>
+              <li>
+                <div class="step-title">
+                  <p>Pair and start it in <span data-setup-shell></span></p>
+                  <button type="button" class="button quiet" data-copy="setup-pair">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <pre id="setup-pair" tabindex="0" aria-label="Pair and start command"></pre>
+                <p class="hint">
+                  The runner creates its own key and keeps it on the device, so there is nothing to
+                  paste. Keep this terminal open. The device goes offline when the runner stops.
+                </p>
+              </li>
+              <li>
+                <div class="step-title">
+                  <p>When the device appears above, turn on <strong>In my pool</strong></p>
+                </div>
+                <p class="hint">
+                  Then choose a pool option under Tools in <strong>New workspace</strong> or
+                  <strong>Edit tools</strong>. You can also set a tool to this device only.
+                </p>
+              </li>
+            </ol>
+            <div>
+              <div class="tool-title">
+                <p>To start it again later, run only this</p>
+                <button type="button" class="button quiet" data-copy="setup-run">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre id="setup-run" tabindex="0" aria-label="Start command"></pre>
+            </div>
+          </div>
+        </details>
+      </article>
+    </main>
+
+    <dialog id="suspend-dialog" aria-labelledby="suspend-heading">
+      <form novalidate>
+        <h2 id="suspend-heading">Suspend <span data-target-name></span>?</h2>
+        <p>
+          This stops running agents, tools, terminals and dev servers. You lose files in
+          <code>/tmp</code>. Completed results stay available after you resume.
+        </p>
+        <p>
+          Files in <code>/workspace</code> and <code>/home/sandbox</code> stay, including saved
+          credentials.
+        </p>
+        <p id="suspend-browser" hidden>
+          This also ends the private browser session. You lose its cookies, sign-ins, history, tabs,
+          site data and browser downloads.
+        </p>
+        <p class="error" role="alert"></p>
+        <p class="stale" role="status" hidden>
+          This workspace changed after you opened this. Cancel, check it and open this again to
+          retry.
+        </p>
+        <div class="actions">
+          <button type="button" class="button">Cancel</button>
+          <button class="button primary">Stop processes and suspend</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="tools-dialog" aria-labelledby="edit-tools-heading">
+      <form novalidate>
+        <h2 id="edit-tools-heading">Edit tools for <span data-target-name></span></h2>
+        <p>
+          Every agent in this workspace can use the tools you turn on. Changes need no restart.
+          Turning a tool off or moving it can cancel active jobs and block access to previous
+          results. Save your results first.
+        </p>
+        <div
+          id="edit-placements"
+          class="choices"
+          role="radiogroup"
+          aria-label="Where the tools that are on run"
+        >
+          <label class="choice">
+            <input type="radio" name="edit-placement" value="cluster" autocomplete="off" checked />
+            <span class="choice-name">Shared cluster</span>
+            <span class="choice-text muted">Runs every tool that is on there.</span>
+          </label>
+          <label class="choice">
+            <input
+              type="radio"
+              name="edit-placement"
+              value="devices-or-cluster"
+              autocomplete="off"
+            />
+            <span class="choice-name">My pool, then the shared cluster</span>
+            <span class="choice-text muted">Uses your own devices when one is free.</span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="edit-placement" value="devices" autocomplete="off" />
+            <span class="choice-name">Only my pool</span>
+            <span class="choice-text muted">Jobs never run on the shared cluster.</span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="edit-placement" value="custom" autocomplete="off" />
+            <span class="choice-name">Set each tool</span>
+            <span class="choice-text muted">Choose where each one runs below.</span>
+          </label>
+        </div>
+        <p id="edit-placement-note" class="placement-note" role="status"></p>
+        <div id="tool-choices" class="choices" role="group" aria-label="Tools"></div>
+        <p class="hint">
+          The workspace and its job files stay on the shared cluster wherever tools run, and its
+          operators can read them.
+        </p>
+        <p class="hint">
+          A custom image needs the <code>sandbox-run</code> client, curl and jq to use tools.
+        </p>
+        <p class="error" role="alert"></p>
+        <p class="stale" role="status" hidden>
+          This workspace changed after you opened this. Cancel, check it and open this again to
+          retry.
+        </p>
+        <div class="actions">
+          <button type="button" class="button">Cancel</button>
+          <button class="button primary">Save tools</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="device-dialog" aria-labelledby="device-dialog-heading">
+      <form novalidate>
+        <h2 id="device-dialog-heading">Remove <span id="device-target"></span>?</h2>
+        <p>
+          Removing this device stops its unfinished jobs. It also deletes saved results from tools
+          you set to this device, so download those first. Results of finished pool jobs stay
+          available in their workspace.
+        </p>
+        <p>To pair again, delete the pairing file at the location printed by the runner.</p>
+        <div id="device-uses">
+          <p>
+            These tools stop working until you choose where they run in <strong>Edit tools</strong>.
+            They won't move to the shared cluster on their own.
+          </p>
+          <ul></ul>
+        </div>
+        <p class="error" role="alert"></p>
+        <div class="actions">
+          <button type="button" class="button">Cancel</button>
+          <button class="button danger-solid">Remove device</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="keys-dialog" aria-labelledby="replace-heading">
+      <form novalidate>
+        <h2 id="replace-heading">Replace keys for <span data-target-name></span></h2>
+        <p>
+          Include every key you want to keep. Key changes can take time. A removed key you use in
+          another workspace may still work here until this workspace refreshes its keys. Suspend
+          this workspace to close existing sessions.
+        </p>
+        <div class="field">
+          <label for="new-keys">SSH public keys</label>
+          <textarea
+            id="new-keys"
+            class="code"
+            rows="4"
+            required
+            placeholder="ssh-ed25519 AAAA..."
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-describedby="new-keys-hint"
+          ></textarea>
+          <p id="new-keys-hint" class="hint">One <code>.pub</code> key per line, up to 10.</p>
+        </div>
+        <p class="error" role="alert"></p>
+        <p class="stale" role="status" hidden>
+          This workspace changed after you opened this. Cancel, check it and open this again to
+          retry.
+        </p>
+        <div class="actions">
+          <button type="button" class="button">Cancel</button>
+          <button class="button primary">Replace keys</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="delete-dialog" aria-labelledby="delete-heading">
+      <form novalidate>
+        <h2 id="delete-heading">Delete <span data-target-name></span>?</h2>
+        <p>Deletion is permanent. You lose</p>
+        <ul>
+          <li>all files in <code>/workspace</code>, including work you haven't pushed</li>
+          <li>
+            all files in <code>/home/sandbox</code>, including saved agent sign-ins and other
+            credentials
+          </li>
+          <li id="delete-browser" hidden>
+            the saved browser's profile and downloads. Websites can keep you signed in on their
+            side, so sign out there first
+          </li>
+          <li>all tool runs and their saved results</li>
+          <li>the workspace's SSH host key</li>
+        </ul>
+        <p>
+          To keep your files, save a snapshot to your computer first. While this workspace is
+          running, run this in your checkout of this repository.
+        </p>
+        <pre
+          tabindex="0"
+        >./scripts/cluster/main.sh workspace save <span data-target-host></span></pre>
+        <p class="hint">
+          <code>scripts/cluster/README.md</code> covers setup and restoring into a new workspace.
+          Snapshots include saved credentials but not saved browser data or tool runs.
+        </p>
+        <p>
+          After deleting, remove <code data-target-host></code> from your
+          <code>~/.ssh/config</code>.
+        </p>
+        <div class="field">
+          <label for="delete-name">Type <strong data-target-name></strong> to confirm</label>
+          <input
+            id="delete-name"
+            required
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+        </div>
+        <p class="error" role="alert"></p>
+        <div class="actions">
+          <button type="button" class="button">Cancel</button>
+          <button id="delete-submit" class="button danger-solid">Delete workspace</button>
+        </div>
+      </form>
+    </dialog>
+
+    <p id="copy-status" class="visually-hidden" role="status"></p>
+
+    <template id="workspace-item">
+      <li>
+        <a>
+          <svg class="icon" aria-hidden="true"><use /></svg>
+          <span class="item-name"></span>
+          <span class="item-meta muted"></span>
+        </a>
+      </li>
+    </template>
+
+    <template id="profile-choice">
+      <label class="choice">
+        <input type="radio" name="profile" required />
+        <svg class="icon" aria-hidden="true"><use /></svg>
+        <span class="choice-name"></span>
+        <span class="choice-text muted"></span>
+      </label>
+    </template>
+
+    <template id="tool-choice">
+      <div class="tool-choice">
+        <label class="choice">
+          <input type="checkbox" />
+          <span class="choice-name"></span>
+          <span class="choice-limit"></span>
+          <span class="choice-text muted"></span>
+        </label>
+        <div class="field">
+          <label></label>
+          <select autocomplete="off"></select>
+          <p class="hint"></p>
+        </div>
+      </div>
+    </template>
+
+    <template id="device-item">
+      <li>
+        <svg class="icon" aria-hidden="true"><use /></svg>
+        <div>
+          <strong></strong>
+          <p class="device-state"></p>
+          <p class="hint"></p>
+          <code class="muted"></code>
+        </div>
+        <button type="button" class="button danger">Remove</button>
+        <form>
+          <label class="choice">
+            <input name="pooled" type="checkbox" autocomplete="off" />
+            <span class="choice-name">In my pool</span>
+            <span class="choice-text muted"></span>
+          </label>
+          <div class="field">
+            <label>Cost in cents per hour</label>
+            <div class="device-cost">
+              <input
+                name="cost"
+                type="number"
+                min="0"
+                max="1000000"
+                step="1"
+                required
+                autocomplete="off"
+              />
+              <button class="button" hidden>Save</button>
+            </div>
+          </div>
+        </form>
+      </li>
+    </template>
+
+    <template id="tool-item">
+      <li>
+        <div class="tool-title">
+          <strong></strong>
+          <button type="button" class="button quiet">
+            <svg class="icon" aria-hidden="true"><use href="#icon-copy" /></svg>
+            <span>Copy</span>
+          </button>
+        </div>
+        <p class="tool-destination"></p>
+        <p class="hint"></p>
+        <pre tabindex="0"></pre>
+      </li>
+    </template>
+  </body>
+</html>

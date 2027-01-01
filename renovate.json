@@ -237,6 +237,41 @@
       ]
     },
     {
+      "matchPackageNames": ["blender/blender"],
+      "groupName": "blender",
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "Update BLENDER_SHA256 in `packages/sandbox/Dockerfile` from the release's SHA-256 list for linux-x64."
+      ]
+    },
+    {
+      "description": "CI has no GPU to run this image on.",
+      "matchPackageNames": ["pytorch/pytorch"],
+      "groupName": "pytorch",
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "Run `ml-gpu` on a GPU node, and check that its driver supports the image's CUDA version."
+      ]
+    },
+    {
+      "description": "Renovate can't bump Ardia's pinned SHA-256 checksums.",
+      "matchPackageNames": ["ardia-browser/ardia"],
+      "groupName": "ardia",
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "Update both `ardia_sha` values in `packages/sandbox/ardia/Dockerfile` from the release's `linux-x64.deb.sha256` and `linux-arm64.deb.sha256`."
+      ]
+    },
+    {
+      "description": "Renovate can't bump the Moby seccomp profile's pinned SHA-256 checksum.",
+      "matchPackageNames": ["moby/profiles"],
+      "groupName": "moby seccomp profile",
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "Update the `ADD --checksum` SHA-256 in `packages/sandbox/ardia/Dockerfile` for the new tag's `seccomp/default.json`, and check that the profile still builds Ardia's sandbox."
+      ]
+    },
+    {
       "description": "Renovate can't bump gVisor's pinned SHA-256 checksums.",
       "matchPackageNames": ["gvisor/gvisor"],
       "groupName": "gvisor",

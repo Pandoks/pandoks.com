@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+data:
+  sandbox.server: |
+    sandbox.svc.cluster.local:53 {
+      errors
+      kubernetes cluster.local {
+        ttl 0
+      }
+    }

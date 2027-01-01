@@ -38,12 +38,23 @@ mise exec -- go tool ginkgo -p ./packages/valkey/e2e -- \
 # Or the sandbox platform suite (after building/pushing @pandoks.com/sandbox):
 mise exec -- go tool ginkgo -p ./packages/sandbox/e2e -- \
   --sandbox-image=local-registry:5000/sandbox:latest \
-  --sandbox-gateway-image=local-registry:5000/sandbox-gateway:latest
+  --sandbox-gateway-image=local-registry:5000/sandbox-gateway:latest \
+  --sandbox-blender-image=local-registry:5000/sandbox-blender:latest \
+  --sandbox-ardia-image=local-registry:5000/sandbox-ardia:latest \
+  --workspace-coding-image=local-registry:5000/workspace-coding:latest \
+  --workspace-blender-image=local-registry:5000/workspace-blender:latest \
+  --workspace-video-image=local-registry:5000/workspace-video:latest \
+  --workspace-web-image=local-registry:5000/workspace-web:latest \
+  --workspace-ardia-image=local-registry:5000/workspace-ardia:latest \
+  --workspace-access-image=local-registry:5000/workspace-access:latest
 ```
 
-Each run reads the chart or overlay from the checkout. Omitted image flags default to main's images
-on GHCR, which are `linux/amd64` only. On Apple Silicon, pass every image and rebuild and push any
-image you change.
+The workspace access specs need `curl`, `ssh`, and `ssh-keygen`.
+
+Each run reads the chart or overlay from the checkout. On arm64, pass all the image flags shown
+above because the default GHCR images are `linux/amd64` only. The sandbox example omits
+`--sandbox-ml-gpu-image` because CPU-only k3d never schedules the GPU pod or pulls its image.
+Rebuild and push any image you change.
 
 Run some specs with `--label-filter`, list them with `--dry-run -v`, and tear the cluster down with
 `pnpm local:destroy`.

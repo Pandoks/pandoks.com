@@ -4,6 +4,7 @@ resources:
   - ../shared
   - ../../bootstrap/dev
   - ../sandbox
+  - ../workspace-access/dev
   - sandbox-gateway.yaml
 patches:
   - target:
@@ -22,5 +23,15 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: --llm-api-key=cliproxyapi
+  - target:
+      kind: NetworkPolicy
+      name: sandbox-gateway
+    patch: |-
+      - op: test
+        path: /spec/egress/1/to/0/ipBlock/cidr
+        value: 172.30.0.0/16
+      - op: replace
+        path: /spec/egress/1/to/0/ipBlock/cidr
+        value: 10.0.1.0/24
   - path: dev-patch.yaml
   - path: ../../../apps/example/kube/dev-patch.yaml
