@@ -34,6 +34,7 @@ type clip struct {
 	source, output, record string
 	input                  string // SHA-256 of the job archive, so of the FFmpeg command and the clip
 	job                    string
+	recorded               string // SHA-256 of the job's output, if a record without its clip names the job
 }
 
 // clipRecord is saved next to a finished clip, which then stays usable after its job is deleted.
@@ -49,6 +50,13 @@ type encoder struct {
 	partial string // directory for downloads that are not verified yet
 	active  []clip
 	saved   int
+}
+
+type byteCounter int64
+
+func (count *byteCounter) Write(chunk []byte) (int, error) {
+	*count += byteCounter(len(chunk))
+	return len(chunk), nil
 }
 
 func videoCommand(ctx context.Context, c *client, args []string) (err error) {
@@ -81,8 +89,11 @@ func videoCommand(ctx context.Context, c *client, args []string) (err error) {
 	defer func() { err = errors.Join(err, os.RemoveAll(partial)) }()
 
 	enc := &encoder{client: c, job: job, partial: partial}
+	hasStarted := false
 	for _, clip := range pending {
-		if mayHaveStarted, err := enc.start(ctx, clip); err != nil {
+		mayHaveStarted, err := enc.start(ctx, clip)
+		hasStarted = hasStarted || mayHaveStarted
+		if err != nil {
 			outcome := "was not submitted"
 			if mayHaveStarted {
 				outcome = "may have been submitted"
@@ -94,8 +105,12 @@ func videoCommand(ctx context.Context, c *client, args []string) (err error) {
 	for len(enc.active) > 0 {
 		enc.finishOldest(ctx)
 	}
+	advice := "no job was started"
+	if hasStarted {
+		advice = "repeat the same command to continue with the jobs it started"
+	}
 	if enc.saved < len(pending) {
-		return fmt.Errorf("%d of %d clips are not saved; repeat the same command to continue with the jobs it started", len(pending)-enc.saved, flags.NArg())
+		return fmt.Errorf("%d of %d clips are not saved; %s", len(pending)-enc.saved, flags.NArg(), advice)
 	}
 	return nil
 }
@@ -123,62 +138,71 @@ func checkClips(ctx context.Context, out string, sources []string) (pending, kep
 		}
 		outputs[folded] = source
 
-		digest := sha256.New()
-		if err := writeClipInput(digest, source); err != nil {
+		input, err := writeClipInput(io.Discard, source)
+		if err != nil {
 			return nil, nil, fmt.Errorf("%q: %w", source, err)
 		}
-		clip := clip{source: source, output: output, record: output + ".json", input: hex.EncodeToString(digest.Sum(nil))}
+		clip := clip{source: source, output: output, record: output + ".json", input: input}
 
 		// NOTE: "missing/.." cannot be checked for existing files until "missing" exists.
 		if err := os.MkdirAll(out, 0o755); err != nil { // #nosec G301 -- an ordinary directory for the caller's own videos
 			return nil, nil, err
 		}
-		done, err := clip.isSaved(ctx)
+		record, isSaved, err := clip.findSaved(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		if done {
+		if isSaved {
 			kept = append(kept, clip)
 		} else {
+			clip.job, clip.recorded = record.Job, record.OutputSHA256
 			pending = append(pending, clip)
 		}
 	}
 	return pending, kept, nil
 }
 
-func writeClipInput(target io.Writer, source string) error {
+func writeClipInput(target io.Writer, source string) (digest string, err error) {
 	file, size, err := openRegular(source)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = file.Close() }()
-	input, err := newArchive(target, []string{"sh", "-c", encodeScript})
+	hash, written := sha256.New(), byteCounter(0)
+	input, err := newArchive(io.MultiWriter(target, hash, &written), []string{"sh", "-c", encodeScript})
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := input.addProjectFile("clip", false, size, io.LimitReader(file, size)); err != nil {
-		return err
+		return "", err
 	}
-	return input.tar.Close()
+	if err := input.tar.Close(); err != nil {
+		return "", err
+	}
+	if written > maxInputBytes {
+		return "", errInputTooLarge
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func (clip clip) isSaved(ctx context.Context) (bool, error) {
-	record, err := clip.readRecord()
-	recorded := err == nil
+// findSaved also returns the record of a clip whose MP4 is missing.
+func (clip clip) findSaved(ctx context.Context) (record clipRecord, isSaved bool, err error) {
+	record, err = clip.readRecord()
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, err
+		return record, false, err
 	}
+	isRecorded := err == nil
 
 	if _, err := os.Lstat(clip.output); errors.Is(err, fs.ErrNotExist) {
-		if recorded && record.InputSHA256 != clip.input {
-			return false, fmt.Errorf("%q already exists and records another clip than %q; move it or choose another --out", clip.record, clip.source)
+		if isRecorded && record.InputSHA256 != clip.input {
+			return record, false, fmt.Errorf("%q already exists and records another clip than %q; move it or choose another --out", clip.record, clip.source)
 		}
-		return false, nil
+		return record, false, nil
 	} else if err != nil {
-		return false, err
+		return record, false, err
 	}
 	err = clip.checkSaved(ctx, record)
-	return err == nil, err
+	return record, err == nil, err
 }
 
 // checkSaved reads both files back, since another app can change them while they are copied.
@@ -227,7 +251,7 @@ func (clip clip) readRecord() (record clipRecord, err error) {
 	if err != nil {
 		return record, err
 	}
-	if len(data) > maxRecordBytes || json.Unmarshal(data, &record, json.RejectUnknownMembers(true)) != nil || !sha256Re.MatchString(record.OutputSHA256) {
+	if len(data) > maxRecordBytes || json.Unmarshal(data, &record, json.RejectUnknownMembers(true)) != nil || !runNameRe.MatchString(record.Job) || !sha256Re.MatchString(record.OutputSHA256) {
 		return record, fmt.Errorf("%q already exists and is not a record of compute video; choose another --out", clip.record)
 	}
 	return record, nil
@@ -252,13 +276,17 @@ func (enc *encoder) start(ctx context.Context, clip clip) (mayHaveStarted bool, 
 	for len(enc.active) >= maxActiveJobs {
 		enc.finishOldest(ctx)
 	}
+	if clip.recorded != "" {
+		enc.active = append(enc.active, clip)
+		return false, nil
+	}
 
 	err = withTempFile(func(input *os.File) error {
-		digest := sha256.New()
-		if err := writeClipInput(io.MultiWriter(input, digest), clip.source); err != nil {
+		digest, err := writeClipInput(input, clip.source)
+		if err != nil {
 			return err
 		}
-		if hex.EncodeToString(digest.Sum(nil)) != clip.input {
+		if digest != clip.input {
 			return errors.New("the clip changed while it was read")
 		}
 
@@ -269,6 +297,7 @@ func (enc *encoder) start(ctx context.Context, clip clip) (mayHaveStarted bool, 
 				fmt.Fprintf(os.Stderr, "compute: %q is %s\n", clip.source, name)
 				clip.job = name
 				enc.active = append(enc.active, clip)
+				mayHaveStarted = true
 				return nil
 			}
 
@@ -277,7 +306,8 @@ func (enc *encoder) start(ctx context.Context, clip clip) (mayHaveStarted bool, 
 			isBusy := status.code == http.StatusTooManyRequests
 			isFull := status.code == http.StatusInsufficientStorage
 			isStoring := status.code == http.StatusConflict // an earlier attempt is still being stored under this key
-			mayHaveStarted = mayHaveStarted || isLost && !isFull || isStoring
+			mayHaveStarted = mayHaveStarted || isLost || isStoring
+			canRetry := isLost || isStoring || mayHaveStarted && status.code == 0
 			switch {
 			case ctx.Err() != nil:
 				return ctx.Err()
@@ -290,7 +320,7 @@ func (enc *encoder) start(ctx context.Context, clip clip) (mayHaveStarted bool, 
 					fmt.Fprintf(os.Stderr, "compute: %q is waiting: %v\n", clip.source, err)
 				}
 				lastAnswer, isQueued = time.Now(), true
-			case isFull || !isLost && !isStoring || time.Since(lastAnswer) > maxOutage:
+			case !canRetry || time.Since(lastAnswer) > maxOutage:
 				return err
 			}
 			select {
@@ -316,6 +346,9 @@ func (enc *encoder) finishOldest(ctx context.Context) {
 
 func (enc *encoder) save(ctx context.Context, clip clip) error {
 	job, err := enc.waitUntilFinished(ctx, clip.job)
+	if status, _ := errors.AsType[statusError](err); status.code == http.StatusNotFound && clip.recorded != "" {
+		return fmt.Errorf("%w; the recorded job %s is gone, so move %q aside before encoding the clip again", err, clip.job, clip.record)
+	}
 	if err != nil {
 		return err
 	}
@@ -323,12 +356,16 @@ func (enc *encoder) save(ctx context.Context, clip clip) error {
 		enc.finish(ctx, os.Stderr, clip.job, job)
 		return fmt.Errorf("not encoded; to try it again, run \"compute delete %s\" first", clip.job)
 	}
+	if clip.recorded != "" && job.OutputSHA256 != clip.recorded {
+		return fmt.Errorf("%s has another output than %q records; move that file aside before encoding the clip again", clip.job, clip.record)
+	}
 
 	partial := enc.partial + string(filepath.Separator) + filepath.Base(clip.output) // not cleaned, like clip.output
 	digest, err := enc.saveOutput(ctx, clip.job, partial)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = os.Remove(partial) }()
 	verified, err := os.Open(partial) // #nosec G304 -- this run's own download
 	if err != nil {
 		return err

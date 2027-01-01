@@ -141,8 +141,8 @@ checkout.
     changed chart's e2e suite if it has one, and `packages/sandbox/e2e` for `packages/sandbox`,
     `k3s/overlays/sandbox`, `k3s/overlays/workspace-access`, `k3s/overlays/local/sandbox`,
     `k3s/bootstrap/sandbox`, or the k3d sandbox hook.
-  - The sandbox test job runs the PostgreSQL restore drill separately. With a local PostgreSQL 16 or
-    18 image ID, use
+  - The sandbox CI job runs the restore drill on PostgreSQL 16 and 18. Locally, run it once per
+    image ID with
     `go test -C packages/sandbox/gateway -v -run '^TestRestoreDrill$' ./cmd/jobcli -restore-image <id>`.
   - `scripts/`: run the real CLI for each result and failure path you touched, argument errors
     included.

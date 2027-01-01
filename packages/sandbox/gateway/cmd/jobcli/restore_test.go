@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +36,8 @@ func TestRestoreChecksLocalFilesFirst(t *testing.T) {
 	outside, dir := t.TempDir(), t.TempDir()
 	write(t, outside, "secret.jpg", "original")
 	write(t, dir, "library.dump", "PGDMP")
+	write(t, dir, "empty", "")
+	write(t, dir, "private-name-sentinel/library.dump", "PGDMP")
 	write(t, dir, "library.sql", "CREATE TABLE photos ();")
 	write(t, dir, "blank.sql", " \n")
 	write(t, dir, "photos/one.jpg", "original")
@@ -42,6 +46,7 @@ func TestRestoreChecksLocalFilesFirst(t *testing.T) {
 	write(t, dir, "backup/children/two.jpg", "original")
 	for link, target := range map[string]string{
 		"photos/link.jpg": "one.jpg",
+		"latest.dump":     "library.dump",
 		"album":           "photos",
 		"outside":         outside,
 		"view":            "backup/children",
@@ -51,6 +56,7 @@ func TestRestoreChecksLocalFilesFirst(t *testing.T) {
 		}
 	}
 	original := fmt.Sprintf("%x", sha256.Sum256([]byte("original")))
+	dumpLine := fmt.Sprintf("%x  library.dump\n", sha256.Sum256([]byte("PGDMP")))
 	write(t, dir, "backup/SHA256SUMS", original+"  one.jpg\n")
 	t.Setenv("PATH", "")
 
@@ -59,9 +65,13 @@ func TestRestoreChecksLocalFilesFirst(t *testing.T) {
 		options              []string
 		want                 string
 	}{
-		{name: "good files reach Docker", manifest: original + "  ./photos/one.jpg\n" + original + " *photos/one.jpg\n", want: "executable file not found"},
+		{name: "good files reach Docker", manifest: original + "  ./photos/one.jpg\n" + original + " *photos/one.jpg\n" + dumpLine, want: "executable file not found"},
+		{name: "dump opened through a link", manifest: dumpLine, dump: "latest.dump", want: "executable file not found"},
+		{name: "dump not listed", manifest: original + "  photos/one.jpg\n", want: "--manifest: does not list the dump being restored"},
+		{name: "same name and content as the dump", manifest: strings.Replace(dumpLine, "library", "private-name-sentinel/library", 1), want: "--manifest: does not list the dump being restored"},
+		{name: "changed dump", manifest: strings.Repeat("0", 64) + "  library.dump\n", want: "1 of 1 files failed, first line 1: the SHA-256 differs"},
 		{name: "changed file", manifest: original + "  photos/one.jpg\n" + strings.Repeat("0", 64) + "  photos/one.jpg\n", want: "1 of 2 files failed, first line 2: the SHA-256 differs"},
-		{name: "missing file", manifest: original + "  photos/listed-name-sentinel.jpg\n", want: "line 1: "},
+		{name: "missing file", manifest: original + "  photos/private-name-sentinel.jpg\n", want: "line 1: "},
 		{name: "linked file", manifest: original + "  photos/link.jpg\n", want: "not a regular file"},
 		{name: "linked directory", manifest: original + "  album/one.jpg\n", want: "goes through a link"},
 		{name: "linked outside directory", manifest: original + "  outside/secret.jpg\n", want: "goes through a link"},
@@ -70,8 +80,9 @@ func TestRestoreChecksLocalFilesFirst(t *testing.T) {
 		{name: "missing parent directory", manifest: original + "  missing/../photos/one.jpg\n", want: "not a plain file path"},
 		{name: "trailing slash", manifest: original + "  photos/one.jpg/\n", want: "not a plain file path"},
 		{name: "trailing dot", manifest: original + "  photos/one.jpg/.\n", want: "not a plain file path"},
-		{name: "malformed line", manifest: original + "  photos/one.jpg\nphotos/listed-name-sentinel.jpg\n", want: "line 2 is not sha256sum output"},
-		{name: "empty manifest", manifest: "\n", want: "line 1 is not sha256sum output"},
+		{name: "malformed line", manifest: original + "  photos/one.jpg\nphotos/private-name-sentinel.jpg\n", want: "line 2 is not sha256sum output"},
+		{name: "empty manifest", options: []string{"--manifest", filepath.Join(dir, "empty")}, want: "--manifest: lists no files"},
+		{name: "blank manifest", manifest: "\n", want: "line 1 is not sha256sum output"},
 		{name: "manifest path through a link's parent", options: []string{"--manifest", filepath.Join(dir, "view") + "/../SHA256SUMS"}, want: "1 of 1 files failed, first line 1: the SHA-256 differs"},
 		{name: "blank SQL check", options: []string{"--check", filepath.Join(dir, "blank.sql")}, want: "--check is empty"},
 		{name: "unset SQL check", options: []string{"--check", ""}, want: "must not be empty"},
@@ -88,29 +99,73 @@ func TestRestoreChecksLocalFilesFirst(t *testing.T) {
 			if test.dump != "" {
 				dump = test.dump
 			}
-			err := restoreCommand(t.Context(), append(args, filepath.Join(dir, dump)))
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error = %v, want %q", err, test.want)
+			got := compute(t, dir, append(append([]string{"restore"}, args...), filepath.Join(dir, dump))...)
+			if got.status != exitUnavailable || got.stdout != "" || !strings.Contains(got.stderr, test.want) {
+				t.Fatalf("restore = %+v, want an error with %q", got, test.want)
 			}
-			if strings.Contains(err.Error(), "listed-name-sentinel") {
-				t.Errorf("error reveals a listed file name: %v", err)
+			if strings.Contains(got.stderr, "private-name-sentinel") {
+				t.Errorf("error reveals a listed file name: %s", got.stderr)
 			}
 		})
 	}
 }
 
-func TestRestoreRefusesRemoteDocker(t *testing.T) {
+func TestRestoreHidesDockerEndpoint(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("needs the docker CLI, but no daemon")
 	}
 	dir := t.TempDir()
 	write(t, dir, "library.dump", "PGDMP")
+	t.Setenv("DOCKER_CONFIG", dir)
 	t.Setenv("DOCKER_CONTEXT", "")
-	t.Setenv("DOCKER_HOST", "tcp://owner:hunter2@127.0.0.1:1")
 
-	err := restoreCommand(t.Context(), []string{"--image", testPostgresImage, filepath.Join(dir, "library.dump")})
-	if err == nil || !strings.Contains(err.Error(), "docker must use a local") || strings.Contains(err.Error(), "hunter2") {
-		t.Fatalf("error = %v, want a refusal without the endpoint", err)
+	for _, test := range []struct{ name, port, want string }{
+		{name: "remote endpoint", port: "1", want: "docker must use a local"},
+		// The docker CLI repeats this whole endpoint in its own error.
+		{name: "invalid endpoint", port: "PORT", want: "docker context inspect: exit status 1; check DOCKER_HOST"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("DOCKER_HOST", "tcp://owner:hunter2@127.0.0.1:"+test.port)
+			got := compute(t, dir, "restore", "--image", testPostgresImage, "library.dump")
+			if got.status != exitUnavailable || got.stdout != "" || !strings.Contains(got.stderr, test.want) || strings.Contains(got.stderr, "hunter2") {
+				t.Fatalf("restore = %+v, want %q without the endpoint", got, test.want)
+			}
+		})
+	}
+}
+
+func TestRestoreNamesContainerAfterFailedCreate(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "library.dump", "PGDMP")
+	write(t, dir, "docker.sock", "")
+	// Docker lists no container, but may have accepted the request whose answer was lost.
+	write(t, dir, "docker", `#!/bin/sh
+echo "$*" >> "$0.log"
+case "$*" in
+  context*) echo "unix://${0%/*}/docker.sock" ;;
+  *" image inspect "*) printf 'linux\nPG_MAJOR=18\n' ;;
+  *" create "*) echo "unexpected EOF" >&2; exit 1 ;;
+esac
+`)
+	if err := os.Chmod(filepath.Join(dir, "docker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	got := compute(t, dir, "restore", "--image", testPostgresImage, "library.dump")
+	log, err := os.ReadFile(filepath.Join(dir, "docker.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := regexp.MustCompile(` create --name (compute-restore-[a-z0-9]+) `).FindStringSubmatch(string(log))
+	if created == nil {
+		t.Fatalf("docker commands = %s, want a create", log)
+	}
+	if got.status != exitUnavailable || got.stdout != "" || !strings.Contains(got.stderr, "unexpected EOF") || !strings.Contains(got.stderr, "run docker rm --force --volumes "+created[1]+"\n") {
+		t.Errorf("restore = %+v, want the command that removes %s", got, created[1])
+	}
+	if removed := regexp.MustCompile(` rm .*`).FindAllString(string(log), -1); !slices.Equal(removed, []string{" rm --force --volumes " + created[1]}) {
+		t.Errorf("removed %q, want only %s", removed, created[1])
 	}
 }
 
@@ -168,17 +223,19 @@ func TestRestoreDrill(t *testing.T) {
 	}
 	write(t, dir, "truncated.dump", string(complete[:len(complete)*7/10]))
 
-	restore := func(t *testing.T, dump, check string) error {
-		args := []string{"--image", restoreImage}
+	write(t, dir, "SHA256SUMS", fmt.Sprintf("%x  complete.dump\n%x  truncated.dump\n", sha256.Sum256(complete), sha256.Sum256(complete[:len(complete)*7/10])))
+
+	restore := func(t *testing.T, dump, check string, options ...string) result {
+		t.Helper()
+		args := append([]string{"restore", "--image", restoreImage}, options...)
 		if check != "" {
 			write(t, dir, "check.sql", check)
 			args = append(args, "--check", filepath.Join(dir, "check.sql"))
 		}
-		return restoreCommand(t.Context(), append(args, filepath.Join(dir, dump+".dump")))
+		return compute(t, dir, append(args, dump+".dump")...)
 	}
 
 	for _, test := range []struct{ name, dump, check, want string }{
-		{name: "no SQL check", dump: "complete"},
 		{name: "true SQL checks", dump: "complete", check: "SELECT count(*) = 5000 FROM photos;\nSELECT EXISTS (SELECT FROM photos WHERE id = 7 AND caption = 'restored-row-sentinel ' || md5('7'))"},
 		{name: "truncated dump", dump: "truncated", want: "pg_restore failed"},
 		{name: "schema without rows", dump: "schema", want: "no table has a row"},
@@ -192,18 +249,32 @@ func TestRestoreDrill(t *testing.T) {
 \! [ "$(wc -l < /proc/net/route)" -le 1 ] && echo t
 \! awk '$2 == "/" && $4 !~ /^ro(,|$)/ || $2 ~ "^/var/lib/postgresql" && $3 != "tmpfs" { bad = 1 } END { print bad ? "f" : "t" }' /proc/mounts
 \! [ "$(env | grep -ci proxy)" = 0 ] && echo t
-SELECT count(*) = 4 FROM regexp_split_to_table(trim(pg_read_file('/tmp/results'), E'\n'), E'\n');`},
+\! grep -q '^CapBnd:.0*$' /proc/self/status && grep -q '^NoNewPrivs:.1$' /proc/self/status && echo t
+SELECT count(*) = 5 FROM regexp_split_to_table(trim(pg_read_file('/tmp/results'), E'\n'), E'\n');`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := restore(t, test.dump, test.check)
-			if test.want == "" && err != nil || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
-				t.Fatalf("error = %v, want %q", err, test.want)
+			got := restore(t, test.dump, test.check)
+			if test.want == "" {
+				if want := (result{0, "Restore: passed, tables with rows: 1\nSQL check: passed\nManifest: not requested\n", ""}); got != want {
+					t.Fatalf("restore = %+v, want %+v", got, want)
+				}
+				return
 			}
-			if err != nil && strings.Contains(err.Error(), "restored-row-sentinel") {
-				t.Errorf("error reveals restored data: %v", err)
+			if got.status != exitUnavailable || got.stdout != "" || !strings.Contains(got.stderr, test.want) {
+				t.Fatalf("restore = %+v, want an error with %q", got, test.want)
+			}
+			if strings.Contains(got.stderr, "restored-row-sentinel") {
+				t.Errorf("error reveals restored data: %s", got.stderr)
 			}
 		})
 	}
+
+	t.Run("manifest without SQL check", func(t *testing.T) {
+		want := result{0, "Restore: passed, tables with rows: 1\nSQL check: not requested\nManifest: passed, matching files: 2\n", ""}
+		if got := restore(t, "complete", "", "--manifest", "SHA256SUMS"); got != want {
+			t.Errorf("restore = %+v, want %+v", got, want)
+		}
+	})
 
 	t.Run("cancellation removes the container", func(t *testing.T) {
 		container := "compute-restore-drill-" + strings.ToLower(rand.Text())

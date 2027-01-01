@@ -354,8 +354,8 @@ func TestRepeatedKeyNeverStartsAnotherJob(t *testing.T) {
 	}()
 	_, _ = io.WriteString(writer, "input of ")
 	h.waitTransfers(t, 1)
-	if code, _ := h.submitJob(t, aliceLogin, "blender", "same", "", "input of same"); code != http.StatusConflict {
-		t.Fatalf("repeat during the upload code=%d want 409", code)
+	if code, body := h.jobReq(t, aliceLogin, http.MethodPost, "/blender", strings.NewReader("input of same"), map[string]string{"Idempotency-Key": jobKey("same")}); code != http.StatusConflict || body != errJobSubmitting.msg {
+		t.Fatalf("repeat during the upload code=%d body=%s want 409 and only %q", code, body, errJobSubmitting.msg)
 	}
 	if body := h.wantJobCode(t, http.StatusOK, aliceLogin, http.MethodGet, ""); body != `{"jobs":[]}` {
 		t.Fatalf("an unfinished submission is listed: %s", body)
@@ -388,8 +388,8 @@ func TestRepeatedKeyNeverStartsAnotherJob(t *testing.T) {
 		for header, value := range change.headers {
 			headers[header] = value
 		}
-		if code, body := h.jobReq(t, aliceLogin, http.MethodPost, "/"+change.tool, strings.NewReader(change.input), headers); code != http.StatusConflict {
-			t.Errorf("repeat with another %s code=%d want 409 body=%s", name, code, body)
+		if code, body := h.jobReq(t, aliceLogin, http.MethodPost, "/"+change.tool, strings.NewReader(change.input), headers); code != http.StatusConflict || body != errKeyReused.msg {
+			t.Errorf("repeat with another %s code=%d body=%s want 409 and only %q", name, code, body, errKeyReused.msg)
 		}
 	}
 	h.wantJobCode(t, http.StatusOK, aliceLogin, http.MethodPost, "/"+first.Name+"/cancel")
@@ -1144,8 +1144,12 @@ func TestUnavailableDeviceRefusesTheJob(t *testing.T) {
 	}
 	wantRefused := func(name string, code int, body, message string) {
 		t.Helper()
-		if code != http.StatusConflict || !strings.Contains(body, message) {
-			t.Errorf("%s: code=%d body=%s want 409 and %q", name, code, body, message)
+		var answer struct {
+			Error   string `json:"error"`
+			Refused bool   `json:"refused"`
+		}
+		if err := json.Unmarshal([]byte(body), &answer); err != nil || code != http.StatusConflict || answer.Error != message || !answer.Refused {
+			t.Errorf("%s: code=%d body=%s want 409, %q and refused", name, code, body, message)
 		}
 	}
 	const offline, busy = "the selected device is offline", "none of your pooled devices for this tool is online with a free slot"

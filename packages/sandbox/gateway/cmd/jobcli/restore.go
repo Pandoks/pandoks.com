@@ -113,7 +113,7 @@ func restoreCommand(ctx context.Context, args []string) error {
 	}
 	files := 0
 	if options["manifest"] != "" {
-		if files, err = checkManifest(ctx, options["manifest"]); err != nil {
+		if files, err = checkManifest(ctx, options["manifest"], dump); err != nil {
 			return fmt.Errorf("--manifest: %w", err)
 		}
 	}
@@ -175,7 +175,11 @@ func readCheck(name string) ([]byte, error) {
 }
 
 // checkManifest names files by manifest line, since file names can be private.
-func checkManifest(ctx context.Context, name string) (files int, err error) {
+func checkManifest(ctx context.Context, name string, dump *os.File) (files int, err error) {
+	dumpInfo, err := dump.Stat()
+	if err != nil {
+		return 0, err
+	}
 	manifest, _, err := openRegular(name)
 	if err != nil {
 		return 0, err
@@ -189,7 +193,7 @@ func checkManifest(ctx context.Context, name string) (files int, err error) {
 	}
 	defer func() { _ = root.Close() }()
 
-	failed := 0
+	failed, dumpListed := 0, false
 	var first error
 	lines := bufio.NewScanner(manifest)
 	for lines.Scan() {
@@ -198,7 +202,7 @@ func checkManifest(ctx context.Context, name string) (files int, err error) {
 		if line == nil {
 			return 0, fmt.Errorf("line %d is not sha256sum output", files)
 		}
-		err := checkManifestFile(ctx, root, line[2], line[1])
+		checked, err := checkManifestFile(ctx, root, line[2], line[1])
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
@@ -207,6 +211,8 @@ func checkManifest(ctx context.Context, name string) (files int, err error) {
 			if first == nil {
 				first = fmt.Errorf("line %d: %w", files, err)
 			}
+		} else if os.SameFile(checked, dumpInfo) {
+			dumpListed = true
 		}
 	}
 	if err := lines.Err(); err != nil {
@@ -218,54 +224,57 @@ func checkManifest(ctx context.Context, name string) (files int, err error) {
 	if failed > 0 {
 		return 0, fmt.Errorf("%d of %d files failed, first %w", failed, files, first)
 	}
+	if !dumpListed {
+		return 0, errors.New("does not list the dump being restored")
+	}
 	return files, nil
 }
 
-func checkManifestFile(ctx context.Context, root *os.Root, name, want string) error {
+func checkManifestFile(ctx context.Context, root *os.Root, name, want string) (fs.FileInfo, error) {
 	if !filepath.IsLocal(name) {
-		return errors.New("the path leaves the manifest's directory")
+		return nil, errors.New("the path leaves the manifest's directory")
 	}
 	name = filepath.ToSlash(name)
 	elements := strings.Split(name, "/")
 	// Cleaning would turn these into the path of a file they do not name.
 	if last := elements[len(elements)-1]; last == "" || last == "." || slices.Contains(elements, "..") {
-		return errors.New("not a plain file path")
+		return nil, errors.New("not a plain file path")
 	}
 	elements = strings.Split(path.Clean(name), "/")
 	var found fs.FileInfo
 	for depth := 1; depth <= len(elements); depth++ {
 		var err error
 		if found, err = root.Lstat(path.Join(elements[:depth]...)); err != nil {
-			return withoutPath(err)
+			return nil, withoutPath(err)
 		}
 		if depth < len(elements) && !found.IsDir() {
-			return errors.New("the path goes through a link or a file")
+			return nil, errors.New("the path goes through a link or a file")
 		}
 	}
 	if !found.Mode().IsRegular() {
-		return errors.New("not a regular file")
+		return nil, errors.New("not a regular file")
 	}
 
 	file, err := root.Open(path.Join(elements...))
 	if err != nil {
-		return withoutPath(err)
+		return nil, withoutPath(err)
 	}
 	defer func() { _ = file.Close() }()
 	opened, err := file.Stat()
 	if err != nil {
-		return withoutPath(err)
+		return nil, withoutPath(err)
 	}
 	if !os.SameFile(found, opened) {
-		return errors.New("changed while it was read")
+		return nil, errors.New("changed while it was read")
 	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, contextReader{ctx, file}); err != nil {
-		return withoutPath(err)
+		return nil, withoutPath(err)
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != want {
-		return errors.New("the SHA-256 differs")
+		return nil, errors.New("the SHA-256 differs")
 	}
-	return nil
+	return opened, nil
 }
 
 func withoutPath(err error) error {
@@ -356,8 +365,13 @@ func (d localDocker) restore(ctx context.Context, name, image string, dump io.Re
 		return 0, errors.New("--image must be a Linux image")
 	}
 
+	created := false
 	defer func() {
-		if cleanup := d.remove(ctx, name); cleanup != nil {
+		cleanup := d.remove(ctx, name)
+		if cleanup == nil && !created {
+			cleanup = fmt.Errorf("docker may still create the container; once docker responds, run docker rm --force --volumes %s", name)
+		}
+		if cleanup != nil {
 			tables, err = 0, errors.Join(err, cleanup)
 		}
 	}()
@@ -365,6 +379,7 @@ func (d localDocker) restore(ctx context.Context, name, image string, dump io.Re
 	if _, err := d.output(context.WithoutCancel(ctx), restoreCreateArgs(name, image, major)...); err != nil {
 		return 0, err
 	}
+	created = true
 
 	ctx, cancel := context.WithTimeout(ctx, restoreTimeout+dockerTimeout)
 	defer cancel()

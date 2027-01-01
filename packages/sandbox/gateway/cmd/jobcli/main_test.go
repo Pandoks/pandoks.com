@@ -347,10 +347,18 @@ func TestSubmitFailure(t *testing.T) {
 	}{
 		{"no response", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
 		{"gateway error", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }, true},
+		{"busy transfers", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"too many concurrent transfers"}`)
+		}, true},
 		{"cut response", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"name":"run-`) }, true},
 		{"refusal", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusConflict)
 			_, _ = io.WriteString(w, `{"error":"4 jobs are active"}`)
+		}, false},
+		{"full storage", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInsufficientStorage)
+			_, _ = io.WriteString(w, `{"error":"run storage is full"}`)
 		}, false},
 		{"redirect", func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/elsewhere" {
@@ -377,6 +385,15 @@ func TestSubmitFailure(t *testing.T) {
 				t.Errorf("stderr = %q, want no advice to repeat a refused job", got.stderr)
 			}
 		})
+	}
+}
+
+func TestSubmitToUnreachableServer(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	got := compute(t, t.TempDir(), "--server", srv.URL, "--local-login", testLogin, "run", "--", "true")
+	if got.status != exitUnavailable || got.stdout != "" || !strings.Contains(got.stderr, "dial tcp") || strings.Contains(got.stderr, "may have started") {
+		t.Errorf("run = %+v, want a failed connection without a warning that the job may have started", got)
 	}
 }
 
@@ -431,8 +448,9 @@ func TestRunWaitExitsWithProgramStatus(t *testing.T) {
 		}
 	})
 	got := compute(t, t.TempDir(), append(global, "run", "--wait", "--", "node", "--test")...)
-	if got.status != 3 || got.stdout != "1 test failed\n" || !strings.Contains(got.stderr, testRun) {
-		t.Errorf("run --wait = %+v, want status 3, only the logs on stdout and the job name on stderr", got)
+	want := result{3, "1 test failed\n", "compute: waiting for " + testRun + "\ncompute: " + testRun + " failed \"command failed\"\n"}
+	if got != want {
+		t.Errorf("run --wait = %+v, want %+v", got, want)
 	}
 	if sent := requests(); len(sent) != 3 || sent[0].path != "POST /api/jobs/command" {
 		t.Errorf("requests = %+v, want one submission, then its status and logs", sent)
@@ -506,11 +524,38 @@ func TestLogsCannotControlTerminal(t *testing.T) {
 
 func TestLogsCannotControlWorkflow(t *testing.T) {
 	global, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "::add-mask::a\n \t\u00a0::error::b\nfake\r::error::c\n\x1b[1m::error::d\n\ufe0f::error::e\nlate ##[error]f ###[error]g\nstd::string x::y\n")
+		_, _ = io.WriteString(w, "::add-mask::a\n \t\u00a0::error::b\nfake\r::error::c\n\x1b[1m::error::d\n\ufe0f::error::e\nlate ##[error]f ###[error]g\n:\u0301:error::h\n#\u0301#\ufe0f[error]i\nstd::string x::y e\u0301 #\u0301 [z]\n")
 	})
-	want := ": :add-mask::a\n \t\u00a0: :error::b\nfake\n: :error::c\n: :error::d\n\ufe0f: :error::e\nlate # #[error]f ## #[error]g\nstd::string x::y\n"
+	want := ": :add-mask::a\n \t\u00a0: :error::b\nfake\n: :error::c\n: :error::d\n\ufe0f: :error::e\nlate # #[error]f ## #[error]g\n: \u0301:error::h\n# \u0301#\ufe0f[error]i\nstd::string x::y e\u0301 #\u0301 [z]\n"
 	if got := compute(t, t.TempDir(), append(global, "logs", testRun)...); got != (result{0, want, ""}) {
 		t.Errorf("logs = %q, want %q", got.stdout, want)
+	}
+}
+
+func TestServerMessagesCannotControlWorkflow(t *testing.T) {
+	const sent, want = "##[error]a #\u0301#[error]b", "# #[error]a # \u0301#[error]b"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		args   []string
+	}{
+		{"error", http.StatusConflict, `{"error":"` + sent + `"}`, []string{"run", "--", "true"}},
+		{"job name", http.StatusAccepted, `{"name":"` + sent + `"}`, []string{"run", "--", "true"}},
+		{"phase", http.StatusOK, `{"phase":"` + sent + `"}`, []string{"wait", testRun}},
+		{"reason", http.StatusOK, `{"phase":"Failed","reason":"` + sent + `"}`, []string{"wait", testRun}},
+		{"phase without output", http.StatusOK, `{"phase":"` + sent + `"}`, []string{"output", testRun, "result.bin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			global, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			got := compute(t, t.TempDir(), append(global, tc.args...)...)
+			if got.status != exitUnavailable || got.stdout != "" || !strings.Contains(got.stderr, `"`+want+`"`) {
+				t.Errorf("compute %q = %+v, want an error with %q", tc.args, got, want)
+			}
+		})
 	}
 }
 

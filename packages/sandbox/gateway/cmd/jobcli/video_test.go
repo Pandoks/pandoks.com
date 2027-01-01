@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -148,6 +151,223 @@ func TestVideoEncodesEachClipOnce(t *testing.T) {
 	}
 	if len(requests()) != sent || !maps.Equal(readFiles(t, filepath.Join(dir, "out")), saved) {
 		t.Errorf("repeating a finished command sent %d requests or changed files", len(requests())-sent)
+	}
+}
+
+func TestVideoStartsNewJobForNewSourceOrTimeout(t *testing.T) {
+	dir := t.TempDir()
+	srv := &videoServer{limit: 4}
+	global, _ := serve(t, srv.handle)
+	for i, tc := range []struct {
+		content, timeout string
+		wantJobs         int
+	}{
+		{"clip", "10m", 1},
+		{"clip", "600s", 1},
+		{"clip", "11m", 2},
+		{"new clip", "10m", 3},
+	} {
+		write(t, dir, "one.mov", tc.content)
+		got := compute(t, dir, append(global, "video", "--out", fmt.Sprintf("out%d", i), "--timeout", tc.timeout, "one.mov")...)
+		if got.status != 0 || len(srv.jobs) != tc.wantJobs {
+			t.Errorf("video of %q with timeout %s = %+v with %d jobs so far, want %d", tc.content, tc.timeout, got, len(srv.jobs), tc.wantJobs)
+		}
+	}
+}
+
+func TestVideoRestoresMissingClipFromRecordedJob(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	write(t, dir, "one.mov", "clip")
+	srv := &videoServer{limit: 4}
+	global, requests := serve(t, srv.handle)
+	args := append(global, "video", "--out", "out", "--timeout")
+	if got := compute(t, dir, append(args, "10m", "one.mov")...); got.status != 0 {
+		t.Fatalf("video = %+v", got)
+	}
+	finished := readFiles(t, out)
+
+	// Another timeout gives another key, which must not matter for a job that is already recorded.
+	restore := func(record string) (got result, sent []request) {
+		t.Helper()
+		if err := os.RemoveAll(filepath.Join(out, "one.mp4")); err != nil {
+			t.Fatal(err)
+		}
+		write(t, out, "one.mp4.json", record)
+		before := len(requests())
+		got = compute(t, dir, append(args, "11m", "one.mov")...)
+		return got, requests()[before:]
+	}
+
+	got, sent := restore(finished["one.mp4.json"])
+	isSubmission := func(r request) bool { return strings.HasPrefix(r.path, http.MethodPost) }
+	if got.status != 0 || slices.ContainsFunc(sent, isSubmission) || !maps.Equal(readFiles(t, out), finished) {
+		t.Errorf("video without its clip = %+v, want the recorded job's clip without a submission", got)
+	}
+
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("CLIP")))
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"deleted job", "run-0", "run-9", "HTTP 404"},
+		{"another output", digest, strings.Repeat("0", 64), "another output"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := strings.Replace(finished["one.mp4.json"], tc.old, tc.new, 1)
+			got, sent := restore(record)
+			if got.status != exitUnavailable || !strings.Contains(got.stderr, tc.want) || !strings.Contains(got.stderr, "one.mp4.json\"") || !strings.Contains(got.stderr, "move") || strings.Contains(got.stderr, "the jobs it started") {
+				t.Errorf("video = %+v, want %q and advice to move the record", got, tc.want)
+			}
+			if len(sent) != 1 || isSubmission(sent[0]) {
+				t.Errorf("sent %d requests, want only the job's status", len(sent))
+			}
+			if left := readFiles(t, out); len(left) != 1 || left["one.mp4.json"] != record {
+				t.Errorf("left %q, want only the unchanged record", left)
+			}
+		})
+	}
+}
+
+func TestVideoKeepsOneDownloadAtATime(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "one.mov", "clip one")
+	write(t, dir, "two.mov", "clip two")
+	var downloads [][]string
+	srv := &videoServer{limit: 4, onOutput: func() {
+		paths, err := filepath.Glob(filepath.Join(dir, "out", ".compute-*", "*"))
+		if err != nil {
+			t.Error(err)
+		}
+		downloads = append(downloads, paths)
+	}}
+	global, _ := serve(t, srv.handle)
+	got := compute(t, dir, append(global, "video", "--out", "out", "one.mov", "two.mov")...)
+	if got.status != 0 || len(downloads) != 2 || len(downloads[0]) != 1 || len(downloads[1]) != 1 {
+		t.Errorf("video = %+v with the downloads %q on disk, want only the current one each time", got, downloads)
+	}
+}
+
+func TestVideoChecksArchiveSizeBeforeSending(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "small.mov", strings.Repeat("a", 512))
+	global, requests := serve(t, (&videoServer{limit: 4}).handle)
+	args := append(global, "video", "--out", "out")
+	if got := compute(t, dir, append(args, "small.mov")...); got.status != 0 {
+		t.Fatalf("video = %+v", got)
+	}
+	sent := requests()
+	largest := int64(256<<20 - (len(sent[0].body) - 512))
+
+	large := filepath.Join(dir, "large.mov")
+	for _, tc := range []struct {
+		size int64
+		want error
+	}{{largest, nil}, {largest + 1, errInputTooLarge}} {
+		write(t, dir, "large.mov", "")
+		if err := os.Truncate(large, tc.size); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writeClipInput(io.Discard, large); !errors.Is(err, tc.want) {
+			t.Errorf("a clip of %d bytes gives %v, want %v", tc.size, err, tc.want)
+		}
+	}
+
+	write(t, dir, "first.mov", "clip")
+	got := compute(t, dir, append(args, "first.mov", "large.mov")...)
+	if got.status != exitUnavailable || !strings.Contains(got.stderr, `"large.mov": the input is larger than 256 MiB`) || len(requests()) != len(sent) {
+		t.Errorf("video = %+v after %d requests, want the large clip refused before any submission", got, len(requests())-len(sent))
+	}
+}
+
+func TestVideoExplainsWhenNothingStarted(t *testing.T) {
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	stopped.Close()
+	full, _ := serve(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInsufficientStorage) })
+
+	for _, tc := range []struct {
+		name   string
+		global []string
+		want   string
+	}{
+		{"server not running", []string{"--server", stopped.URL, "--local-login", testLogin}, "refused"},
+		{"full storage", full, "HTTP 507"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, temp := t.TempDir(), t.TempDir()
+			t.Setenv("TMPDIR", temp)
+			write(t, dir, "one.mov", "clip")
+			got := compute(t, dir, append(tc.global, "video", "--out", "out", "one.mov")...)
+			if got.status != exitUnavailable || !strings.Contains(got.stderr, `"one.mov" was not submitted`) || !strings.Contains(got.stderr, tc.want) || strings.Contains(got.stderr, "the jobs it started") {
+				t.Errorf("video = %+v, want %q and no claim that a job started", got, tc.want)
+			}
+			for _, left := range []string{temp, filepath.Join(dir, "out")} {
+				if entries, err := os.ReadDir(left); err != nil || len(entries) > 0 {
+					t.Errorf("left %v in %s (%v), want nothing", entries, left, err)
+				}
+			}
+		})
+	}
+}
+
+func TestVideoSubmissionRetries(t *testing.T) {
+	type answer struct {
+		status int
+		body   string
+		err    error
+	}
+	accepted := answer{status: http.StatusAccepted, body: `{"name":"run-0"}`}
+	busy := answer{status: http.StatusTooManyRequests}
+	storing := answer{status: http.StatusConflict}
+	refusedDial := answer{err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}}
+	lost := answer{err: io.ErrUnexpectedEOF}
+	outageAttempts := int(maxOutage/pollInterval) + 2
+
+	for _, tc := range []struct {
+		name           string
+		answers        []answer // the last one repeats
+		attempts       int
+		isAccepted     bool
+		mayHaveStarted bool
+	}{
+		{"still storing", []answer{storing, accepted}, 2, true, true},
+		{"storing forever", []answer{storing}, outageAttempts, false, true},
+		{"busy with other jobs for longer than an outage", append(slices.Repeat([]answer{busy}, 100), accepted), 101, true, true},
+		{"full storage", []answer{{status: http.StatusInsufficientStorage}}, 1, false, false},
+		{"unavailable", []answer{{status: http.StatusServiceUnavailable}, accepted}, 2, true, true},
+		{"refused connection", []answer{refusedDial}, 1, false, false},
+		{"refused connection after a lost reply", []answer{lost, refusedDial, accepted}, 3, true, true},
+		{"refused connections after a lost reply", []answer{lost, refusedDial}, outageAttempts, false, true},
+		{"refusal after a lost reply", []answer{lost, {status: http.StatusForbidden}}, 2, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, "one.mov", "clip")
+			source := filepath.Join(dir, "one.mov")
+			input, err := writeClipInput(io.Discard, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				c, err := newClient("https://compute.example.com", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var keys []string
+				c.http.Transport = transport(func(r *http.Request) (int, string, error) {
+					answer := tc.answers[min(len(keys), len(tc.answers)-1)]
+					keys = append(keys, r.Header.Get("Idempotency-Key"))
+					return answer.status, answer.body, answer.err
+				})
+
+				enc := &encoder{client: c, job: submission{tool: "command", target: "cluster", timeout: time.Minute}}
+				mayHaveStarted, err := enc.start(t.Context(), clip{source: source, input: input})
+				if (err == nil) != tc.isAccepted || len(enc.active) == 1 != tc.isAccepted || mayHaveStarted != tc.mayHaveStarted {
+					t.Errorf("start = %t, %v, want accepted %t and %t", mayHaveStarted, err, tc.isAccepted, tc.mayHaveStarted)
+				}
+				if len(keys) != tc.attempts || len(slices.Compact(keys)) != 1 {
+					t.Errorf("sent %d attempts with the keys %q, want %d with one key", len(keys), slices.Compact(keys), tc.attempts)
+				}
+			})
+		})
 	}
 }
 
@@ -504,6 +724,7 @@ func TestVideoRefusesBeforeSending(t *testing.T) {
 		{"someone else's file", map[string]string{"out/one.mp4": "mine"}, nil, "not the finished encoding"},
 		{"someone else's record", map[string]string{"out/one.mp4.json": `{"format":"mp4"}`}, nil, "not a record"},
 		{"oversized record", map[string]string{"out/one.mp4": finished["one.mp4"], "out/one.mp4.json": finished["one.mp4.json"] + strings.Repeat(" ", maxRecordBytes)}, nil, "not a record"},
+		{"record with a path as its job", map[string]string{"out/one.mp4.json": strings.Replace(finished["one.mp4.json"], "run-0", "run-0/logs", 1)}, nil, "not a record"},
 		{"another clip's record", map[string]string{"one.mov": "new clip", "out/one.mp4.json": finished["one.mp4.json"]}, nil, "records another clip"},
 		{"changed output", map[string]string{"out/one.mp4": "edited", "out/one.mp4.json": finished["one.mp4.json"]}, nil, "not the finished encoding"},
 		{"changed clip", map[string]string{"one.mov": "new clip", "out/one.mp4": finished["one.mp4"], "out/one.mp4.json": finished["one.mp4.json"]}, nil, "not the finished encoding"},

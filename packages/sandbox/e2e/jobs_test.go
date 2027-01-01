@@ -332,6 +332,22 @@ ffprobe -v error -count_packets -show_entries stream=codec_type,nb_read_packets 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(saved).To(ConsistOf(filepath.Join(project, encoded), filepath.Join(project, encoded+".json")))
 
+		readSaved := func() (contents []string) {
+			GinkgoHelper()
+			for _, path := range saved {
+				content, err := os.ReadFile(path)
+				Expect(err).NotTo(HaveOccurred())
+				contents = append(contents, string(content))
+			}
+			return contents
+		}
+		savedBefore, jobsBefore := readSaved(), listJobs(aliceLogin)
+		stdout, stderr = runCompute(0, aliceLogin, "video", "--out", "encoded", "--timeout", "5m", "input.mkv")
+		Expect(stdout).To(Equal(encoded + "\n"))
+		Expect(announcedJobs(stderr)).To(BeEmpty())
+		Expect(readSaved()).To(Equal(savedBefore))
+		Expect(listJobs(aliceLogin)).To(Equal(jobsBefore))
+
 		// Later specs list exactly the jobs they know.
 		for _, name := range append(append(jobs, clipJobs...), expectGreenFrame(aliceLogin, encoded)) {
 			compute(aliceLogin, "delete", name)

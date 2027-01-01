@@ -159,10 +159,12 @@ class RequestError extends Error {
   /**
    * @param {string} message
    * @param {number} status
+   * @param {boolean} refused
    */
-  constructor(message, status) {
+  constructor(message, status, refused) {
     super(message);
     this.status = status;
+    this.refused = refused;
   }
 }
 
@@ -468,7 +470,8 @@ async function send(method, path, body, { headers, signal } = {}) {
 
   const result = /** @type {unknown} */ (await response.json());
   if (!response.ok) {
-    throw new RequestError(/** @type {{ error: string }} */ (result).error, response.status);
+    const { error, refused } = /** @type {{ error: string, refused?: boolean }} */ (result);
+    throw new RequestError(error, response.status, refused === true);
   }
   return result;
 }
@@ -1090,33 +1093,21 @@ function renderCli() {
   const flags = getServerFlags(options.user, isWindows).join(' ');
   const compute = isWindows ? `& "$HOME\\Downloads\\${file}" ${flags}` : 'compute';
   const job = isWindows ? '$job' : '"$job"';
-
-  /**
-   * @param {string} submitCommand
-   * @param {string[]} next
-   */
-  function formatExample(submitCommand, ...next) {
-    return isWindows
-      ? [
-          `$job = ${compute} ${submitCommand}`,
-          ...next.map((command) => `if ($LASTEXITCODE -eq 0) { ${compute} ${command} }`)
-        ].join('\n')
-      : [`job="$(compute ${submitCommand})"`, ...next.map((command) => `compute ${command}`)].join(
-          ' &&\n'
-        );
-  }
+  const submitTool = `${compute} tool --target cluster --timeout 10m video-frame clip.mp4`;
+  const nextCommands = [`${compute} wait ${job}`, `${compute} output ${job} frame.png`];
 
   cli.download.href = `/api/downloads/${file}`;
   cli.download.textContent = `Download ${file}`;
   cli.unsigned.textContent = UNSIGNED_HINTS[cli.os.value];
   cli.setupStep.hidden = isWindows;
   cli.setup.textContent = `chmod +x ~/Downloads/${file}\ncompute() { ~/Downloads/${file} ${flags} "$@"; }`;
-  cli.run.textContent = formatExample('run --git HEAD --timeout 10m -- node --test', `wait ${job}`);
-  cli.tool.textContent = formatExample(
-    'tool --target cluster --timeout 10m video-frame clip.mp4',
-    `wait ${job}`,
-    `output ${job} frame.png`
-  );
+  cli.run.textContent = `${compute} run --wait --git HEAD --timeout 10m -- node --test`;
+  cli.tool.textContent = isWindows
+    ? [
+        `$job = ${submitTool}`,
+        ...nextCommands.map((command) => `if ($LASTEXITCODE -eq 0) { ${command} }`)
+      ].join('\n')
+    : [`job="$(${submitTool})"`, ...nextCommands].join(' &&\n');
   cli.steps.hidden = false;
 }
 
@@ -1827,13 +1818,14 @@ function openDeviceDialog(device) {
 }
 
 /**
- * Reports whether the answer to a first submission proves that its job didn't start. A 409 means that an earlier copy
- * of it already arrived.
+ * Reports whether the answer to a first submission proves that its job didn't start. A 409 that isn't marked refused
+ * means that an earlier copy of it already arrived.
  * @param {unknown} error
  */
 function isRefused(error) {
-  if (!(error instanceof RequestError) || error.status === 409) return false;
-  return error.status < 500 || error.status === 503 || error.status === 507;
+  if (!(error instanceof RequestError)) return false;
+  if (error.status === 409) return error.refused;
+  return error.status < 500 || error.status === 507;
 }
 
 async function submitJob() {

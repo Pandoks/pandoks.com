@@ -57,10 +57,20 @@ Options:
 A program starts in /workspace/project, which holds the sent files, and saves its result to the
 path in $RUN_OUTPUT. No shell is involved; use "-- sh -c '...'" for pipes or variables.
 
-Video encodes up to 64 clips as H.264 and AAC, each at most 256 MiB before and after. Repeating the
-same command continues with the jobs it already started and keeps finished clips that still match the
-SHA-256 in DIR/NAME.mp4.json. It never replaces other files, and jobs stay on the server until you
-delete them. A failed clip needs "compute delete NAME" before it is encoded again.
+To keep GitHub Actions from treating logs as workflow commands, "run --wait", "wait" and "logs"
+insert a space in leading :: and in ##[ anywhere on a line, even with combining marks in between.
+
+Video takes 1–64 clips per command and encodes them as H.264 and AAC. Your jobs and workspace runs
+share 64 records and 2 GiB + 4 MiB. Each new clip uses one record and reserves the full input and
+output limits (256 MiB each), so a large batch can run out of space first. Save results, then delete
+finished jobs with "compute delete NAME" to free space. Delete failed or canceled jobs before retrying.
+
+Repeat the command to reuse retained jobs and skip clips whose input and output SHA-256 hashes
+still match DIR/NAME.mp4.json. If only the record remains, this downloads the MP4 again. If the job
+is gone, move the record aside to re-encode. Video never overwrites existing files.
+
+For restore, a --manifest file must list DUMP and may list other regular files. A Docker timeout
+can leave a stopped container or one that never started. Compute prints its name for cleanup.
 
 Compute exits with 125 when it fails itself or a job ends without an exit status.
 

@@ -62,7 +62,7 @@ type statusError struct {
 }
 
 func (err statusError) Error() string {
-	return fmt.Sprintf("the server answered HTTP %d %q", err.code, err.msg)
+	return fmt.Sprintf("the server answered HTTP %d %s", err.code, quote(err.msg))
 }
 
 // lostReplyError means the server may have accepted the job.
@@ -168,9 +168,13 @@ func (c *client) submit(ctx context.Context, job submission, input *os.File) (st
 		_ = resp.Body.Close()
 	}
 	if err == nil && !runNameRe.MatchString(accepted.Name) {
-		err = fmt.Errorf("the server returned an invalid job name %q", accepted.Name)
+		err = fmt.Errorf("the server returned an invalid job name %s", quote(accepted.Name))
 	}
-	if err != nil && !isRefused(err) {
+	status, _ := errors.AsType[statusError](err)
+	isFull := status.code == http.StatusInsufficientStorage // answered only before a job is accepted, unlike 503
+	network, isNetwork := errors.AsType[*net.OpError](err)
+	isUnsent := isNetwork && network.Op == "dial"
+	if err != nil && !isRefused(err) && !isFull && !isUnsent {
 		err = lostReplyError{err}
 	}
 	return accepted.Name, err
@@ -234,7 +238,7 @@ func (c *client) waitUntilFinished(ctx context.Context, name string) (jobStatus,
 			case "Succeeded", "Failed", "Canceled":
 				return job, nil
 			default:
-				return job, fmt.Errorf("the server returned an unknown phase %q", job.Phase)
+				return job, fmt.Errorf("the server returned an unknown phase %s", quote(job.Phase))
 			}
 		}
 		select {
@@ -254,7 +258,7 @@ func (c *client) finish(ctx context.Context, logs io.Writer, name string, job jo
 	if job.Phase == "Succeeded" {
 		return 0
 	}
-	fmt.Fprintf(os.Stderr, "compute: %s %s %q\n", name, strings.ToLower(job.Phase), job.Reason)
+	fmt.Fprintf(os.Stderr, "compute: %s %s %s\n", name, strings.ToLower(job.Phase), quote(job.Reason))
 	if job.Phase == "Failed" && job.ExitCode != nil && *job.ExitCode > 0 {
 		return *job.ExitCode
 	}
@@ -288,13 +292,16 @@ func printable(text string) string {
 	return oldWorkflowCommandRe.ReplaceAllString(text, "$1 $2")
 }
 
+// quote also escapes ##[command], which GitHub Actions accepts anywhere in a line.
+func quote(text string) string { return printable(strconv.Quote(text)) }
+
 func (c *client) saveOutput(ctx context.Context, name, path string) (digest string, err error) {
 	job, err := c.status(ctx, name, nil)
 	if err != nil {
 		return "", err
 	}
 	if job.Phase != "Succeeded" {
-		return "", fmt.Errorf("%s has no output because it is %q, not Succeeded", name, job.Phase)
+		return "", fmt.Errorf("%s has no output because it is %s, not Succeeded", name, quote(job.Phase))
 	}
 	if !sha256Re.MatchString(job.OutputSHA256) {
 		return "", fmt.Errorf("the server returned no valid SHA-256 for %s", name)

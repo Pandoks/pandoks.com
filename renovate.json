@@ -289,6 +289,17 @@
       ]
     },
     {
+      "description": "The restore drill runs each PostgreSQL major that `compute restore` supports.",
+      "matchFileNames": [".github/workflows/tests.yaml"],
+      "matchPackageNames": ["postgres"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "postgres restore drill",
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "Keep one image per major that `packages/sandbox/gateway/cmd/jobcli/restore.go` accepts."
+      ]
+    },
+    {
       "description": "Every pnpm copy, the runner AMI's included, moves in one PR.",
       "matchPackageNames": ["pnpm"],
       "groupName": "pnpm"
