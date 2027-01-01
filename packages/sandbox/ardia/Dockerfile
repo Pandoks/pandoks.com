@@ -42,6 +42,7 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
         ca-certificates \
         curl \
         openbox \
+        python3-websockets \
         tigervnc-standalone-server \
         xvfb \
     && case "$(dpkg --print-architecture)" in \
@@ -57,6 +58,27 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     && printf '%s  /tmp/ardia.deb\n' "${ardia_sha}" | sha256sum -c - \
     && apt-get install -y --no-install-recommends /tmp/ardia.deb \
     && rm -rf /tmp/ardia.deb /var/lib/apt/lists/* /usr/lib/ardia/cli
+
+COPY --chmod=755 <<'SCRIPT' /usr/local/bin/close-ardia
+#!/usr/bin/python3 -I
+import json
+from http.client import HTTPConnection
+from urllib.parse import urlsplit
+
+from websockets.sync.client import connect
+
+version = HTTPConnection("127.0.0.1", 9222, timeout=5)
+version.request("GET", "/json/version")
+path = urlsplit(json.load(version.getresponse())["webSocketDebuggerUrl"]).path
+if not path.startswith("/devtools/browser/"):
+    raise SystemExit(f"unexpected DevTools browser path: {path}")
+
+devtools = connect(f"ws://127.0.0.1:9222{path}", proxy=None, open_timeout=5)
+devtools.send(json.dumps({"id": 1, "method": "Browser.close"}))
+reply = json.loads(devtools.recv(timeout=5))
+if reply != {"id": 1, "result": {}}:
+    raise SystemExit(f"Browser.close failed: {reply}")
+SCRIPT
 
 COPY --chmod=755 <<'SCRIPT' /usr/local/bin/workspace-ardia
 #!/bin/sh
@@ -98,8 +120,17 @@ if [ "${1:-}" = --viewer ]; then
   openbox &
 fi
 
-exec /usr/lib/ardia/ardia --no-onboarding --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
+set -- /usr/lib/ardia/ardia --no-onboarding --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
   --proxy-server="${HTTPS_PROXY}" --user-data-dir="${profile}" about:blank
+if [ ! -d /var/lib/ardia ]; then
+  exec "$@"
+fi
+
+# NOTE: Chromium drops recent cookies on SIGTERM, so close a saved browser through DevTools instead.
+"$@" &
+browser=$!
+trap 'close-ardia; wait "${browser}"; exit $?' TERM
+wait "${browser}"
 SCRIPT
 
 ENV ARDIA_TELEMETRY=off

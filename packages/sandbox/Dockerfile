@@ -47,14 +47,32 @@ COPY --chmod=755 <<'SCRIPT' /usr/local/lib/claude
 #!/bin/sh
 set -eu
 
+cleanup() {
+  trap '' HUP INT QUIT TERM
+  rm -f "${download}"
+}
+
 read -r checksum url < /usr/local/share/claude-release
 binary="${HOME}/.cache/claude/${checksum}/claude"
 
 if [ ! -x "${binary}" ]; then
   mkdir -p "${binary%/*}"
-  download=$(mktemp "${binary}.XXXXXX")
-  trap 'rm -f "${download}"' EXIT
-  curl -fsSL -o "${download}" "${url}"
+  download=''
+  trap cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 131' QUIT
+  trap 'exit 143' TERM
+  download=$(trap '' HUP INT QUIT TERM && mktemp "${binary}.XXXXXX")
+
+  # NOTE: the kernel kills curl when this shell exits; dash reaps after any builtin, so kill "$!" can miss.
+  {
+    setpriv --pdeathsig KILL sh -s -- "$$" "${url}" << 'DOWNLOAD' &
+[ "${PPID}" = "$1" ] && exec curl -fsSL "$2"
+DOWNLOAD
+  } > "${download}"
+  wait "$!"
+
   printf '%s  %s\n' "${checksum}" "${download}" | sha256sum -c - > /dev/null
   chmod 755 "${download}"
   mv "${download}" "${binary}"
