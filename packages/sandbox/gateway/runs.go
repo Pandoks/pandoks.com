@@ -27,9 +27,10 @@ const (
 	runDataDir             = "/data"
 	recordFile             = "run.json"
 	maxFileBytes           = 256 << 20
-	maxStoredBytes         = 7 << 29 // of the 4Gi volume
-	maxStoredBytesPerOwner = 2 << 30
+	maxStoredBytes         = 7<<29 + maxStoredLogBytes // of the 4Gi volume
+	maxStoredBytesPerOwner = 2<<30 + maxStoredLogBytes
 	maxStoredRunsPerOwner  = 64
+	maxStoredLogBytes      = maxStoredRunsPerOwner * maxLogBytes // so that logs never cost an owner an active job
 	maxRunLifetime         = time.Hour
 	runResultTTLSeconds    = 300
 	transferTimeout        = 10 * time.Minute
@@ -39,13 +40,18 @@ const (
 )
 
 type containerStatus struct {
+	Name  string `json:"name"`
 	State struct {
 		Waiting *struct {
 			Reason string `json:"reason"`
 		} `json:"waiting"`
+		Running *struct {
+			StartedAt time.Time `json:"startedAt"`
+		} `json:"running"`
 		Terminated *struct {
-			ExitCode int    `json:"exitCode"`
-			Reason   string `json:"reason"`
+			ExitCode  int       `json:"exitCode"`
+			Reason    string    `json:"reason"`
+			StartedAt time.Time `json:"startedAt"`
 		} `json:"terminated"`
 	} `json:"state"`
 }
@@ -55,6 +61,9 @@ type runStatusResponse struct {
 	ExitCode *int   `json:"exitCode"`
 	Reason   string `json:"reason"`
 	Target   string `json:"target,omitzero"`
+
+	podUID           string
+	commandStartedAt time.Time
 }
 
 var (
@@ -65,7 +74,7 @@ var (
 	errRunNotFound         = httpError{http.StatusNotFound, "run not found"}
 	errUploadInProgress    = httpError{http.StatusConflict, "another upload of this file is in progress"}
 	errStorageFull         = httpError{http.StatusInsufficientStorage, "run storage is full; try again after finished runs are deleted"}
-	errOwnerStorageFull    = httpError{http.StatusInsufficientStorage, "your workspaces have too many active and finished runs; save finished outputs and delete them with sandbox-run delete"}
+	errOwnerStorageFull    = httpError{http.StatusInsufficientStorage, "you have too many active and finished runs; save finished outputs, then delete them with sandbox-run delete, or compute delete for your own jobs"}
 	errSubmitting          = httpError{http.StatusConflict, "a run is still being submitted; try again after its submission ends"}
 	errUnconfirmed         = httpError{http.StatusConflict, "the run may still start; try deleting it again in a few minutes"}
 	errRouteChanged        = httpError{http.StatusForbidden, "the device assignment for this tool changed after the run started"}
@@ -91,6 +100,7 @@ type runGateway struct {
 
 	devices    map[string]*device
 	deviceRuns map[string]*deviceRun
+	jobs       map[string]*job
 	downloads  map[*ownedRun]context.CancelFunc // of cluster outputs
 }
 
@@ -106,6 +116,7 @@ type runRecord struct {
 	Phase        string         `json:"phase"`       // of an accepted device run without output
 	ExpiresAt    time.Time      `json:"expiresAt"`
 	LeaseUntil   time.Time      `json:"leaseUntil"`
+	Job          jobRecord      `json:"job,omitzero"` // of a run its owner submitted without a workspace
 }
 
 // target names where a pool placed a run, and is empty without a pool.
@@ -150,6 +161,7 @@ func newRunGateway(kube *kubeClient, dataDir string, tools map[string]struct{}) 
 		writing:    make(map[string]string),
 		devices:    make(map[string]*device),
 		deviceRuns: make(map[string]*deviceRun),
+		jobs:       make(map[string]*job),
 		downloads:  make(map[*ownedRun]context.CancelFunc),
 	}
 	if err := gw.loadDevices(); err != nil {
@@ -206,13 +218,17 @@ func (gw *runGateway) workspaceHandler() http.Handler {
 func (gw *runGateway) workerHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /input", handleErr(func(w http.ResponseWriter, r *http.Request) error {
-		runName, _, err := gw.authenticateWorker(r)
+		caller, err := gw.authenticateWorker(r)
 		if err != nil {
 			return err
 		}
-		return gw.serveRunFile(w, r, runName, "input")
+		if caller.job != nil {
+			r = r.WithContext(caller.job.ctx)
+		}
+		return gw.serveRunFile(w, r, caller.runName, "input")
 	}))
 	mux.HandleFunc("PUT /output", handleErr(gw.handleWorkerOutput))
+	mux.HandleFunc("PUT /logs", handleErr(gw.handleWorkerLogs))
 	return mux
 }
 
@@ -240,6 +256,7 @@ func (gw *runGateway) gcOnce(ctx context.Context) {
 	gw.expireDeviceRuns()
 	active := slices.Collect(maps.Values(gw.inFlight))
 	active = slices.AppendSeq(active, maps.Keys(gw.deviceRuns))
+	active = slices.AppendSeq(active, maps.Keys(gw.jobs))
 	deviceRuns := slices.Collect(maps.Values(gw.deviceRuns))
 	downloads := maps.Clone(gw.downloads)
 	gw.mu.Unlock()
@@ -594,42 +611,60 @@ func (gw *runGateway) getReadableRun(r *http.Request, caller *runParent) (*owned
 	return run, nil
 }
 
-func (gw *runGateway) authenticateWorker(r *http.Request) (runName string, managed bool, err error) {
-	claim, err := gw.kube.authenticate(r.Context(), r)
+type worker struct {
+	runName string
+	managed bool
+	job     *job // nil for a run of a workspace or temporary sandbox
+}
+
+func (gw *runGateway) authenticateWorker(r *http.Request) (worker, error) {
+	podName, podUID, err := gw.kube.authenticatePod(r.Context(), r, gatewayAudience)
 	if err != nil {
-		return "", false, err
+		return worker{}, err
+	}
+	claim, err := gw.kube.resolveClaim(r.Context(), podName, podUID)
+	if err != nil {
+		return worker{}, err
 	}
 	if r.URL.RawQuery != "" {
-		return "", false, httpError{http.StatusBadRequest, "query parameters are not allowed"}
+		return worker{}, httpError{http.StatusBadRequest, "query parameters are not allowed"}
 	}
+
+	gw.mu.Lock()
+	job := gw.jobs[claim.Metadata.Name]
+	gw.mu.Unlock()
+	if job != nil {
+		return worker{runName: job.name, job: job}, gw.authorizeJobWorker(r, job, claim, podName, podUID)
+	}
+
 	parentRef, tool, ok := claim.workerParent()
 	if _, enabled := gw.tools[tool]; !ok || !enabled {
-		return "", false, httpError{http.StatusForbidden, "caller is not an authorized worker claim"}
+		return worker{}, errWorkerDenied
 	}
 	shutdownAt, err := time.Parse(time.RFC3339, claim.Spec.Lifecycle.ShutdownTime)
 	if err != nil || !shutdownAt.After(time.Now()) {
-		return "", false, httpError{http.StatusForbidden, "worker sandbox claim has expired"}
+		return worker{}, httpError{http.StatusForbidden, "worker sandbox claim has expired"}
 	}
 
 	if parentRef.Kind == "Sandbox" {
-		return claim.Metadata.Name, true, gw.checkClusterRun(r.Context(), claim.Metadata.Name)
+		return worker{runName: claim.Metadata.Name, managed: true}, gw.checkClusterRun(r.Context(), claim.Metadata.Name)
 	}
 
 	parent, err := gw.kube.getClaim(r.Context(), parentRef.Name)
 	if err != nil {
 		if errors.Is(err, errNotFound) {
-			return "", false, httpError{http.StatusForbidden, "parent sandbox claim is not live"}
+			return worker{}, httpError{http.StatusForbidden, "parent sandbox claim is not live"}
 		}
-		return "", false, err
+		return worker{}, err
 	}
 	if parent.Metadata.UID != parentRef.UID || parent.Metadata.DeletionTimestamp != "" ||
 		!parent.isAgent() || !claimAllowsTool(parent.Metadata.Annotations, tool) {
-		return "", false, httpError{http.StatusForbidden, "parent sandbox claim is not live or authorized"}
+		return worker{}, httpError{http.StatusForbidden, "parent sandbox claim is not live or authorized"}
 	}
 	if _, err := childShutdownTime(parent.Spec.Lifecycle.ShutdownTime); err != nil {
-		return "", false, err
+		return worker{}, err
 	}
-	return claim.Metadata.Name, false, nil
+	return worker{runName: claim.Metadata.Name}, nil
 }
 
 func (gw *runGateway) handleListTools(w http.ResponseWriter, _ *http.Request, caller *runParent) error {
@@ -876,13 +911,7 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 				"controller": false, "blockOwnerDeletion": false,
 			}},
 		},
-		"spec": map[string]any{
-			"warmPoolRef": map[string]string{"name": pool},
-			"lifecycle": map[string]any{
-				"shutdownTime": shutdownAt.Format(time.RFC3339), "shutdownPolicy": "Delete",
-				"ttlSecondsAfterFinished": runResultTTLSeconds,
-			},
-		},
+		"spec": newWorkerSpec(pool, shutdownAt),
 	}
 	// Settling starts here, not at the last byte of an upload that may have paused before it ended.
 	now := time.Now()
@@ -909,6 +938,16 @@ func (gw *runGateway) handleSubmitRun(w http.ResponseWriter, r *http.Request, ca
 	log.Printf("run submitted name=%q tool=%q owner=%q bytes=%d", runName, tool, caller.ref.Name, written) // #nosec G706 -- tool is validated DNS label and quoted
 	writeJSON(w, http.StatusAccepted, map[string]string{"name": runName})
 	return nil
+}
+
+func newWorkerSpec(pool string, shutdownAt time.Time) map[string]any {
+	return map[string]any{
+		"warmPoolRef": map[string]string{"name": pool},
+		"lifecycle": map[string]any{
+			"shutdownTime": shutdownAt.Format(time.RFC3339), "shutdownPolicy": "Delete",
+			"ttlSecondsAfterFinished": runResultTTLSeconds,
+		},
+	}
 }
 
 func (gw *runGateway) handleGetRun(w http.ResponseWriter, r *http.Request, caller *runParent) error {
@@ -1006,12 +1045,16 @@ func (gw *runGateway) handleDeleteRun(w http.ResponseWriter, r *http.Request, ca
 func (gw *runGateway) handleWorkerOutput(w http.ResponseWriter, r *http.Request) error {
 	// A worker that hangs up after its last byte must not cost a complete output. Each check stays bounded by kubeCallTimeout.
 	r = r.WithContext(context.WithoutCancel(r.Context()))
-	runName, managed, err := gw.authenticateWorker(r)
+	caller, err := gw.authenticateWorker(r)
 	if err != nil {
 		return err
 	}
+	if caller.job != nil {
+		return gw.receiveJobOutput(w, r, caller.job)
+	}
+	runName := caller.runName
 	written, err := gw.writeFileAtomic(w, r, runName, "output", func() (string, error) {
-		if managed {
+		if caller.managed {
 			if err := gw.checkClusterRun(r.Context(), runName); err != nil {
 				return "", err
 			}
@@ -1101,6 +1144,7 @@ func (gw *runGateway) claimStatus(ctx context.Context, claim *sandboxClaim) (run
 	if podName := claim.Status.Sandbox.Name; isValidKubeName(podName) {
 		var pod struct {
 			Metadata struct {
+				UID               string `json:"uid"`
 				DeletionTimestamp string `json:"deletionTimestamp"`
 			} `json:"metadata"`
 			Status struct {
@@ -1112,7 +1156,7 @@ func (gw *runGateway) claimStatus(ctx context.Context, claim *sandboxClaim) (run
 			} `json:"status"`
 		}
 		if err := gw.kube.do(ctx, http.MethodGet, podsPath+"/"+podName, nil, &pod); err == nil {
-			status := runStatusResponse{Phase: pod.Status.Phase, Reason: pod.Status.Reason}
+			status := runStatusResponse{Phase: pod.Status.Phase, Reason: pod.Status.Reason, podUID: pod.Metadata.UID}
 			if len(pod.Status.ContainerStatuses) > 0 {
 				if term := pod.Status.ContainerStatuses[0].State.Terminated; term != nil {
 					status.ExitCode = &term.ExitCode
@@ -1134,6 +1178,18 @@ func (gw *runGateway) claimStatus(ctx context.Context, claim *sandboxClaim) (run
 							break
 						}
 					}
+				}
+			}
+			for _, init := range pod.Status.InitContainerStatuses {
+				running, term := init.State.Running, init.State.Terminated
+				if init.Name == commandTool && running != nil {
+					status.commandStartedAt = running.StartedAt
+				} else if init.Name == commandTool && term != nil {
+					status.commandStartedAt = term.StartedAt
+				}
+				// A pod whose init container fails never starts its main container.
+				if status.Phase == "Failed" && status.ExitCode == nil && term != nil && term.ExitCode != 0 {
+					status.ExitCode, status.Reason = &term.ExitCode, cmp.Or(pod.Status.Reason, term.Reason)
 				}
 			}
 			if status.Phase == "" || status.Phase == "Unknown" {
@@ -1275,8 +1331,8 @@ func (gw *runGateway) receiveFile(w http.ResponseWriter, r *http.Request, runNam
 	published := err == nil
 	_, busy := gw.writing[fileRel]
 	if errors.Is(err, fs.ErrNotExist) && !busy {
-		record, _ := gw.readRecord(runName)
-		gw.writing[fileRel] = record.Owner
+		owner, _ := gw.runOwner(runName)
+		gw.writing[fileRel] = owner
 		defer func() {
 			gw.mu.Lock()
 			defer gw.mu.Unlock()
@@ -1335,23 +1391,29 @@ func receiveBody(w http.ResponseWriter, r *http.Request, target io.Writer) (int6
 
 // receiveRepeat returns fs.ErrExist unless the body matches the published file, as after a lost acknowledgment.
 func (gw *runGateway) receiveRepeat(w http.ResponseWriter, r *http.Request, runName, fileRel string) (int64, error) {
-	received, published := sha256.New(), sha256.New()
+	received := sha256.New()
 	written, err := receiveBody(w, r, received)
 	if err != nil {
 		return 0, err
 	}
-	file, err := gw.root.Open(fileRel)
+	published, _, err := gw.hashFile(fileRel)
 	if err != nil {
 		return 0, err
 	}
-	_, err = io.Copy(published, file)
-	if err := errors.Join(err, file.Close()); err != nil {
-		return 0, err
-	}
-	if !bytes.Equal(received.Sum(nil), published.Sum(nil)) {
+	if !bytes.Equal(received.Sum(nil), published) {
 		return 0, fs.ErrExist
 	}
 	return written, gw.syncDir(runName)
+}
+
+func (gw *runGateway) hashFile(name string) (digest []byte, size int64, err error) {
+	file, err := gw.root.Open(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	hash := sha256.New()
+	size, err = io.Copy(hash, file)
+	return hash.Sum(nil), size, errors.Join(err, file.Close())
 }
 
 func (gw *runGateway) syncDir(name string) error {
@@ -1367,6 +1429,10 @@ func (gw *runGateway) saveJSON(name string, value any) error {
 	if err != nil {
 		return err
 	}
+	return gw.saveFile(name, data)
+}
+
+func (gw *runGateway) saveFile(name string, data []byte) error {
 	pending := name + ".tmp"
 	file, err := gw.root.OpenFile(pending, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -1478,7 +1544,7 @@ func (gw *runGateway) findSettlingRun(record runRecord) (string, error) {
 	return "", nil
 }
 
-// createRunDir admits a run only if its largest input and output fit beside what all runs, and its owner's, store or may still store.
+// createRunDir admits a run only if its largest files fit beside what all runs, and its owner's, store or may still store.
 func (gw *runGateway) createRunDir(name string, record runRecord) error {
 	gw.mu.Lock()
 	defer gw.mu.Unlock()
@@ -1493,21 +1559,21 @@ func (gw *runGateway) createRunDir(name string, record runRecord) error {
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	var stored, owned int64 = 2 * maxFileBytes, 2 * maxFileBytes
-	ownedRuns := 1
+	stored, _ := gw.getReservedBytes(name)
+	owned, ownedRuns := stored, 1
 	for _, other := range names {
 		size, held := gw.getReservedBytes(other)
 		if !held {
 			continue
 		}
 		stored += size
-		otherRecord, err := gw.readRecord(other)
+		owner, err := gw.runOwner(other)
 		if errors.Is(err, fs.ErrNotExist) {
-			otherRecord.Owner = uploadOwners[other]
+			owner = uploadOwners[other]
 		} else if err != nil {
 			return err
 		}
-		if otherRecord.Owner == record.Owner {
+		if owner == record.Owner {
 			owned += size
 			ownedRuns++
 		}
@@ -1528,19 +1594,40 @@ func (gw *runGateway) createRunDir(name string, record runRecord) error {
 	return gw.syncDir(".")
 }
 
+// runOwner requires gw.mu to be held.
+func (gw *runGateway) runOwner(name string) (string, error) {
+	if job, ok := gw.jobs[name]; ok {
+		return job.Owner, nil
+	}
+	if run, ok := gw.deviceRuns[name]; ok {
+		return run.Owner, nil
+	}
+	record, err := gw.readRecord(name)
+	return record.Owner, err
+}
+
 // getReservedBytes reports false for a run that was canceled or is being deleted, which holds no storage. It requires gw.mu to be held.
 func (gw *runGateway) getReservedBytes(name string) (int64, bool) {
+	job, isJob := gw.jobs[name]
+	var logBytes int64
+	if logs, err := gw.root.Stat(path.Join(name, logsFile)); err == nil {
+		logBytes = logs.Size()
+	} else if isJob && job.Tool == commandTool && (job.Phase == phaseUploading || job.isActive()) {
+		logBytes = maxLogBytes
+	}
 	if output, err := gw.root.Stat(path.Join(name, "output")); err == nil {
-		return output.Size(), true
+		return output.Size() + logBytes, true
 	}
 	if input, err := gw.root.Stat(path.Join(name, "input")); err == nil {
-		return input.Size() + maxFileBytes, true
+		return input.Size() + maxFileBytes + logBytes, true
 	}
-	if gw.isSubmitting(name) {
-		return 2 * maxFileBytes, true
+	if gw.isSubmitting(name) || (isJob && job.Phase == phaseUploading) {
+		return 2*maxFileBytes + logBytes, true
 	}
-	_, uploading := gw.writing[path.Join(name, "output")]
-	return maxFileBytes, uploading
+	if _, uploading := gw.writing[path.Join(name, "output")]; uploading {
+		return maxFileBytes + logBytes, true
+	}
+	return logBytes, isJob // an ended job keeps its record until its owner deletes it
 }
 
 // isSubmitting requires gw.mu to be held.
@@ -1593,6 +1680,9 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func claimAllowsTool(annotations map[string]string, tool string) bool {
+	if tool == commandTool {
+		return false
+	}
 	for part := range strings.SplitSeq(annotations[annotationTools], ",") {
 		if strings.TrimSpace(part) == tool {
 			return true

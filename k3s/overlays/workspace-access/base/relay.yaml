@@ -62,6 +62,9 @@ spec:
             - name: users
               mountPath: /etc/workspace-users
               readOnly: true
+            - name: ca
+              mountPath: /etc/workspace-access
+              readOnly: true
       volumes:
         # NOTE: workspace-access creates this Secret on its first start; the relay waits for it.
         - name: host-key
@@ -70,6 +73,12 @@ spec:
         - name: users
           configMap:
             name: workspace-users
+        - name: ca
+          secret:
+            secretName: workspace-access-tls
+            items:
+              - key: ca.crt
+                path: ca.crt
 ---
 apiVersion: v1
 kind: Service

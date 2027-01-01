@@ -111,6 +111,12 @@ COPY packages/sandbox/gateway/cmd/compute ./cmd/compute
 
 RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/compute-mcp ./cmd/compute
 
+FROM compute-mcp AS jobworker
+
+COPY packages/sandbox/gateway/cmd/jobworker ./cmd/jobworker
+
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/jobworker ./cmd/jobworker
+
 FROM sandbox AS t3
 
 # renovate: datasource=github-releases depName=pingdotgg/t3code
@@ -225,6 +231,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --chmod=755 ./packages/sandbox/worker.sh /usr/local/bin/sandbox-worker
+COPY --from=jobworker /out/jobworker /usr/local/bin/jobworker
 
 USER 1000:1000
 

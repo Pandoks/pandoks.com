@@ -49,7 +49,10 @@ mise exec -- go tool ginkgo -p ./packages/sandbox/e2e -- \
   --workspace-access-image=local-registry:5000/workspace-access:latest
 ```
 
-The workspace access specs need `curl`, `ssh`, and `ssh-keygen`.
+The sandbox suite installs cert-manager and the internal CA from `k3s/bootstrap/core` and
+`k3s/base/core`, and reuses them on a `pnpm local:init` cluster. It reads only the CA's public
+certificate. On the host, the job specs need `git` and the workspace access specs need `curl`,
+`ssh`, and `ssh-keygen`.
 
 Each run reads the chart or overlay from the checkout. On arm64, pass all the image flags shown
 above because the default GHCR images are `linux/amd64` only. The sandbox example omits

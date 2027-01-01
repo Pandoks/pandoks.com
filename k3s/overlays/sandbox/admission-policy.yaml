@@ -51,3 +51,86 @@ spec:
   policyName: require-sandbox-unmanaged-network
   validationActions:
     - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: require-sandbox-worker-isolation
+spec:
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: component
+      expression: object.metadata.?labels[?'app.kubernetes.io/component'].orValue('')
+    - name: containers
+      expression: object.spec.?initContainers.orValue([]) + object.spec.containers
+    - name: mounts
+      expression: >-
+        variables.component == 'command' ? {
+          'fetch': ['gateway', 'input'],
+          'command': ['input', 'result', 'workspace', 'home', 'tmp'],
+          'sandbox': ['gateway', 'result', 'workspace']
+        } : variables.component == 'ardia' ? {
+          'ardia': ['ardia-tmp', 'ardia-shm'],
+          'sandbox': ['gateway', 'workspace', 'home', 'tmp']
+        } : {
+          'sandbox': ['gateway', 'workspace', 'home', 'tmp']
+        }
+    - name: env
+      expression: "{'HOME': '/home/sandbox', 'HTTPS_PROXY': 'http://10.43.0.50:3128'}"
+  validations:
+    - expression: >-
+        object.spec.containers.map(c, c.name) == ['sandbox'] &&
+        variables.containers.size() == variables.mounts.size() &&
+        variables.containers.all(c, c.name in variables.mounts)
+      message: sandbox worker pods must run exactly the containers of their component
+    - expression: >-
+        variables.component != 'command' ||
+        variables.containers.map(c, c.?command.orValue([])) == [
+          ['/usr/local/bin/jobworker', 'fetch'],
+          ['/usr/local/bin/jobworker', 'command'],
+          ['/usr/local/bin/jobworker', 'publish']
+        ]
+      message: sandbox command pods must run jobworker fetch, command and publish in that order
+    # NOTE: without dyn, the policy's status reports sizeLimit as an undefined field.
+    - expression: >-
+        dyn(object.spec).?volumes.orValue([]).all(v, v.name == 'gateway'
+          ? has(v.projected) && v.projected.sources.all(s, s.?serviceAccountToken.?audience.orValue('') == 'sandbox-gateway' ||
+            s.?secret.orValue({}) == {'name': dyn('sandbox-gateway-ca'), 'items': dyn([{'key': 'ca.crt', 'path': 'ca.crt'}])})
+          : has(v.emptyDir) && has(v.emptyDir.sizeLimit) && quantity(v.emptyDir.sizeLimit).compareTo(quantity('4Gi')) <= 0)
+      message: sandbox worker volumes must be the sandbox-gateway token and ca.crt or an emptyDir with a sizeLimit of at most 4Gi
+    - expression: >-
+        variables.containers.all(c, c.?volumeMounts.orValue([]).all(m, m.name in variables.mounts[?c.name].orValue([])))
+      message: sandbox worker containers must mount only the volumes of their role
+    - expression: >-
+        variables.containers.all(c, !has(c.envFrom) && c.?env.orValue([]).all(e,
+          e.name in variables.env && e.?value.orValue('') == variables.env[e.name]))
+      message: sandbox worker containers must set only HOME and the gateway HTTPS_PROXY
+    - expression: has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds <= 2700
+      message: sandbox worker pods must set spec.activeDeadlineSeconds to at most 2700
+    - expression: >-
+        object.spec.restartPolicy == 'Never' &&
+        variables.containers.all(c, c.?restartPolicy.orValue('') == (c.name == 'ardia' ? 'Always' : ''))
+      message: sandbox worker pods must never restart, except for the ardia sidecar
+    - expression: object.spec.?priorityClassName.orValue('') == 'sandbox-tool'
+      message: sandbox worker pods must set spec.priorityClassName to sandbox-tool
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: require-sandbox-worker-isolation
+spec:
+  policyName: require-sandbox-worker-isolation
+  validationActions:
+    - Deny
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: sandbox
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/name: sandbox-worker

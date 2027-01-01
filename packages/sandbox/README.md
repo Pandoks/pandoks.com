@@ -121,8 +121,9 @@ restrictions.
 A custom image needs an allowed registry and digest (`ghcr.io/owner/name@sha256:<64 hex digits>`),
 user `sandbox` (UID/GID 1000, home `/home/sandbox`, executable login shell), `/usr/sbin/sshd`,
 `/bin/sh`, `env -0`, `grep`, and `tr`. To call workers, include a compatible `sandbox-run`, `curl`,
-and `jq`. **Never sign in to accounts in an unreviewed image.** Code in the workspace can read saved
-credentials and send them to allowed hosts.
+and `jq`. Use the HTTPS client and mount the public CA at `/etc/workspace/ca.crt` before running
+tools in an older workspace. **Never sign in to accounts in an unreviewed image.** Code in the
+workspace can read saved credentials and send them to allowed hosts.
 
 `GET /api/workspaces` returns your `workspaces` array. For a workspace at `/api/workspaces/{id}`:
 
@@ -253,7 +254,8 @@ At launch, **Automatic** (omit `tools` and `deviceByTool`) grants a built-in ima
 tool listed by `GET /api/options` at creation. Custom images get none by default. **Choose tools**
 to grant a specific list (`"tools":[]` for none), or choose a
 [personal device or pool](#personal-devices). Every agent in the workspace can call the tools you
-grant. Only you choose where they run.
+grant. These choices apply only to that workspace. The `command` worker is exclusive to
+[owner jobs](#owner-jobs).
 
 Use **Edit tools** or `PUT /api/workspaces/{id}/tools` to replace the list without restarting the
 workspace. For the new `app` workspace above, substitute its ID for `<id>` and run these commands
@@ -286,9 +288,8 @@ warm pods can request up to 2.25 CPUs and 2.25 GiB in total. Each group has its 
 [eight-pod quota](../../k3s/overlays/sandbox/quota.yaml). Both share ephemeral storage. Grants
 reserve no capacity.
 
-The gateway keeps successful outputs without a time limit. It returns `507` if a new run would
-exceed 64 stored runs or 2 GiB across your workspaces, or the shared 3.5 GiB budget. Admission
-reserves up to 256 MiB each for input and output. Save and verify results before deleting runs to
+The gateway keeps successful results without a time limit. They count toward the
+[storage limits](#limits) shared with owner jobs. Save and verify results before deleting runs to
 free space.
 
 ### Compute MCP
@@ -399,20 +400,21 @@ service managers more than the 45-minute job deadline to allow for cleanup. On W
 cancels jobs. Both stops ask the gateway to mark the device offline. Once notified, the gateway
 fails queued jobs with `DeviceOffline`. Restarting the runner makes it available on its next poll.
 
-**Remove** (`DELETE /api/devices/{id}`) revokes the device, cancels unfinished work and deletes its
-pinned runs and results. Successful pooled results survive removal. To change images or slots,
-remove the device, stop the runner and delete the config file printed during pairing. Pair again,
-then add the new ID to your pool or update your pins.
+**Remove** (`DELETE /api/devices/{id}`) revokes the device. For workspace tools it cancels
+unfinished work and deletes pinned runs and results. Successful pooled results survive removal.
+[Owner jobs](#owner-jobs) keep their records and results even when pinned. To change images or
+slots, remove the device, stop the runner and delete the config file printed during pairing. Pair
+again, then add the new ID to your pool or update your pins.
 
 A running job keeps its original deadline across a gateway restart if its next heartbeat reaches the
 gateway before its 30-second lease expires. A restart can interrupt an input download or output
 upload and fail the job. Queued jobs allow 30 seconds for the device to reconnect. A restart also
-loses failure reports and submissions the gateway has yet to accept.
+loses workspace device failure reports and submissions the gateway has yet to accept.
 
-While Kubernetes grant checks are unavailable, the gateway accepts heartbeats, failure reports and
-output uploads for claimed jobs but blocks new claims, input downloads and result access. If status
-shows `VerifyingOutput`, the gateway has the file and needs to recheck the grant. Wait for
-`Succeeded` before suspending.
+When Kubernetes can't confirm a workspace grant, the gateway accepts heartbeats, failure reports and
+output uploads for claimed workspace runs. It blocks new workspace claims, input downloads and
+result access until it can check the grant. If a run shows `VerifyingOutput`, the gateway has the
+file. Wait for `Succeeded` before suspending.
 
 A machine owner can inspect the jobs on that machine, so the gateway sends each device only its
 owner's work.
@@ -456,11 +458,143 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
 **Deleting the claim removes both volumes and their contents.** Release it with
 `pnpm cluster sandbox local delete my-workspace`.
 
+## Owner jobs
+
+Run a command or a [tool](#tool-workers) without a workspace. On dev, sign in to Tailscale on an
+untagged computer with your [invited account](../../k3s/README.md#workspace-access). The API limits
+job access to that login. Anyone using that computer can submit jobs and read your results.
+
+**Keep secrets out of commands, uploads and logs.** Even for [personal devices](#personal-devices),
+the gateway stores data in plaintext on one cluster node without backups. Trust both the cluster
+operators and the machine running the job. Either can read your data.
+
+Download the unsigned client from `/api/downloads/compute-{linux|darwin|windows}-{amd64|arm64}` (add
+`.exe` on Windows). For example, save the
+[Apple silicon build](https://dev-workspaces.tailb2c81d.ts.net/api/downloads/compute-darwin-arm64)
+in Downloads and set it up for this terminal session.
+
+```sh
+chmod +x "$HOME/Downloads/compute-darwin-arm64"
+compute() {
+  "$HOME/Downloads/compute-darwin-arm64" --server https://dev-workspaces.tailb2c81d.ts.net "$@"
+}
+compute list
+```
+
+If macOS can’t verify `compute` on first launch, follow
+[Apple’s guidance](https://support.apple.com/en-us/102445) and approve it only if you trust the
+download from your own portal.
+
+For local k3d, use only the [API port forward](#ssh-access) on loopback. Replace the server flags
+with `--server http://localhost:18080 --local-login alice@example.com`. Keep that port private.
+
+### Run a command
+
+From a directory containing `README.md`, count its bytes and save the answer locally.
+
+```sh
+job="$(compute run --file README.md -- sh -c 'wc -c < README.md > "$RUN_OUTPUT"')" &&
+  compute wait "$job" &&
+  compute output "$job" bytes.txt &&
+  cat bytes.txt
+```
+
+Commands run directly in `/workspace/project` in a fresh cluster pod with gVisor, Node.js and
+FFmpeg. Use `sh -c` for shell syntax. The pod can reach only the gateway's worker API on port 8081.
+Separate containers fetch the input and publish the result. The command gets no gateway token or
+private key.
+
+Repeat `--file` to send regular files with paths relative to the current directory. `--git HEAD`
+sends the entire committed tree, excluding `.git` and local edits. With both flags, extra files keep
+their paths from the repo root. From `src/`, `--git HEAD --file extra.js` adds `src/extra.js`.
+Symlinks, submodules and duplicate paths fail.
+
+Write one regular file to `$RUN_OUTPUT` or leave it absent for an empty result. Only successful jobs
+publish a result. `output` checks its SHA-256 and requires a new path.
+
+### Run a tool
+
+Extract the first frame of `clip.mp4` on the cluster.
+
+```sh
+job="$(compute tool video-frame clip.mp4)" &&
+  compute wait "$job" &&
+  compute output "$job" first.png
+```
+
+The cluster offers `video-frame`, `blender`, `ardia`, `blender-gpu` and `ml-gpu` independently of
+[workspace grants](#workspace-tools). GPU jobs can stay pending until the deadline without a
+[GPU node](../../k3s/README.md#cloud-clusters).
+
+For `video-frame`, packed Blender scenes (`blender`, `blender-gpu`) or the device-only `js-check`,
+insert `--target devices` before the tool name to use your [personal pool](#personal-devices). Use
+`--target devices-or-cluster` to allow a cluster worker when available, or `--target` with your
+device ID to pin the job. Jobs never move after assignment.
+
+### Recover and clean up
+
+Ctrl-C stops waiting. Reconnect with `compute list`, then check `compute status "$job"`. The JSON
+shows the chosen `target`, `phase`, `reason` when available, `exitCode`, `submittedAt`, `deadline`,
+`startedAt` and `finishedAt` when known, and `inputBytes`. Success adds `outputBytes` and
+`outputSHA256`. The start time records the command container starting, a cluster tool requesting
+input or a device claiming work. These times measure elapsed time, including transfers.
+
+`compute wait "$job"` returns zero on success, the command's nonzero status on failure or 125 for
+client errors, cancellation or failure without a usable status. After a command exits, `wait` and
+`compute logs "$job"` print the last 64 KiB of combined stdout and stderr if uploaded. Prebuilt
+tools have no command logs.
+
+- `compute cancel "$job"` stops work and keeps the record. Worker cleanup can take longer. After
+  saving the result, use `compute delete "$job"` to remove the finished record, logs, result and
+  submission key. Workspace deletion has no effect on these jobs.
+- The gateway drops inputs when jobs end. Accepted jobs, logs and results survive a gateway restart
+  on the same disk. Interrupted transfers can fail. Lost workers fail the job without replay.
+  Removing a device or losing its lease fails unfinished work and keeps the records and results.
+
+### Limits
+
+- Each owner has four active job slots, including uploads and workers awaiting release. `--timeout`
+  accepts whole seconds from 1s to 45m (default 45m). Time starts after input upload and includes
+  the queue and result transfer.
+- Input (including archive headers) and output are each limited to 256 MiB. New submissions reserve
+  both limits plus 64 KiB for command logs. Stored files count at actual size.
+- Jobs and [workspace runs](#workspace-tools) share 64 records and 2 GiB + 4 MiB per owner. The
+  gateway-wide limit is 3.5 GiB + 4 MiB, including temporary sandbox runs. Both byte limits include
+  logs. If submission returns `507`, save results and delete finished jobs or runs to free space.
+
+### Jobs API
+
+`POST /api/jobs/{tool}` takes `application/octet-stream` and an `Idempotency-Key` of 32 lowercase
+hex digits. Send the tool's file or, for `command`, an uncompressed tar starting with `job.json`
+(`{"argv":["node","--test"]}`) followed by files under `files/`. The optional headers
+`X-Compute-Target` and `X-Compute-Timeout-Seconds` default to `cluster` and `2700`.
+
+The CLI generates a key per submission. If you lose the reply, check `compute list` before repeating
+the same submission with the printed `--key`. The API returns 202 for a new job and 200 for an
+identical request while the record exists. Reusing the key during upload or changing the input,
+tool, target or timeout returns 409. A new submission also returns 409 if the pinned device is
+offline or the pool has no free device for the tool and the cluster can't take the job.
+
+Send `Prefer: wait=10` with `GET /api/jobs/{name}` to wait up to ten seconds for the job to end. The
+gateway holds up to four requests per job and returns the current status immediately for any extra
+requests. `compute wait` repeats the request while the job is pending or running.
+
+`GET /api/jobs` lists your jobs. At `/api/jobs/{name}`, use `GET` for status, `GET` on `/logs` or
+`/output` for command logs or a successful result, an empty `POST` to `/cancel` to stop work, and
+`DELETE` on the job itself after it ends.
+
 ## Gateway
 
 `gateway/` runs in `sandbox-system` on ordinary nodes as a single `Recreate` Deployment backed by a
 `4Gi` `ReadWriteOnce` `local-path` PVC (`/data`, no backups, Service `sandbox-gateway`, ClusterIP
-`10.43.0.50`) over IPv4 only:
+`10.43.0.50`) over IPv4 only.
+
+Ports `:8080`–`:8083` use HTTPS with certificates from `internal-ca-issuer`. Workers and temporary
+sandboxes mount the CA certificate alongside their projected token. In temporary sandboxes,
+`NODE_EXTRA_CA_CERTS` points Node.js to `/var/run/secrets/sandbox-gateway/ca.crt`. Configure other
+clients to trust that CA for gateway requests. Managed workspaces use `/etc/workspace/ca.crt`. Only
+`workspace-access` has the client identity required for mutual TLS on `:8083`. Both CONNECT proxies
+still use plain HTTP.
 
 - **Egress proxy (`:3128`)**: HTTP `CONNECT` proxy on port `443` for the `--allow-host` entries in
   `k3s/overlays/sandbox/gateway.yaml`. A `net.Dialer.Control` hook refuses non-public IPv4 ranges
@@ -477,28 +611,30 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   `ANTHROPIC_DEFAULT_*_MODEL` aliases to `api/` models so default `claude` invocations pass that
   check. `k3s/overlays/dev/` adds the upstream flags and the Tailscale egress Service. On `local`,
   no upstream is configured and valid requests return `503`.
-- **Personal devices (`:8083`)** receive work through `workspace-access`. The gateway checks the
-  runner credential, owner, running workspace, tool grant and `sandbox.pandoks.com/device-by-tool`
-  assignment. Removing the tool or changing its assignment cancels unfinished work on revalidation,
-  including at the next heartbeat. Idle polls with `Prefer: wait=10` wait up to ten seconds. A
-  wake-up (`200 {}`) tells the runner to poll again to claim work. The runner sends heartbeats every
-  five seconds and stops the job on refusal or expiry of its 30-second lease. Runs have a 45-minute
-  deadline. The gateway allows four active or failed device runs per owner and eight across all
-  owners. Failed device runs expire after five minutes.
-- **Tool runs**: temporary jobs (`:8080`) and managed workspaces (`:8082`) can call `GET /v1/tools`,
-  `POST /v1/runs/{tool}`, `GET /v1/runs/{name}`, `GET /v1/runs/{name}/output` (only after
-  `Succeeded` with `exitCode` 0 for cluster workers or `null` for devices), and
+- **Owner jobs and personal devices (`:8083`)** go through `workspace-access`. The gateway checks
+  the owner's login and, for runner requests, the device credential. For workspace runs it also
+  checks the running workspace, tool grant and `sandbox.pandoks.com/device-by-tool` assignment.
+  Owners submit [jobs](#owner-jobs) directly without a workspace. Idle polls with `Prefer: wait=10`
+  wait up to ten seconds. A wake-up (`200 {}`) tells the runner to poll again to claim work. The
+  runner sends heartbeats every five seconds and stops the job on refusal or expiry of its 30-second
+  lease. Device work shares four slots per owner and eight overall. Failed workspace device runs
+  hold a slot for up to five minutes. Failed owner jobs release the device slot and keep their
+  records.
+- **Tool runs**: temporary agent sandboxes (`:8080`) and managed workspaces (`:8082`) can call
+  `GET /v1/tools`, `POST /v1/runs/{tool}`, `GET /v1/runs/{name}`, `GET /v1/runs/{name}/output` (only
+  after `Succeeded` with `exitCode` 0 for cluster workers or `null` for devices), and
   `DELETE /v1/runs/{name}`. Managed workspaces can also list accessible runs with `GET /v1/runs`.
   They use a projected pod token at `/etc/workspace/run_token` with audience `workspace-runs`.
   Temporary jobs use `/var/run/secrets/sandbox-gateway/token` with audience `sandbox-gateway`. The
   gateway verifies the audience and pod binding with TokenReview, follows the pod's owners to the
   managed Sandbox or SandboxClaim (`401` or `403` on failure), then checks
   `sandbox.pandoks.com/tools` on the managed Sandbox or the temporary job's SandboxClaim. Workers
-  authenticate on `:8081` for `GET /input` and `PUT /output`. The gateway removes `input` after
-  storing the output and accepts repeat uploads only for identical bytes. Each worker request
-  rechecks the live parent's grant. Temporary jobs allow one active or retained run **total**.
-  Managed workspaces allow one active or failed run per tool (`409` on conflict). Cluster `run-*`
-  claims target `sandbox-<tool>` (`envVarsInjectionPolicy: Disallowed`, `failedPodPolicy: Retain`,
+  authenticate on `:8081` for `GET /input` and `PUT /output`. Command jobs also use `PUT /logs`. The
+  gateway removes `input` after storing the output and accepts repeat uploads only for identical
+  bytes. For workspace and temporary sandbox runs each worker request rechecks the live parent's
+  grant. Temporary jobs allow one active or retained run **total**. Managed workspaces allow one
+  active or failed run per tool (`409` on conflict). The resulting child `run-*` claims target
+  `sandbox-<tool>` (`envVarsInjectionPolicy: Disallowed`, `failedPodPolicy: Retain`,
   `restartPolicy: Never`), carry a non-controller `ownerReference` and
   `sandbox.pandoks.com/parent-uid` label for the workspace Sandbox or temporary claim, expire after
   an hour (or sooner at the temporary claim's shutdown time) with `ttlSecondsAfterFinished: 300`,
@@ -507,9 +643,10 @@ pnpm cluster sandbox local exec my-workspace -- git -C /workspace/app status
   `/data/run-*` directories every minute. Operator `sandbox <env> status <run>` (JSON) and
   `logs <run>` inspect worker claims directly.
 
-**Network and RBAC:** `sandbox-worker` pods (`blender`, `blender-gpu`, `ml-gpu`, `video-frame`) can
-only connect to `sandbox-gateway:8081` (no `:3128` internet egress, no `:8080` LLM/runs API, no
-DNS). `sandbox-ardia` pods also carry `app.kubernetes.io/component=ardia` and can reach allowlisted
+**Network and RBAC:** `sandbox-worker` pods (`command`, `blender`, `blender-gpu`, `ml-gpu`,
+`video-frame`) can only connect to `sandbox-gateway:8081` (no `:3128` internet egress, no `:8080`
+LLM/runs API, no DNS). Neither the command container nor the Ardia sidecar mounts a gateway token or
+key. `sandbox-ardia` pods also carry `app.kubernetes.io/component=ardia` and can reach allowlisted
 HTTPS hosts through `sandbox-gateway:3128` with no `:8080` access and no DNS. Gateway RBAC grants
 `create` on `tokenreviews` cluster-wide plus `get` on `pods`/`sandboxes` and
 `get,list,create,delete` on `sandboxclaims` in `sandbox`.

@@ -115,6 +115,13 @@ func waitForClaimReady(claimName string) string {
 	return sandboxName
 }
 
+// readInternalCA returns the public certificate that sandbox pods mount, never the Secret's unused key.
+func readInternalCA() string {
+	GinkgoHelper()
+	return e2e.MustRun("", "kubectl", "-n", sandboxNamespace, "get", "secret", "sandbox-gateway-ca",
+		"-o", `go-template={{index .data "ca.crt" | base64decode}}`)
+}
+
 func warmPoolPodNames() ([]string, error) {
 	output, err := e2e.Run("", "kubectl", "-n", sandboxNamespace, "get", "sandboxes",
 		"-l", "agents.x-k8s.io/warm-pool-sandbox",
@@ -247,6 +254,7 @@ var _ = Describe("Sandbox", Label("sandbox"), Serial, func() {
 				"set -eu",
 				"test \"$(id -u)\" -eq 1000",
 				"test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token",
+				"test \"$(ls /var/run/secrets/sandbox-gateway | xargs)\" = 'ca.crt token'",
 				"touch /workspace/w /home/sandbox/h /tmp/t && rm /workspace/w /home/sandbox/h /tmp/t",
 				"ro_err=$(touch /var/tmp/ro-check 2>&1) && exit 1",
 				"case \"${ro_err}\" in *'Read-only file system'*) ;; *) echo \"unexpected: ${ro_err}\" >&2; exit 1 ;; esac",
@@ -730,7 +738,7 @@ spec:
 			checkScript := `
 set -eu
 status() {
-  curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$@"
+  curl -sS --cacert "${NODE_EXTRA_CA_CERTS}" -o /dev/null -w '%{http_code}' --max-time 10 "$@"
 }
 test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/claude-haiku-5-5"}' "${ANTHROPIC_BASE_URL}/v1/messages")" = "503"
 test "$(status -X POST -H 'Content-Type: application/json' -d '{"model":"api/gpt-5"}' "${OPENAI_BASE_URL}/chat/completions")" = "503"
@@ -1248,7 +1256,7 @@ assert result.returncode == 1 and b"only accepts .blend" in result.stderr, resul
 
 			_, err := runCLI("", "local", "exec", parentA, "--",
 				"curl", "-sS", "--noproxy", "*", "--connect-timeout", "2", "--max-time", "3",
-				"http://"+gatewayClusterIP+":8081/input")
+				"https://"+gatewayClusterIP+":8081/input")
 			Expect(err).To(MatchError(Or(ContainSubstring("curl: (7)"), ContainSubstring("curl: (28)"))),
 				"parent sandbox unexpectedly reached worker port :8081")
 
@@ -1262,6 +1270,7 @@ assert result.returncode == 1 and b"only accepts .blend" in result.stderr, resul
 import http.client
 import os
 import socket
+import ssl
 
 assert os.environ.get("RUN_INPUT") == "/workspace/input", os.environ.get("RUN_INPUT")
 assert os.environ.get("RUN_OUTPUT") == "/workspace/output", os.environ.get("RUN_OUTPUT")
@@ -1284,8 +1293,9 @@ for host, port in ((%q, 8080), (%q, 3128), ("1.1.1.1", 443)):
         raise AssertionError(f"worker unexpectedly connected to {host}:{port}")
 
 auth = {"Authorization": "Bearer " + worker_token.strip().decode("ascii")}
+trust = ssl.create_default_context(cafile="/var/run/secrets/sandbox-gateway/ca.crt")
 for method, req_path, expected_status in (("GET", "/input", 200), ("POST", "/v1/runs/blender", 404)):
-    conn = http.client.HTTPConnection(%q, 8081, timeout=5)
+    conn = http.client.HTTPSConnection(%q, 8081, timeout=5, context=trust)
     conn.request(method, req_path, headers=auth)
     resp = conn.getresponse()
     resp.read()
@@ -1455,7 +1465,7 @@ assert.equal(process.env.HTTPS_PROXY, 'http://%s:3128');
 assert(!fs.existsSync('/var/run/secrets/kubernetes.io/serviceaccount/token'));
 assert.equal(Object.keys(process.env).find((key) => /^(ANTHROPIC_|OPENAI_|GITHUB_|GH_TOKEN$)/.test(key)), undefined);
 
-for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
+for (const url of ['https://%s:8080', 'https://1.1.1.1']) {
   const res = spawnSync('curl', ['-sS', '--noproxy', '*', '--max-time', '3', url]);
   assert([7, 28].includes(res.status), url + ': exit ' + res.status + ' ' + res.stderr);
 }
@@ -1478,6 +1488,7 @@ for (const url of ['http://%s:8080', 'https://1.1.1.1']) {
       ['https://example.org/', /ERR_TUNNEL_CONNECTION_FAILED/],
       ['file://' + process.env.RUN_INPUT, /ERR_FILE_NOT_FOUND/],
       ['file:///var/run/secrets/sandbox-gateway/token', /ERR_FILE_NOT_FOUND/],
+      ['file:///var/run/secrets/sandbox-gateway/ca.crt', /ERR_FILE_NOT_FOUND/],
     ]) {
       const deniedPage = await browser.contexts()[0].newPage();
       await assert.rejects(deniedPage.goto(url), error);

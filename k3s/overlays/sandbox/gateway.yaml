@@ -56,6 +56,39 @@ subjects:
     name: sandbox-gateway
     namespace: sandbox-system
 ---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: sandbox-gateway
+  namespace: sandbox-system
+spec:
+  secretName: sandbox-gateway-tls
+  dnsNames:
+    - sandbox-gateway.sandbox-system.svc.cluster.local
+  ipAddresses:
+    - 10.43.0.50
+  usages:
+    - server auth
+  issuerRef:
+    name: internal-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+# NOTE: only copies ca.crt into this namespace. No pod mounts its key, and its name matches no service.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: sandbox-gateway-ca
+  namespace: sandbox
+spec:
+  secretName: sandbox-gateway-ca
+  dnsNames:
+    - sandbox-gateway-ca.invalid
+  issuerRef:
+    name: internal-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -121,6 +154,7 @@ spec:
             - --tool=ardia
             - --tool=blender
             - --tool=blender-gpu
+            - --tool=command
             - --tool=ml-gpu
             - --tool=video-frame
           ports:
@@ -165,10 +199,16 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: tls
+              mountPath: /etc/sandbox-gateway
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: sandbox-gateway-data
+        - name: tls
+          secret:
+            secretName: sandbox-gateway-tls
 ---
 apiVersion: v1
 kind: Service

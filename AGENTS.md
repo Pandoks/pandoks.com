@@ -120,6 +120,9 @@ checkout.
   `k3s/README.md`.
 - Sandboxes: `pnpm cluster sandbox <local|dev> <create|exec|run|tool|status|logs|list|delete>`.
   Repeat `--tool <name>` (workers) on `create` or `run` (see `scripts/cluster/README.md`).
+- [Owner jobs](packages/sandbox/README.md#owner-jobs) use `compute --server <url> run -- <program>`
+  or `compute --server <url> tool <tool> <file>` on local and dev. Local needs
+  `--local-login <login>` before the subcommand.
 - [Persistent workspaces](packages/sandbox/README.md#persistent-workspaces) use offline claims or
   API-managed Sandboxes with SSH on local and dev. Deleting either removes its home and project
   files. `pnpm cluster workspace <init|save|watch|list|restore>` keeps SSH workspace snapshots on

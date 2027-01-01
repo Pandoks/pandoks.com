@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,17 +12,21 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sandbox/gateway/internal/servicetls"
 	"slices"
 	"strings"
 	"time"
 )
 
 const (
-	publicAddr        = ":8080"
+	publicAddr        = ":8443"
 	relayAddr         = ":8081"
+	localAddr         = "127.0.0.1:8080" // plain HTTP for kubectl port-forward and the readiness probe, unreachable from outside the pod
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 30 * time.Second
 	idleTimeout       = 60 * time.Second
+
+	tlsDir = "/etc/workspace-access"
 
 	relaySecretsPath = "/api/v1/namespaces/sandbox-system/secrets" // #nosec G101 -- an API path, not a credential
 	relaySecretName  = "workspace-relay"
@@ -89,26 +94,43 @@ func run(srv *server, relayAddress, usersPath string) error {
 	if srv.gateway, err = url.Parse(gatewayURL); err != nil {
 		return err
 	}
-	srv.gatewayTransport = newGatewayTransport()
-	runners, err := os.OpenRoot(runnersDir)
+	serviceTLS, err := servicetls.Load(tlsDir)
 	if err != nil {
 		return err
 	}
-	srv.runners = runners.FS()
+	srv.gatewayTransport = newGatewayTransport(serviceTLS)
+	downloads, err := os.OpenRoot(downloadsDir)
+	if err != nil {
+		return err
+	}
+	srv.downloads = downloads.FS()
 	if srv.relayKey, err = ensureRelayKey(context.Background(), srv.kube); err != nil {
 		return fmt.Errorf("relay host key: %w", err)
 	}
 
-	errCh := make(chan error, 2)
-	go func() { errCh <- newHTTPServer(publicAddr, srv.publicHandler()).ListenAndServe() }()
-	go func() { errCh <- newHTTPServer(relayAddr, srv.relayHandler()).ListenAndServe() }()
-	log.Printf("workspace-access listening (public=%s relay=%s users=%d gpu=%t)", publicAddr, relayAddr, len(srv.users), srv.gpu)
+	publicListener, err := tls.Listen("tcp", publicAddr, serviceTLS) // #nosec G102 -- the Tailscale proxy must connect; NetworkPolicy restricts access
+	if err != nil {
+		return err
+	}
+	relayListener, err := tls.Listen("tcp", relayAddr, serviceTLS) // #nosec G102 -- the SSH relay must connect; NetworkPolicy restricts access
+	if err != nil {
+		return err
+	}
+	localListener, err := net.Listen("tcp", localAddr)
+	if err != nil {
+		return err
+	}
+
+	errCh := make(chan error, 3)
+	go func() { errCh <- newHTTPServer(srv.publicHandler()).Serve(publicListener) }()
+	go func() { errCh <- newHTTPServer(srv.publicHandler()).Serve(localListener) }()
+	go func() { errCh <- newHTTPServer(srv.relayHandler()).Serve(relayListener) }()
+	log.Printf("workspace-access listening (public=%s local=%s relay=%s users=%d gpu=%t)", publicAddr, localAddr, relayAddr, len(srv.users), srv.gpu)
 	return <-errCh
 }
 
-func newHTTPServer(addr string, handler http.Handler) *http.Server {
+func newHTTPServer(handler http.Handler) *http.Server {
 	return &http.Server{
-		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
