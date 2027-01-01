@@ -951,15 +951,19 @@ func TestHeartbeatKeepsLease(t *testing.T) {
 
 func TestRefusedHeartbeatDuringUpload(t *testing.T) {
 	for _, test := range []struct {
-		name           string
-		status         int
-		acknowledgedAt time.Duration
-		wantError      string
-		wantEnd        time.Duration
+		name         string
+		status       int
+		outputStatus int
+		answeredAt   time.Duration
+		wantError    string
+		wantEnd      time.Duration
 	}{
-		{"stored before the acknowledgement", http.StatusConflict, 2 * heartbeatInterval, "", 2 * heartbeatInterval},
-		{"conflict without an acknowledgement", http.StatusConflict, jobTimeout, "heartbeat: HTTP 409", heartbeatInterval + callTimeout},
-		{"revoked device", http.StatusForbidden, jobTimeout, "heartbeat: HTTP 403", heartbeatInterval},
+		{"workspace run stored before the acknowledgement", http.StatusConflict, http.StatusNoContent, 2 * heartbeatInterval, "", 2 * heartbeatInterval},
+		{"owner job stored before the acknowledgement", http.StatusNotFound, http.StatusNoContent, 2 * heartbeatInterval, "", 2 * heartbeatInterval},
+		{"conflict without an acknowledgement", http.StatusConflict, http.StatusNoContent, jobTimeout, "heartbeat: HTTP 409", heartbeatInterval + callTimeout},
+		{"missing job without an acknowledgement", http.StatusNotFound, http.StatusNoContent, jobTimeout, "heartbeat: HTTP 404", heartbeatInterval + callTimeout},
+		{"owner canceled the job", http.StatusNotFound, http.StatusConflict, 2 * heartbeatInterval, "upload output: HTTP 409", 2 * heartbeatInterval},
+		{"revoked device", http.StatusForbidden, http.StatusNoContent, jobTimeout, "heartbeat: HTTP 403", heartbeatInterval},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			installFakeDocker(t, "")
@@ -984,7 +988,8 @@ func TestRefusedHeartbeatDuringUpload(t *testing.T) {
 						select {
 						case <-req.Context().Done():
 							return 0, "", req.Context().Err()
-						case <-time.After(test.acknowledgedAt):
+						case <-time.After(test.answeredAt):
+							return test.outputStatus, "", nil
 						}
 					case "fail":
 						failed = true
